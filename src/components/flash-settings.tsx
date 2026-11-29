@@ -7,10 +7,13 @@ import { Input } from "@/components/ui/input";
 
 type Tools = {
   fastboot: string | null;
+  adb: boolean;
   mtk: boolean;
   unisoc: boolean;
   partitions: string[];
 };
+type AdbDevice = { serial: string; model: string };
+const commonRebootTargets = ["system", "bootloader", "fastbootd", "recovery"];
 type Bootloader = { product: string; unlocked: boolean; userspace: boolean };
 const selectClass =
   "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
@@ -24,9 +27,15 @@ export function FlashSettings({
 }) {
   const [tools, setTools] = useState<Tools>();
   const [devices, setDevices] = useState<string[]>([]);
+  const [adbDevices, setAdbDevices] = useState<AdbDevice[]>([]);
+  const [rebootDevice, setRebootDevice] = useState("");
+  const [rebootTarget, setRebootTarget] = useState("system");
+  const [rebootVendor, setRebootVendor] = useState("");
+  const [rebootTransport, rebootSerial] = rebootDevice.split(":");
   const [serial, setSerial] = useState("");
   const [device, setDevice] = useState<Bootloader>();
   const [partition, setPartition] = useState("boot");
+  const [rebootAfter, setRebootAfter] = useState(false);
   const [product, setProduct] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -47,9 +56,58 @@ export function FlashSettings({
     setDevice(undefined);
     setSerial("");
     setDevices([]);
+    setAdbDevices([]);
+    setRebootDevice("");
+    setRebootTarget("system");
+    setRebootVendor("");
     const found = await call<Tools>("flash_tools");
     setTools(found);
-    if (found.fastboot) setDevices(await call<string[]>("flash_devices"));
+    const [fastboot, adb] = await Promise.allSettled([
+      found.fastboot ? call<string[]>("flash_devices") : Promise.resolve([]),
+      found.adb ? call<AdbDevice[]>("flash_adb_devices") : Promise.resolve([]),
+    ]);
+    if (fastboot.status === "fulfilled") setDevices(fastboot.value);
+    if (adb.status === "fulfilled") setAdbDevices(adb.value);
+    const errors = [fastboot, adb].flatMap((result) =>
+      result.status === "rejected" ? [String(result.reason)] : [],
+    );
+    if (errors.length) setStatus(errors.join("\n"));
+  }
+
+  function selectRebootDevice(value: string) {
+    setRebootDevice(value);
+    setRebootTarget("system");
+    setRebootVendor("");
+    const [transport, deviceSerial] = value.split(":");
+    if (transport === "adb") {
+      void run(async () =>
+        setRebootVendor(
+          await call<string>("flash_adb_vendor", { serial: deviceSerial }),
+        ),
+      );
+    }
+  }
+
+  async function reboot() {
+    const sent = await call<boolean>("flash_reboot", {
+      transport: rebootTransport,
+      serial: rebootSerial,
+      target: rebootTarget,
+      chinese: language === "zh-CN",
+    });
+    if (sent) {
+      setDevices((current) => current.filter((id) => id !== rebootSerial));
+      setAdbDevices((current) =>
+        current.filter(({ serial }) => serial !== rebootSerial),
+      );
+      if (serial === rebootSerial) {
+        setSerial("");
+        setDevice(undefined);
+        setProduct("");
+      }
+      selectRebootDevice("");
+      setStatus(t("flash.rebootSent"));
+    }
   }
 
   async function flash() {
@@ -57,9 +115,19 @@ export function FlashSettings({
       serial,
       partition,
       product: product.trim(),
+      rebootAfter,
       chinese: language === "zh-CN",
     });
-    if (output !== null) setStatus(output || t("flash.completed"));
+    if (output !== null) {
+      setStatus(output || t("flash.completed"));
+      if (rebootAfter) {
+        setDevices((current) => current.filter((id) => id !== serial));
+        if (rebootDevice === `fastboot:${serial}`) selectRebootDevice("");
+        setSerial("");
+        setDevice(undefined);
+        setProduct("");
+      }
+    }
   }
 
   async function openVendor(vendor: "mtk" | "unisoc") {
@@ -93,6 +161,71 @@ export function FlashSettings({
             UNISOC ResearchDownload
           </Button>
         </div>
+        {tools && (
+          <div className="grid gap-2 border-b pb-3">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="grid flex-1 gap-1 text-sm">
+                {t("flash.rebootDevice")}
+                <select
+                  className={selectClass}
+                  value={rebootDevice}
+                  disabled={busy || collecting}
+                  onChange={(event) => selectRebootDevice(event.target.value)}
+                >
+                  <option value="">{t("flash.chooseDevice")}</option>
+                  {adbDevices.map(({ serial, model }) => (
+                    <option key={serial} value={`adb:${serial}`}>
+                      ADB · {serial}
+                      {model ? ` · ${model}` : ""}
+                    </option>
+                  ))}
+                  {devices.map((id) => (
+                    <option key={id} value={`fastboot:${id}`}>
+                      Fastboot · {id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid flex-1 gap-1 text-sm">
+                {t("flash.rebootTarget")}
+                <select
+                  className={selectClass}
+                  value={rebootTarget}
+                  disabled={!rebootSerial || busy || collecting}
+                  onChange={(event) => setRebootTarget(event.target.value)}
+                >
+                  {commonRebootTargets.map((target) => (
+                    <option key={target} value={target}>
+                      {t(`flash.reboot.${target}`)}
+                    </option>
+                  ))}
+                  {rebootVendor === "Unisoc" && (
+                    <option value="autodloader">
+                      {t("flash.reboot.autodloader")}
+                    </option>
+                  )}
+                </select>
+              </label>
+              <Button
+                variant="outline"
+                disabled={!rebootSerial || busy || collecting}
+                onClick={() => void run(reboot)}
+              >
+                {t("flash.rebootAction")}
+              </Button>
+            </div>
+            {rebootVendor === "MediaTek" && (
+              <p className="text-sm text-muted-foreground">
+                {t("flash.mtkDownload")}
+              </p>
+            )}
+            {rebootTarget === "autodloader" && (
+              <p className="text-sm text-muted-foreground">
+                {t("flash.unisocDownload")}
+              </p>
+            )}
+          </div>
+        )}
         {tools && !tools.fastboot && (
           <p className="text-sm text-muted-foreground">
             {t("flash.fastbootMissing")}
@@ -172,6 +305,17 @@ export function FlashSettings({
                           <option key={name}>{name}</option>
                         ))}
                       </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-sm sm:col-span-2">
+                      <input
+                        type="checkbox"
+                        checked={rebootAfter}
+                        disabled={busy || collecting}
+                        onChange={(event) =>
+                          setRebootAfter(event.target.checked)
+                        }
+                      />
+                      {t("flash.rebootAfter")}
                     </label>
                     <Button
                       variant="outline"

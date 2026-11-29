@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use spm_selftest::{self_test, soc};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::{process::Command, sync::Mutex};
@@ -23,6 +24,7 @@ static FLASH: Mutex<()> = Mutex::const_new(());
 #[derive(Serialize)]
 pub struct FlashTools {
     fastboot: Option<PathBuf>,
+    adb: bool,
     mtk: bool,
     unisoc: bool,
     partitions: &'static [&'static str],
@@ -47,13 +49,11 @@ fn fastboot() -> Result<PathBuf, String> {
         .map(|root| PathBuf::from(root).join("platform-tools"));
     let local = std::env::var_os("LOCALAPPDATA")
         .map(|root| PathBuf::from(root).join("Android/Sdk/platform-tools"));
-    let bundled = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.parent().map(|dir| dir.join("tools/fastboot")));
+    if let Some(path) = bundled_tool(exe) {
+        return Ok(path);
+    }
     let paths = std::env::var_os("PATH").unwrap_or_default();
-    bundled
-        .into_iter()
-        .chain(std::env::split_paths(&paths))
+    std::env::split_paths(&paths)
         .chain(sdk)
         .chain(local)
         .filter(|dir| dir.is_absolute())
@@ -62,6 +62,20 @@ fn fastboot() -> Result<PathBuf, String> {
         .ok_or_else(|| {
             "Fastboot was not found. Install Android Platform-Tools or add it to PATH.".into()
         })
+}
+
+fn bundled_tool(exe: &str) -> Option<PathBuf> {
+    let path = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("tools/fastboot")
+        .join(exe);
+    path.is_file().then_some(path)
+}
+
+fn adb() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
+    bundled_tool(exe).or_else(|| self_test::resolve_adb_path(None))
 }
 
 fn vendor_tool(app: &AppHandle, vendor: &str) -> Option<PathBuf> {
@@ -94,6 +108,7 @@ fn vendor_tool(app: &AppHandle, vendor: &str) -> Option<PathBuf> {
 pub fn flash_tools(app: AppHandle) -> FlashTools {
     FlashTools {
         fastboot: fastboot().ok(),
+        adb: adb().is_some(),
         mtk: vendor_tool(&app, "mtk").is_some(),
         unisoc: vendor_tool(&app, "unisoc").is_some(),
         partitions: PARTITIONS,
@@ -229,6 +244,7 @@ pub async fn flash_image(
     serial: String,
     product: String,
     partition: String,
+    reboot_after: bool,
     chinese: bool,
 ) -> Result<Option<String>, String> {
     let _guard = FLASH
@@ -262,7 +278,7 @@ pub async fn flash_image(
     {
         return Err("Choose a local .img file.".into());
     }
-    let message = if chinese {
+    let mut message = if chinese {
         format!(
             "确认将镜像写入设备 {serial} 的 {partition} 分区？\n产品：{product}\n镜像：{}",
             image.display()
@@ -273,6 +289,13 @@ pub async fn flash_image(
             image.display()
         )
     };
+    if reboot_after {
+        message.push_str(if chinese {
+            "\n刷写成功后重启到 Android。"
+        } else {
+            "\nReboot into Android after a successful flash."
+        });
+    }
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
         .message(message)
@@ -295,12 +318,179 @@ pub async fn flash_image(
         .map(std::ffi::OsStr::new)
         .collect();
     args.push(image.as_os_str());
-    run_fastboot(&path, &args, false).await.map(Some)
+    let output = run_fastboot(&path, &args, false).await?;
+    if !reboot_after {
+        return Ok(Some(output));
+    }
+    match read_fastboot(&path, &["-s", &serial, "reboot"]).await {
+        Ok(reboot_output) => Ok(Some(format!("{output}\n{reboot_output}").trim().to_owned())),
+        Err(error) => Err(if chinese {
+            format!("{output}\n刷写成功，但重启失败：{error}")
+        } else {
+            format!("{output}\nFlash completed, but reboot failed: {error}")
+        }),
+    }
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum RebootTransport {
+    Adb,
+    Fastboot,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RebootTarget {
+    System,
+    Bootloader,
+    Fastbootd,
+    Recovery,
+    Autodloader,
+}
+
+impl RebootTarget {
+    fn argument(&self) -> Option<&'static str> {
+        match self {
+            Self::System => None,
+            Self::Bootloader => Some("bootloader"),
+            Self::Fastbootd => Some("fastboot"),
+            Self::Recovery => Some("recovery"),
+            Self::Autodloader => Some("autodloader"),
+        }
+    }
+
+    fn validate(&self, transport: &RebootTransport, vendor: &str) -> Result<(), String> {
+        if matches!(self, Self::Autodloader)
+            && (*transport != RebootTransport::Adb || vendor != soc::UNISOC)
+        {
+            return Err("Autodloader requires an authorized UNISOC ADB device.".into());
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn flash_adb_devices() -> Result<Vec<self_test::AdbDevice>, String> {
+    let path = adb().ok_or("ADB was not found.")?;
+    let raw = self_test::run_adb(&path, &["devices", "-l"]).await?;
+    Ok(self_test::parse_adb_devices(&raw)
+        .into_iter()
+        .filter(|device| device.state == "device" && is_token(&device.serial))
+        .collect())
+}
+
+async fn adb_vendor(path: &Path, serial: &str) -> Result<String, String> {
+    if !is_token(serial) {
+        return Err("Invalid USB device serial.".into());
+    }
+    let props = self_test::run_adb(path, &["-s", serial, "shell", "getprop"]).await?;
+    Ok(soc::from_props(&self_test::parse_getprop_map(&props)).0)
+}
+
+#[tauri::command]
+pub async fn flash_adb_vendor(serial: String) -> Result<String, String> {
+    adb_vendor(&adb().ok_or("ADB was not found.")?, &serial).await
+}
+
+#[tauri::command]
+pub async fn flash_reboot(
+    app: AppHandle,
+    transport: RebootTransport,
+    serial: String,
+    target: RebootTarget,
+    chinese: bool,
+) -> Result<bool, String> {
+    let _guard = FLASH
+        .try_lock()
+        .map_err(|_| "A device operation is already open.")?;
+    if !is_token(&serial) {
+        return Err("Invalid USB device serial.".into());
+    }
+    let path = match transport {
+        RebootTransport::Adb => adb().ok_or("ADB was not found.")?,
+        RebootTransport::Fastboot => fastboot()?,
+    };
+    let vendor = if transport == RebootTransport::Adb {
+        adb_vendor(&path, &serial).await?
+    } else {
+        String::new()
+    };
+    target.validate(&transport, &vendor)?;
+
+    let mut args = vec!["-s", &serial, "reboot"];
+    args.extend(target.argument());
+    let tool = if transport == RebootTransport::Adb {
+        "adb"
+    } else {
+        "fastboot"
+    };
+    let command = format!("{tool} {}", args.join(" "));
+    let message = if chinese {
+        format!("确认重启所选设备？\n{command}")
+    } else {
+        format!("Reboot the selected device?\n{command}")
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(message)
+        .title(if chinese {
+            "确认重启"
+        } else {
+            "Confirm reboot"
+        })
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .show(move |confirmed| {
+            let _ = send.send(confirmed);
+        });
+    if !receive.await.unwrap_or(false) {
+        return Ok(false);
+    }
+
+    match transport {
+        RebootTransport::Adb => {
+            target.validate(&transport, &adb_vendor(&path, &serial).await?)?;
+            self_test::run_adb(&path, &args).await?;
+        }
+        RebootTransport::Fastboot => {
+            let devices = read_fastboot(&path, &["devices"]).await?;
+            if !devices.lines().any(|line| {
+                let mut fields = line.split_whitespace();
+                fields.next() == Some(serial.as_str()) && fields.next() == Some("fastboot")
+            }) {
+                return Err("The selected Fastboot device disconnected.".into());
+            }
+            read_fastboot(&path, &args).await?;
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reboot_target_requires_unisoc_adb_for_autodloader() {
+        assert!(
+            RebootTarget::Autodloader
+                .validate(&RebootTransport::Adb, soc::UNISOC)
+                .is_ok()
+        );
+        assert!(
+            RebootTarget::Autodloader
+                .validate(&RebootTransport::Adb, soc::MEDIATEK)
+                .is_err()
+        );
+        assert!(
+            RebootTarget::Autodloader
+                .validate(&RebootTransport::Fastboot, soc::UNISOC)
+                .is_err()
+        );
+        assert_eq!(RebootTarget::System.argument(), None);
+        assert_eq!(RebootTarget::Fastbootd.argument(), Some("fastboot"));
+    }
 
     #[test]
     fn reads_fastboot_values_and_enforces_device_state() {

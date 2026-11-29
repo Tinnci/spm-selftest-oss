@@ -608,5 +608,17 @@
   "flash.fastbootMissing": "Fastboot was not found. Install Android Platform-Tools or add it to PATH.",
   "flash.completed": "Flash completed.",
   "flash.vendorOpened": "Vendor flashing tool opened.",
-  "flash.working": "Working…"
+  "flash.working": "Working…",
+  "flash.rebootDevice": "Device to reboot",
+  "flash.rebootTarget": "Reboot to",
+  "flash.rebootAction": "Reboot device",
+  "flash.rebootSent": "Reboot request sent. Detect devices again after the mode changes.",
+  "flash.reboot.system": "Android system",
+  "flash.reboot.bootloader": "Bootloader",
+  "flash.reboot.fastbootd": "Fastbootd",
+  "flash.reboot.recovery": "Recovery",
+  "flash.reboot.autodloader": "UNISOC download mode (autodloader)",
+  "flash.mtkDownload": "The SP Flash Tool download-mode procedure depends on the MediaTek board and firmware. Follow the device instructions.",
+  "flash.unisocDownload": "The firmware must support autodloader. Check for the device in ResearchDownload after ADB disconnects.",
+  "flash.rebootAfter": "Reboot into Android after a successful flash"
 }

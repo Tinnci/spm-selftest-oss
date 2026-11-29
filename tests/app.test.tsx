@@ -71,16 +71,20 @@ beforeEach(async () => {
 });
 
 describe("App shell", () => {
-  it("routes the selected Fastboot target and opens the UNISOC vendor tool", async () => {
+  it("routes Fastboot flashing, UNISOC reboot, and the vendor tool", async () => {
     const invoke = vi.mocked(call);
     const responses: Record<string, unknown> = {
       flash_tools: {
         fastboot: "fastboot",
+        adb: true,
         mtk: true,
         unisoc: true,
         partitions: ["boot"],
       },
       flash_devices: ["DEMO001"],
+      flash_adb_devices: [{ serial: "TEST002", model: "Unisoc test" }],
+      flash_adb_vendor: "Unisoc",
+      flash_reboot: true,
       flash_probe: { product: "demo", unlocked: true, userspace: false },
       flash_image: null,
     };
@@ -118,8 +122,26 @@ describe("App shell", () => {
         serial: "DEMO001",
         partition: "boot",
         product: "demo",
+        rebootAfter: false,
         chinese: false,
       });
+      const rebootDevice = dialog.getByLabelText("Device to reboot");
+      await user.selectOptions(rebootDevice, "fastboot:DEMO001");
+      expect(dialog.queryByRole("option", { name: /autodloader/ })).toBeNull();
+      await user.selectOptions(rebootDevice, "adb:TEST002");
+      await dialog.findByRole("option", { name: /autodloader/ });
+      await user.selectOptions(
+        dialog.getByLabelText("Reboot to"),
+        "autodloader",
+      );
+      await user.click(dialog.getByRole("button", { name: "Reboot device" }));
+      expect(invoke).toHaveBeenCalledWith("flash_reboot", {
+        transport: "adb",
+        serial: "TEST002",
+        target: "autodloader",
+        chinese: false,
+      });
+      await dialog.findByText(/Reboot request sent/);
       await user.click(
         dialog.getByRole("button", { name: "UNISOC ResearchDownload" }),
       );

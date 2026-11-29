@@ -608,5 +608,17 @@
   "flash.fastbootMissing": "未找到 Fastboot。请安装 Android Platform-Tools 或将其加入 PATH。",
   "flash.completed": "刷写完成。",
   "flash.vendorOpened": "已打开厂商刷机工具。",
-  "flash.working": "正在处理…"
+  "flash.working": "正在处理…",
+  "flash.rebootDevice": "要重启的设备",
+  "flash.rebootTarget": "重启到",
+  "flash.rebootAction": "重启设备",
+  "flash.rebootSent": "已发送重启请求。设备切换模式后可重新检测。",
+  "flash.reboot.system": "Android 系统",
+  "flash.reboot.bootloader": "Bootloader",
+  "flash.reboot.fastbootd": "Fastbootd",
+  "flash.reboot.recovery": "Recovery",
+  "flash.reboot.autodloader": "UNISOC 下载模式（autodloader）",
+  "flash.mtkDownload": "SP Flash Tool 的下载模式进入方式由 MTK 板卡和固件决定，请按该机型说明操作。",
+  "flash.unisocDownload": "需要当前固件支持 autodloader。ADB 断开后可在 ResearchDownload 检查设备。",
+  "flash.rebootAfter": "刷写成功后重启到 Android"
 }
