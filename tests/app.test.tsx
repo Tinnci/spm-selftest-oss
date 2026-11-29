@@ -8,6 +8,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
+import { call } from "../src/api/transport";
 import { setLanguage } from "../src/i18n";
 import { readPreferences } from "../src/preferences";
 import { setTheme } from "../src/theme";
@@ -70,6 +71,66 @@ beforeEach(async () => {
 });
 
 describe("App shell", () => {
+  it("routes the selected Fastboot target and opens the UNISOC vendor tool", async () => {
+    const invoke = vi.mocked(call);
+    const responses: Record<string, unknown> = {
+      flash_tools: {
+        fastboot: "fastboot",
+        mtk: true,
+        unisoc: true,
+        partitions: ["boot"],
+      },
+      flash_devices: ["DEMO001"],
+      flash_probe: { product: "demo", unlocked: true, userspace: false },
+      flash_image: null,
+    };
+    invoke.mockImplementation(
+      async <T,>(command: string) => responses[command] as T,
+    );
+    try {
+      render(<App />);
+      const user = userEvent.setup();
+      await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
+      const dialog = within(
+        await screen.findByRole("dialog", { name: "Settings" }),
+      );
+      await user.click(dialog.getByText("Firmware flashing"));
+      await user.click(
+        dialog.getByRole("button", { name: "Detect tools and devices" }),
+      );
+      await user.selectOptions(
+        await dialog.findByLabelText("Device serial"),
+        "DEMO001",
+      );
+      await user.click(
+        dialog.getByRole("button", { name: "Read device info" }),
+      );
+      const confirm = await dialog.findByRole("button", {
+        name: "Select and confirm image",
+      });
+      expect(confirm).toHaveProperty("disabled", true);
+      await user.type(
+        dialog.getByLabelText("Product name supported by the image"),
+        "demo",
+      );
+      await user.click(confirm);
+      expect(invoke).toHaveBeenCalledWith("flash_image", {
+        serial: "DEMO001",
+        partition: "boot",
+        product: "demo",
+        chinese: false,
+      });
+      await user.click(
+        dialog.getByRole("button", { name: "UNISOC ResearchDownload" }),
+      );
+      expect(invoke).toHaveBeenCalledWith("launch_flash_vendor", {
+        vendor: "unisoc",
+      });
+    } finally {
+      invoke.mockReset();
+    }
+  });
+
   it("switches theme from the appbar", async () => {
     render(<App />);
     const user = userEvent.setup();

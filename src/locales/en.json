@@ -593,5 +593,20 @@
   "guide.type.lr": "Enforces strict FirstAPI == SDK parity alongside baseline security patch rules.",
   "guide.tipsTitle": "Tips, Settings & CLI",
   "guide.tipsBody": "Use Settings to customize XLSX column ordering, record tag visibility, check updates, reveal the storage directory, or run batch exports with spm-selftest-cli.",
-  "guide.returnSelfTest": "Back to Self-Test"
+  "guide.returnSelfTest": "Back to Self-Test",
+  "flash.title": "Firmware flashing",
+  "flash.detect": "Detect tools and devices",
+  "flash.device": "Device serial",
+  "flash.chooseDevice": "Choose a device",
+  "flash.readDevice": "Read device info",
+  "flash.unlocked": "Unlocked",
+  "flash.locked": "Locked or unknown",
+  "flash.expectedProduct": "Product name supported by the image",
+  "flash.partition": "Target partition",
+  "flash.chooseImage": "Select and confirm image",
+  "flash.noDevice": "No Fastboot devices detected. Put your test device in Fastboot or Fastbootd mode.",
+  "flash.fastbootMissing": "Fastboot was not found. Install Android Platform-Tools or add it to PATH.",
+  "flash.completed": "Flash completed.",
+  "flash.vendorOpened": "Vendor flashing tool opened.",
+  "flash.working": "Working…"
 }

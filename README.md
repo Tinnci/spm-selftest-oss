@@ -132,6 +132,16 @@ Linux job 还检查 Rust 格式。Node 和 Rust 版本分别由 `.nvmrc` 和 `ru
 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供。发布配置保存对应公钥。后续版本沿用同一密钥，
 否则此前安装的版本无法验证签名。
 
+## 固件刷写
+
+在 Windows 或 Linux 桌面应用的「设置 → 固件刷写」中检测工具与设备。Fastboot 来自
+Android Platform-Tools，应用会查找同目录的 `tools/fastboot`、PATH 和 Android SDK。
+支持标准 Fastboot 的 MTK 和 UNISOC 测试机可以按序列号读取设备信息。刷写时输入镜像的目标产品名，
+选择分区与单个 `.img` 文件，并在系统对话框核对目标。动态分区需要设备处于 Fastbootd 模式。
+
+Windows 可从同一入口启动桌面上已安装的 MTK SP Flash Tool Selector 和 UNISOC ResearchDownload，
+分别处理厂商 Scatter 和 PAC 工作流。
+
 ## CLI
 
     BIN=./src-tauri/target/debug/spm-selftest-cli

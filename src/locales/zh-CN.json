@@ -593,5 +593,20 @@
   "guide.type.lr": "强制要求 FirstAPI 与当前 SDK 一致，并同步校验证书及安全基线。",
   "guide.tipsTitle": "高级设置与命令行提示",
   "guide.tipsBody": "可在设置中自定义 Excel 列顺序与记录标签显隐、检查软件更新或打开本地数据目录，也可配合 spm-selftest-cli 进行批量导出与比对。",
-  "guide.returnSelfTest": "返回设备自测"
+  "guide.returnSelfTest": "返回设备自测",
+  "flash.title": "固件刷写",
+  "flash.detect": "检测工具与设备",
+  "flash.device": "设备序列号",
+  "flash.chooseDevice": "选择设备",
+  "flash.readDevice": "读取设备信息",
+  "flash.unlocked": "已解锁",
+  "flash.locked": "已锁定或状态未知",
+  "flash.expectedProduct": "镜像适用的设备产品名",
+  "flash.partition": "目标分区",
+  "flash.chooseImage": "选择并确认镜像",
+  "flash.noDevice": "未检测到 Fastboot 设备。请将测试机切换到 Fastboot 或 Fastbootd 模式。",
+  "flash.fastbootMissing": "未找到 Fastboot。请安装 Android Platform-Tools 或将其加入 PATH。",
+  "flash.completed": "刷写完成。",
+  "flash.vendorOpened": "已打开厂商刷机工具。",
+  "flash.working": "正在处理…"
 }

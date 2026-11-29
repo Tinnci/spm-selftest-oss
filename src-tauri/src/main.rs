@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_update;
+mod flashing;
 
 use spm_selftest::self_test;
 
@@ -21,6 +22,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             desktop_update::check_desktop_update,
             desktop_update::install_desktop_update,
+            flashing::flash_tools,
+            flashing::launch_flash_vendor,
+            flashing::flash_devices,
+            flashing::flash_probe,
+            flashing::flash_image,
             self_test::self_test_env,
             self_test::self_test_run,
             self_test::self_test_launcher_layout,

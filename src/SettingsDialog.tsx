@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { XlsxSettings } from "@/components/self-test/xlsx-settings";
 import { SettingsGroup } from "@/components/settings-group";
+import { FlashSettings } from "@/components/flash-settings";
 import { UpdateSettings } from "@/components/update-settings";
 import type { useDesktopUpdate } from "@/hooks/useDesktopUpdate";
 import { Spinner } from "@/components/ui/spinner";
@@ -342,6 +343,10 @@ export function SettingsDialog({
               ) : null}
               <p className="quiet settings-note">{t("settings.shared")}</p>
             </SettingsGroup>
+
+            {desktop() && (
+              <FlashSettings language={language} collecting={collecting} />
+            )}
 
             <SettingsGroup title={t("settings.about")}>
               <div className="settings-row">

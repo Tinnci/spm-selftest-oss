@@ -41,6 +41,11 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "check_desktop_update",
             "install_desktop_update",
+            "flash_tools",
+            "launch_flash_vendor",
+            "flash_devices",
+            "flash_probe",
+            "flash_image",
             "self_test_env",
             "self_test_run",
             "self_test_launcher_layout",
