@@ -166,6 +166,8 @@ describe("UX polish helpers and components", () => {
   it("supports inline search clear, active filter pills, density toggle, and bulk actions in RecordSidebar", () => {
     const setRecordQuery = vi.fn();
     const setTypeFilter = vi.fn();
+    const setModelFilter = vi.fn();
+    const setRecordSort = vi.fn();
     const onToggleDensity = vi.fn();
     const onExportSelected = vi.fn();
     const onBulkDelete = vi.fn();
@@ -212,13 +214,16 @@ describe("UX polish helpers and components", () => {
             typeFilter="IR"
             resultFilter="all"
             reviewFilter="all"
-            recordSort="newest"
+            modelFilter="Demo"
+            availableModels={["Demo", "Other"]}
+            recordSort="severity"
             searchRef={createRef<HTMLInputElement>()}
             setRecordQuery={setRecordQuery}
             setTypeFilter={setTypeFilter}
             setResultFilter={vi.fn()}
             setReviewFilter={vi.fn()}
-            setRecordSort={vi.fn()}
+            setModelFilter={setModelFilter}
+            setRecordSort={setRecordSort}
             setSelectedIds={vi.fn()}
             setCompareId={vi.fn()}
             showDiff={vi.fn()}
@@ -249,6 +254,20 @@ describe("UX polish helpers and components", () => {
       screen.getByRole("button", { name: /Remove filter: IR|移除筛选：IR/i }),
     );
     expect(setTypeFilter).toHaveBeenCalledWith("all");
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Remove filter: Demo|移除筛选：Demo/i,
+      }),
+    );
+    expect(setModelFilter).toHaveBeenCalledWith("all");
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Remove filter: Issues first|移除筛选：异常优先/i,
+      }),
+    );
+    expect(setRecordSort).toHaveBeenCalledWith("newest");
 
     fireEvent.click(
       screen.getByRole("button", { name: /Comfortable view|舒适视图/i }),

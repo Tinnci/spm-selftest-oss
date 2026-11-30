@@ -215,6 +215,9 @@ export function SelfTestPage({
     setResultFilter,
     reviewFilter,
     setReviewFilter,
+    modelFilter,
+    setModelFilter,
+    availableModels,
     filteredRecords,
     recordGroups,
     toggleSelected,
@@ -1286,12 +1289,15 @@ export function SelfTestPage({
       typeFilter={typeFilter}
       resultFilter={resultFilter}
       reviewFilter={reviewFilter}
+      modelFilter={modelFilter}
+      availableModels={availableModels}
       recordSort={recordSort}
       searchRef={searchRef}
       setRecordQuery={setRecordQuery}
       setTypeFilter={setTypeFilter}
       setResultFilter={setResultFilter}
       setReviewFilter={setReviewFilter}
+      setModelFilter={setModelFilter}
       setRecordSort={setRecordSort}
       setSelectedIds={setSelectedIds}
       setCompareId={setCompareId}

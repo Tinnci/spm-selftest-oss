@@ -38,6 +38,7 @@ import { locale } from "@/i18n";
 import { TEST_TYPES } from "@/selftest/constants";
 import { formatRelativeTime } from "@/selftest/date";
 import type { RecordTagVisibility } from "@/preferences";
+import type { RecordSort } from "@/hooks/useRecordBrowser";
 import {
   checkStatusLabel,
   checkStatusTone,
@@ -64,12 +65,15 @@ export function RecordSidebar({
   typeFilter,
   resultFilter,
   reviewFilter,
+  modelFilter = "all",
+  availableModels = [],
   recordSort,
   searchRef,
   setRecordQuery,
   setTypeFilter,
   setResultFilter,
   setReviewFilter,
+  setModelFilter,
   setRecordSort,
   setSelectedIds,
   setCompareId,
@@ -104,13 +108,16 @@ export function RecordSidebar({
   typeFilter: string;
   resultFilter: string;
   reviewFilter: string;
-  recordSort: "newest" | "oldest";
+  modelFilter?: string;
+  availableModels?: string[];
+  recordSort: RecordSort;
   searchRef: RefObject<HTMLInputElement | null>;
   setRecordQuery: (value: string) => void;
   setTypeFilter: (value: string) => void;
   setResultFilter: (value: string) => void;
   setReviewFilter: (value: string) => void;
-  setRecordSort: (value: "newest" | "oldest") => void;
+  setModelFilter?: (value: string) => void;
+  setRecordSort: (value: RecordSort) => void;
   setSelectedIds: (value: string[]) => void;
   setCompareId: (value: string) => void;
   showDiff: () => void;
@@ -137,7 +144,7 @@ export function RecordSidebar({
   const shiftKeyRef = useRef(false);
   const pinnedSet = new Set(pinnedIds);
   const activeFilters: Array<{
-    key: "type" | "result" | "review";
+    key: "type" | "result" | "review" | "model" | "sort";
     label: string;
     clear: () => void;
   }> = [];
@@ -160,6 +167,23 @@ export function RecordSidebar({
       key: "review",
       label: t(`selftest.review.state.${reviewFilter}`),
       clear: () => setReviewFilter("all"),
+    });
+  }
+  if (modelFilter !== "all" && setModelFilter) {
+    activeFilters.push({
+      key: "model",
+      label: modelFilter,
+      clear: () => setModelFilter("all"),
+    });
+  }
+  if (recordSort !== "newest") {
+    activeFilters.push({
+      key: "sort",
+      label:
+        recordSort === "oldest"
+          ? t("selftest.sortOldest")
+          : t(`selftest.sort.${recordSort}`),
+      clear: () => setRecordSort("newest"),
     });
   }
   const hasFilters = activeFilters.length > 0;
@@ -249,6 +273,18 @@ export function RecordSidebar({
                 <X size={11} aria-hidden="true" />
               </button>
             ))}
+            {activeFilters.length >= 2 && (
+              <button
+                type="button"
+                className="selftest-filter-pill"
+                onClick={() => {
+                  clearFilters();
+                  setRecordSort("newest");
+                }}
+              >
+                <span>{t("selftest.clearAllFilters")}</span>
+              </button>
+            )}
           </div>
         ) : null}
         <div
@@ -295,16 +331,32 @@ export function RecordSidebar({
               </option>
             ))}
           </select>
+          {setModelFilter && availableModels.length > 0 && (
+            <select
+              className="cal-model-select"
+              aria-label={t("selftest.filterModel")}
+              value={modelFilter}
+              onChange={(e) => setModelFilter(e.target.value)}
+            >
+              <option value="all">{t("selftest.allModels")}</option>
+              {availableModels.map((model) => (
+                <option key={model} value={model}>
+                  {model}
+                </option>
+              ))}
+            </select>
+          )}
           <select
             className="cal-model-select"
             aria-label={t("selftest.sortRecords")}
             value={recordSort}
-            onChange={(e) =>
-              setRecordSort(e.target.value as "newest" | "oldest")
-            }
+            onChange={(e) => setRecordSort(e.target.value as RecordSort)}
           >
             <option value="newest">{t("selftest.sortNewest")}</option>
             <option value="oldest">{t("selftest.sortOldest")}</option>
+            <option value="severity">{t("selftest.sort.severity")}</option>
+            <option value="model">{t("selftest.sort.model")}</option>
+            <option value="name">{t("selftest.sort.name")}</option>
           </select>
         </div>
         {filteredRecords.length ? (

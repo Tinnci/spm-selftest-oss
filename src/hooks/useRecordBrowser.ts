@@ -3,12 +3,30 @@ import { useTranslation } from "react-i18next";
 import type { SelfTestSummary } from "@/api/self_test";
 import { localDate } from "@/selftest/date";
 
+export type RecordSort = "newest" | "oldest" | "severity" | "model" | "name";
+
 export type FilterSnapshot = {
   recordQuery: string;
   typeFilter: string;
   resultFilter: string;
   reviewFilter: string;
+  modelFilter: string;
 };
+
+function severityRank(status: string): number {
+  switch (status) {
+    case "error":
+      return 0;
+    case "warn":
+      return 1;
+    case "unknown":
+      return 2;
+    case "pass":
+      return 3;
+    default:
+      return 4;
+  }
+}
 
 export function useRecordBrowser(
   records: SelfTestSummary[],
@@ -17,14 +35,24 @@ export function useRecordBrowser(
   const { t } = useTranslation();
   const [recordQuery, setRecordQuery] = useState("");
   const deferredQuery = useDeferredValue(recordQuery);
-  const [recordSort, setRecordSort] = useState<"newest" | "oldest">("newest");
+  const [recordSort, setRecordSort] = useState<RecordSort>("newest");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [typeFilter, setTypeFilter] = useState("all");
   const [resultFilter, setResultFilter] = useState("all");
   const [reviewFilter, setReviewFilter] = useState("all");
+  const [modelFilter, setModelFilter] = useState("all");
   const lastSelectedIdRef = useRef<string | null>(null);
 
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+
+  const availableModels = useMemo(() => {
+    const models = new Set<string>();
+    for (const record of records) {
+      const trimmed = record.model.trim();
+      if (trimmed) models.add(trimmed);
+    }
+    return Array.from(models).sort((a, b) => a.localeCompare(b));
+  }, [records]);
 
   const filteredRecords = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
@@ -36,6 +64,8 @@ export function useRecordBrowser(
           return false;
         if (reviewFilter !== "all" && record.review_status !== reviewFilter)
           return false;
+        if (modelFilter !== "all" && record.model.trim() !== modelFilter)
+          return false;
         if (!q) return true;
         return `${record.name} ${record.model} ${record.model_code} ${record.ota_version} ${record.build} ${record.serial} ${record.note} ${record.gms} ${record.patch} ${record.test_type} ${record.tags.join(" ")}`
           .toLowerCase()
@@ -45,9 +75,26 @@ export function useRecordBrowser(
         const leftPinned = pinnedSet.has(left.id) ? 0 : 1;
         const rightPinned = pinnedSet.has(right.id) ? 0 : 1;
         if (leftPinned !== rightPinned) return leftPinned - rightPinned;
-        return recordSort === "newest"
-          ? right.collected_at.localeCompare(left.collected_at)
-          : left.collected_at.localeCompare(right.collected_at);
+        if (recordSort === "oldest") {
+          return left.collected_at.localeCompare(right.collected_at);
+        }
+        if (recordSort === "severity") {
+          const rankDiff =
+            severityRank(left.check_status) - severityRank(right.check_status);
+          if (rankDiff !== 0) return rankDiff;
+          return right.collected_at.localeCompare(left.collected_at);
+        }
+        if (recordSort === "model") {
+          const modelDiff = left.model.localeCompare(right.model);
+          if (modelDiff !== 0) return modelDiff;
+          return right.collected_at.localeCompare(left.collected_at);
+        }
+        if (recordSort === "name") {
+          const nameDiff = left.name.localeCompare(right.name);
+          if (nameDiff !== 0) return nameDiff;
+          return right.collected_at.localeCompare(left.collected_at);
+        }
+        return right.collected_at.localeCompare(left.collected_at);
       });
   }, [
     records,
@@ -55,11 +102,43 @@ export function useRecordBrowser(
     typeFilter,
     resultFilter,
     reviewFilter,
+    modelFilter,
     recordSort,
     pinnedSet,
   ]);
 
   const recordGroups = useMemo(() => {
+    const pinnedItems: SelfTestSummary[] = [];
+    if (
+      recordSort === "severity" ||
+      recordSort === "model" ||
+      recordSort === "name"
+    ) {
+      const sortedItems: SelfTestSummary[] = [];
+      for (const record of filteredRecords) {
+        if (pinnedSet.has(record.id)) {
+          pinnedItems.push(record);
+        } else {
+          sortedItems.push(record);
+        }
+      }
+      const result = [];
+      if (pinnedItems.length > 0) {
+        result.push({
+          key: "pinned",
+          label: t("selftest.groupPinned"),
+          items: pinnedItems,
+        });
+      }
+      if (sortedItems.length > 0) {
+        result.push({
+          key: "sorted",
+          label: t(`selftest.sort.${recordSort}`),
+          items: sortedItems,
+        });
+      }
+      return result;
+    }
     const shift = (days: number) => {
       const date = new Date();
       date.setDate(date.getDate() - days);
@@ -70,7 +149,6 @@ export function useRecordBrowser(
     const today = localDate();
     const yesterday = shift(1);
     const weekAgo = shift(6);
-    const pinnedItems: SelfTestSummary[] = [];
     const groups = [
       {
         key: "today",
@@ -103,6 +181,9 @@ export function useRecordBrowser(
         day === today ? 0 : day === yesterday ? 1 : day >= weekAgo ? 2 : 3;
       groups[index].items.push(record);
     }
+    if (recordSort === "oldest") {
+      groups.reverse();
+    }
     const nonEmpty = groups.filter((group) => group.items.length > 0);
     if (pinnedItems.length > 0) {
       return [
@@ -115,7 +196,7 @@ export function useRecordBrowser(
       ];
     }
     return nonEmpty;
-  }, [filteredRecords, pinnedSet, t]);
+  }, [filteredRecords, pinnedSet, recordSort, t]);
 
   const toggleSelected = (id: string, shiftKey = false) => {
     const anchor = lastSelectedIdRef.current;
@@ -150,17 +231,20 @@ export function useRecordBrowser(
       recordQuery !== "" ||
       typeFilter !== "all" ||
       resultFilter !== "all" ||
-      reviewFilter !== "all";
+      reviewFilter !== "all" ||
+      modelFilter !== "all";
     const snapshot: FilterSnapshot = {
       recordQuery,
       typeFilter,
       resultFilter,
       reviewFilter,
+      modelFilter,
     };
     setRecordQuery("");
     setTypeFilter("all");
     setResultFilter("all");
     setReviewFilter("all");
+    setModelFilter("all");
     return hasActive ? snapshot : null;
   };
 
@@ -169,6 +253,7 @@ export function useRecordBrowser(
     setTypeFilter(snapshot.typeFilter);
     setResultFilter(snapshot.resultFilter);
     setReviewFilter(snapshot.reviewFilter);
+    setModelFilter(snapshot.modelFilter);
   };
 
   return {
@@ -184,6 +269,9 @@ export function useRecordBrowser(
     setResultFilter,
     reviewFilter,
     setReviewFilter,
+    modelFilter,
+    setModelFilter,
+    availableModels,
     filteredRecords,
     recordGroups,
     toggleSelected,

@@ -99,6 +99,19 @@ export function TargetSelector({
   busy: boolean;
 }) {
   const targets = discovery?.targets ?? [];
+  const optionSummary = [
+    !batchMode && selectedTargetId.startsWith("adb:") && autoEnterMode
+      ? t("directFlash.autoEnterMode")
+      : null,
+    reset ? t("directFlash.resetAfter") : null,
+    reset && waitAdb ? t("directFlash.waitAdb") : null,
+    !batchMode && reset && waitAdb && autoCapture
+      ? t("directFlash.autoCapture")
+      : null,
+    !batchMode && manualPort.trim() ? `COM${manualPort.trim()}` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <div className="grid gap-2.5 rounded-md border p-3 text-sm">
@@ -116,17 +129,6 @@ export function TargetSelector({
               />
               <span>{t("directFlash.batchMode")}</span>
             </label>
-          )}
-          {!batchMode && (
-            <Input
-              className="h-8 w-28 text-xs"
-              inputMode="numeric"
-              aria-label={t("directFlash.manualPort")}
-              placeholder={t("directFlash.manualPort")}
-              value={manualPort}
-              disabled={busy}
-              onChange={(event) => onManualPortChange(event.target.value)}
-            />
           )}
           <Button
             variant="outline"
@@ -308,62 +310,88 @@ export function TargetSelector({
         )}
       </div>
 
-      <div className="flex flex-wrap gap-4 pt-1">
-        {!batchMode &&
-          selectedTargetId.startsWith("adb:") &&
-          onAutoEnterModeChange && (
-            <label className="flex items-center gap-2">
-              <Checkbox
-                checked={autoEnterMode}
+      <details className="rounded border bg-muted/20 px-2.5 py-2">
+        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-xs font-medium">
+          <span>{t("directFlash.advancedOptions")}</span>
+          <span className="truncate font-normal text-muted-foreground">
+            {optionSummary || t("directFlash.optionsNone")}
+          </span>
+        </summary>
+        <div className="mt-2.5 grid gap-2.5">
+          {!batchMode && (
+            <label className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-muted-foreground">
+                {t("directFlash.manualPort")}
+              </span>
+              <Input
+                className="h-8 w-28 text-xs"
+                inputMode="numeric"
+                aria-label={t("directFlash.manualPort")}
+                placeholder={t("directFlash.manualPort")}
+                value={manualPort}
                 disabled={busy}
-                onCheckedChange={(checked) =>
-                  onAutoEnterModeChange(checked === true)
-                }
+                onChange={(event) => onManualPortChange(event.target.value)}
               />
-              <span>{t("directFlash.autoEnterMode")}</span>
             </label>
           )}
-        <label className="flex items-center gap-2">
-          <Checkbox
-            checked={reset}
-            disabled={busy}
-            onCheckedChange={(checked) => onResetChange(checked === true)}
-          />
-          <span>{t("directFlash.resetAfter")}</span>
-        </label>
-        <label className="flex items-center gap-2">
-          <Checkbox
-            checked={waitAdb}
-            disabled={busy || !reset}
-            onCheckedChange={(checked) => onWaitAdbChange(checked === true)}
-          />
-          <span>{t("directFlash.waitAdb")}</span>
-        </label>
-        {!batchMode && (
-          <label className="flex items-center gap-2">
-            <Checkbox
-              checked={autoCapture}
-              disabled={busy || !reset || !waitAdb}
-              onCheckedChange={(checked) =>
-                onAutoCaptureChange(checked === true)
-              }
-            />
-            <span>{t("directFlash.autoCapture")}</span>
-          </label>
-        )}
-        {batchMode && (
-          <label className="flex items-center gap-2">
-            <Checkbox
-              checked={continueOnError}
-              disabled={busy}
-              onCheckedChange={(checked) =>
-                onContinueOnErrorChange(checked === true)
-              }
-            />
-            <span>{t("directFlash.continueOnError")}</span>
-          </label>
-        )}
-      </div>
+          <div className="flex flex-wrap gap-4">
+            {!batchMode &&
+              selectedTargetId.startsWith("adb:") &&
+              onAutoEnterModeChange && (
+                <label className="flex items-center gap-2">
+                  <Checkbox
+                    checked={autoEnterMode}
+                    disabled={busy}
+                    onCheckedChange={(checked) =>
+                      onAutoEnterModeChange(checked === true)
+                    }
+                  />
+                  <span>{t("directFlash.autoEnterMode")}</span>
+                </label>
+              )}
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={reset}
+                disabled={busy}
+                onCheckedChange={(checked) => onResetChange(checked === true)}
+              />
+              <span>{t("directFlash.resetAfter")}</span>
+            </label>
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={waitAdb}
+                disabled={busy || !reset}
+                onCheckedChange={(checked) => onWaitAdbChange(checked === true)}
+              />
+              <span>{t("directFlash.waitAdb")}</span>
+            </label>
+            {!batchMode && (
+              <label className="flex items-center gap-2">
+                <Checkbox
+                  checked={autoCapture}
+                  disabled={busy || !reset || !waitAdb}
+                  onCheckedChange={(checked) =>
+                    onAutoCaptureChange(checked === true)
+                  }
+                />
+                <span>{t("directFlash.autoCapture")}</span>
+              </label>
+            )}
+            {batchMode && (
+              <label className="flex items-center gap-2">
+                <Checkbox
+                  checked={continueOnError}
+                  disabled={busy}
+                  onCheckedChange={(checked) =>
+                    onContinueOnErrorChange(checked === true)
+                  }
+                />
+                <span>{t("directFlash.continueOnError")}</span>
+              </label>
+            )}
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
