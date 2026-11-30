@@ -10,6 +10,7 @@ import {
   Sun,
   Upload,
   X,
+  Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { BrandMark } from "@/components/brand-mark";
@@ -19,6 +20,7 @@ import { ToastProvider, useToast } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SelfTestPage } from "./SelfTestPage";
 import { SettingsDialog } from "./SettingsDialog";
+import { DirectFlashDialog } from "./components/direct-flash-dialog";
 import { WelcomeGuide } from "./components/welcome-guide";
 import { importSelfTestBackup } from "./api/self_test";
 import { desktop } from "./api/transport";
@@ -32,6 +34,15 @@ function AppShell() {
   useTranslation();
   const toast = useToast();
   const [settings, setSettings] = useState(false);
+  const [directFlashOpen, setDirectFlashOpen] = useState(false);
+  const [directFlashPath, setDirectFlashPath] = useState<string>();
+  const [directFlashSeq, setDirectFlashSeq] = useState(0);
+  const [flashingBusy, setFlashingBusy] = useState(false);
+  const [pendingCapture, setPendingCapture] = useState<{
+    serial: string;
+    note?: string;
+    id: number;
+  } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [view, setView] = useState<"selftest" | "guide">("selftest");
   const [currentTheme, setCurrentTheme] = useState(themePreference);
@@ -39,7 +50,7 @@ function AppShell() {
   const [version, setVersion] = useState("");
   const [busy, setBusy] = useState(false);
   const [recordsRevision, setRecordsRevision] = useState(0);
-  const [dropActive, setDropActive] = useState(false);
+  const [dropKind, setDropKind] = useState<"backup" | "firmware" | null>(null);
   const update = useDesktopUpdate();
 
   const updatePreferences = useCallback(
@@ -101,21 +112,43 @@ function AppShell() {
     if (!desktop()) return;
     let unlisten: (() => void) | undefined;
     let active = true;
+    const isFirmwareDrop = (path: string) => {
+      const lower = path.toLowerCase();
+      if (
+        lower.endsWith(".pac") ||
+        lower.endsWith(".img") ||
+        lower.endsWith("_scatter.txt") ||
+        lower.endsWith(".xml")
+      ) {
+        return true;
+      }
+      if (directFlashOpen) return true;
+      const base = path.split(/[\\/]/).pop() ?? "";
+      return base !== "" && !base.includes(".");
+    };
     void import("@tauri-apps/api/webview")
       .then(({ getCurrentWebview }) =>
         getCurrentWebview().onDragDropEvent((event) => {
           if (event.payload.type === "enter") {
-            const hasZip = event.payload.paths.some((p) =>
-              p.toLowerCase().endsWith(".zip"),
-            );
-            if (hasZip) setDropActive(true);
+            const paths = event.payload.paths;
+            if (paths.some(isFirmwareDrop)) {
+              setDropKind("firmware");
+            } else if (paths.some((p) => p.toLowerCase().endsWith(".zip"))) {
+              setDropKind("backup");
+            }
           } else if (event.payload.type === "leave") {
-            setDropActive(false);
+            setDropKind(null);
           } else if (event.payload.type === "drop") {
-            setDropActive(false);
-            const zipPath = event.payload.paths.find((p) =>
-              p.toLowerCase().endsWith(".zip"),
-            );
+            setDropKind(null);
+            const paths = event.payload.paths;
+            const firmwarePath = paths.find(isFirmwareDrop);
+            if (firmwarePath) {
+              setDirectFlashPath(firmwarePath);
+              setDirectFlashSeq((n) => n + 1);
+              setDirectFlashOpen(true);
+              return;
+            }
+            const zipPath = paths.find((p) => p.toLowerCase().endsWith(".zip"));
             if (zipPath) void handleImportPath(zipPath);
           }
         }),
@@ -129,7 +162,7 @@ function AppShell() {
       active = false;
       unlisten?.();
     };
-  }, [handleImportPath]);
+  }, [handleImportPath, directFlashOpen]);
 
   return (
     <div className="app-shell">
@@ -142,12 +175,38 @@ function AppShell() {
         onLanguage={chooseLanguage}
         version={version}
         update={update}
-        collecting={busy}
+        collecting={busy || flashingBusy}
         recordTags={preferences.recordTags}
         xlsx={preferences.xlsx}
         onPreferencesChange={updatePreferences}
         onBackupImported={() => setRecordsRevision((n) => n + 1)}
+        onOpenDirectFlash={(initialPath) => {
+          setSettings(false);
+          setDirectFlashPath(initialPath);
+          setDirectFlashOpen(true);
+        }}
       />
+
+      {desktop() ? (
+        <DirectFlashDialog
+          open={directFlashOpen}
+          onOpenChange={(next) => {
+            setDirectFlashOpen(next);
+            if (!next) setDirectFlashPath(undefined);
+          }}
+          language={language}
+          collecting={busy}
+          initialPath={directFlashPath}
+          initialPathSeq={directFlashSeq}
+          onFlashBusyChange={setFlashingBusy}
+          onCaptureDevice={(serial, note) => {
+            setDirectFlashOpen(false);
+            setDirectFlashPath(undefined);
+            setView("selftest");
+            setPendingCapture({ serial, note, id: Date.now() });
+          }}
+        />
+      ) : null}
 
       <header className="appbar" data-tauri-drag-region>
         <button
@@ -159,7 +218,7 @@ function AppShell() {
             setView("selftest");
           }}
         >
-          <BrandMark busy={busy} />
+          <BrandMark busy={busy || flashingBusy} />
           <span className="wordmark-label">{t("app.name")}</span>
         </button>
         <div className="appbar-center" data-tauri-drag-region>
@@ -176,6 +235,17 @@ function AppShell() {
               {t("settings.update.available", {
                 version: update.availableVersion,
               })}
+            </Button>
+          ) : null}
+          {desktop() ? (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("directFlash.open")}
+              title={t("directFlash.open")}
+              onClick={() => setDirectFlashOpen(true)}
+            >
+              <Zap aria-hidden="true" />
             </Button>
           ) : null}
           <Button
@@ -294,17 +364,30 @@ function AppShell() {
             shortcutsOpen={shortcutsOpen}
             onShortcutsOpenChange={setShortcutsOpen}
             onImportBackup={() => void handleImportPath()}
+            captureRequest={pendingCapture}
             refreshKey={recordsRevision}
           />
         )}
       </div>
 
-      {dropActive ? (
+      {dropKind ? (
         <div className="app-drop-overlay" role="status" aria-live="polite">
           <div className="app-drop-card">
             <Upload size={24} aria-hidden="true" />
-            <strong>{t("settings.backupDropTitle")}</strong>
-            <span className="quiet">{t("settings.backupDropHint")}</span>
+            <strong>
+              {t(
+                dropKind === "firmware"
+                  ? "directFlash.dropTitle"
+                  : "settings.backupDropTitle",
+              )}
+            </strong>
+            <span className="quiet">
+              {t(
+                dropKind === "firmware"
+                  ? "directFlash.dropHint"
+                  : "settings.backupDropHint",
+              )}
+            </span>
           </div>
         </div>
       ) : null}

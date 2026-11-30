@@ -1,0 +1,496 @@
+use serde::Deserialize;
+use spm_selftest::flash_core::{
+    self, BatchTargetSpec, ComPortInfo, DirectFlashBatchOptions, DirectFlashBatchResult,
+    DirectFlashOptions, DirectFlashResult, FlashEngine, FlashHistoryEntry, FlashProgressEvent,
+    ResolvedFirmware, TargetDiscovery,
+};
+use tauri::{AppHandle, Manager, ipc::Channel};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectFlashCommandRequest {
+    path: String,
+    candidate: Option<String>,
+    adb_serial: Option<String>,
+    fastboot_serial: Option<String>,
+    expected_product: Option<String>,
+    partition: Option<String>,
+    port: Option<u16>,
+    da_path: Option<String>,
+    auth_path: Option<String>,
+    reset: bool,
+    wait_adb: bool,
+    chinese: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectFlashBatchCommandRequest {
+    path: String,
+    candidate: Option<String>,
+    targets: Vec<BatchTargetSpec>,
+    expected_product: Option<String>,
+    partition: Option<String>,
+    da_path: Option<String>,
+    auth_path: Option<String>,
+    reset: bool,
+    wait_adb: bool,
+    continue_on_error: bool,
+    chinese: bool,
+}
+
+#[tauri::command]
+pub async fn flash_resolve_version(
+    app: AppHandle,
+    path: String,
+    candidate: Option<String>,
+) -> Result<ResolvedFirmware, String> {
+    let desktop = app.path().desktop_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        flash_core::resolve_version(&path, candidate.as_deref(), desktop.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_com_ports() -> Result<Vec<ComPortInfo>, String> {
+    tauri::async_runtime::spawn_blocking(flash_core::list_com_ports)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn flash_discover_targets(
+    app: AppHandle,
+    path: Option<String>,
+    candidate: Option<String>,
+) -> Result<TargetDiscovery, String> {
+    let desktop = app.path().desktop_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|p| {
+                flash_core::resolve_version(p, candidate.as_deref(), desktop.as_deref()).ok()
+            });
+        flash_core::discover_targets(resolved.as_ref())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn flash_pick_path(app: AppHandle, kind: String) -> Result<Option<String>, String> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    match kind.as_str() {
+        "folder" => {
+            app.dialog().file().pick_folder(move |folder| {
+                let _ = send.send(
+                    folder
+                        .and_then(|path| path.into_path().ok())
+                        .map(|path| path.to_string_lossy().into_owned()),
+                );
+            });
+        }
+        "da" => {
+            app.dialog()
+                .file()
+                .add_filter("Download Agent", &["bin"])
+                .pick_file(move |file| {
+                    let _ = send.send(
+                        file.and_then(|path| path.into_path().ok())
+                            .map(|path| path.to_string_lossy().into_owned()),
+                    );
+                });
+        }
+        "auth" => {
+            app.dialog()
+                .file()
+                .add_filter("OEM Auth", &["auth"])
+                .pick_file(move |file| {
+                    let _ = send.send(
+                        file.and_then(|path| path.into_path().ok())
+                            .map(|path| path.to_string_lossy().into_owned()),
+                    );
+                });
+        }
+        _ => {
+            app.dialog()
+                .file()
+                .add_filter("Firmware package", &["pac", "zip", "img", "xml", "txt"])
+                .pick_file(move |file| {
+                    let _ = send.send(
+                        file.and_then(|path| path.into_path().ok())
+                            .map(|path| path.to_string_lossy().into_owned()),
+                    );
+                });
+        }
+    }
+    Ok(receive.await.ok().flatten())
+}
+
+#[tauri::command]
+pub async fn flash_history_list() -> Result<Vec<FlashHistoryEntry>, String> {
+    tauri::async_runtime::spawn_blocking(flash_core::history::load_history)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_history_clear() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(flash_core::history::clear_history)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+fn engine_label(engine: FlashEngine) -> &'static str {
+    match engine {
+        FlashEngine::Unisoc => "UNISOC CmdDloader (PAC)",
+        FlashEngine::MtkV5 => "MTK SP Flash Tool V5",
+        FlashEngine::MtkV6 => "MTK SP Flash Tool V6",
+        FlashEngine::Fastboot => "Android Fastboot",
+    }
+}
+
+fn make_history_entry(
+    input_path: &str,
+    resolved_file: &str,
+    engine: FlashEngine,
+    target_label: &str,
+    serial: Option<String>,
+    port: Option<u16>,
+    outcome: Result<&DirectFlashResult, &str>,
+) -> FlashHistoryEntry {
+    let now = chrono::Utc::now();
+    let id = format!("{}-{}", now.timestamp_millis(), std::process::id());
+    match outcome {
+        Ok(res) => FlashHistoryEntry {
+            id,
+            timestamp: now.to_rfc3339(),
+            input_path: input_path.to_owned(),
+            resolved_file: res.resolved_file.clone(),
+            engine: res.engine,
+            target_label: target_label.to_owned(),
+            serial: res.adb_serial.clone().or(serial),
+            port: res.port.or(port),
+            status: "passed".into(),
+            verified: res.verified,
+            error: None,
+            log_path: res.log_path.clone(),
+        },
+        Err(err) => FlashHistoryEntry {
+            id,
+            timestamp: now.to_rfc3339(),
+            input_path: input_path.to_owned(),
+            resolved_file: resolved_file.to_owned(),
+            engine,
+            target_label: target_label.to_owned(),
+            serial,
+            port,
+            status: "failed".into(),
+            verified: false,
+            error: Some(err.to_owned()),
+            log_path: None,
+        },
+    }
+}
+
+#[tauri::command]
+pub async fn flash_execute_version(
+    app: AppHandle,
+    request: DirectFlashCommandRequest,
+    progress: Channel<FlashProgressEvent>,
+) -> Result<Option<DirectFlashResult>, String> {
+    let guard = super::flashing::FLASH
+        .try_lock()
+        .map_err(|_| "A device operation is already running.")?;
+
+    let desktop = app.path().desktop_dir().ok();
+    let cache_root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())?;
+
+    let path_for_resolve = request.path.clone();
+    let candidate_for_resolve = request.candidate.clone();
+    let desktop_for_resolve = desktop.clone();
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        flash_core::resolve_version(
+            &path_for_resolve,
+            candidate_for_resolve.as_deref(),
+            desktop_for_resolve.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    let engine = resolved.engine.ok_or_else(|| {
+        "Multiple firmware candidates found; select a specific firmware file first.".to_owned()
+    })?;
+    if !resolved.engine_available {
+        return Err(resolved
+            .engine_hint
+            .unwrap_or_else(|| "Required flashing tool is not installed.".into()));
+    }
+
+    let file_label = resolved
+        .selected_file
+        .clone()
+        .unwrap_or_else(|| request.path.clone());
+    let target_label = if let Some(port) = request.port {
+        format!("COM{port}")
+    } else if let Some(serial) = request.fastboot_serial.as_deref().filter(|s| !s.is_empty()) {
+        format!("Fastboot: {serial}")
+    } else if let Some(serial) = request.adb_serial.as_deref().filter(|s| !s.is_empty()) {
+        format!("ADB: {serial}")
+    } else if request.chinese {
+        "自动检测下载端口".to_owned()
+    } else {
+        "Auto-detect download COM port".to_owned()
+    };
+
+    let heading = if request.chinese {
+        "确认直接刷写该版本固件？"
+    } else {
+        "Confirm direct firmware version flash?"
+    };
+    let message = if request.chinese {
+        format!(
+            "{heading}\n引擎：{}\n版本：{}\n目标：{}\n刷写后重启：{}",
+            engine_label(engine),
+            file_label,
+            target_label,
+            if request.reset { "是" } else { "否" }
+        )
+    } else {
+        format!(
+            "{heading}\nEngine: {}\nFirmware: {}\nTarget: {}\nReboot after flash: {}",
+            engine_label(engine),
+            file_label,
+            target_label,
+            if request.reset { "Yes" } else { "No" }
+        )
+    };
+
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(message)
+        .title(if request.chinese {
+            "确认刷写版本"
+        } else {
+            "Confirm version flash"
+        })
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .show(move |confirmed| {
+            let _ = send.send(confirmed);
+        });
+    if !receive.await.unwrap_or(false) {
+        return Ok(None);
+    }
+
+    let input_path = request.path.clone();
+    let serial_copy = request
+        .adb_serial
+        .clone()
+        .or_else(|| request.fastboot_serial.clone());
+    let port_copy = request.port;
+    let options = DirectFlashOptions {
+        path: request.path,
+        candidate: request.candidate,
+        adb_serial: request.adb_serial,
+        fastboot_serial: request.fastboot_serial,
+        expected_product: request.expected_product,
+        partition: request.partition,
+        port: request.port,
+        da_path: request.da_path,
+        auth_path: request.auth_path,
+        reset: request.reset,
+        wait_adb: request.wait_adb,
+        port_timeout_secs: Some(60),
+    };
+
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let mut emit = |event: FlashProgressEvent| {
+            let _ = progress.send(event);
+        };
+        let outcome =
+            flash_core::execute_version(options, &cache_root, desktop.as_deref(), &mut emit);
+        let entry = match &outcome {
+            Ok(res) => make_history_entry(
+                &input_path,
+                &file_label,
+                engine,
+                &target_label,
+                serial_copy,
+                port_copy,
+                Ok(res),
+            ),
+            Err(err) => make_history_entry(
+                &input_path,
+                &file_label,
+                engine,
+                &target_label,
+                serial_copy,
+                port_copy,
+                Err(err.as_str()),
+            ),
+        };
+        let _ = flash_core::history::append_history(entry);
+        outcome
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    Ok(Some(result))
+}
+
+#[tauri::command]
+pub async fn flash_execute_batch(
+    app: AppHandle,
+    request: DirectFlashBatchCommandRequest,
+    progress: Channel<FlashProgressEvent>,
+) -> Result<Option<DirectFlashBatchResult>, String> {
+    let guard = super::flashing::FLASH
+        .try_lock()
+        .map_err(|_| "A device operation is already running.")?;
+    if request.targets.is_empty() {
+        return Err("Select at least one target device to run a batch flash.".into());
+    }
+
+    let desktop = app.path().desktop_dir().ok();
+    let cache_root = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())?;
+
+    let path_for_resolve = request.path.clone();
+    let candidate_for_resolve = request.candidate.clone();
+    let desktop_for_resolve = desktop.clone();
+    let resolved = tauri::async_runtime::spawn_blocking(move || {
+        flash_core::resolve_version(
+            &path_for_resolve,
+            candidate_for_resolve.as_deref(),
+            desktop_for_resolve.as_deref(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    let engine = resolved.engine.ok_or_else(|| {
+        "Multiple firmware candidates found; select a specific firmware file first.".to_owned()
+    })?;
+    if !resolved.engine_available {
+        return Err(resolved
+            .engine_hint
+            .unwrap_or_else(|| "Required flashing tool is not installed.".into()));
+    }
+
+    let file_label = resolved
+        .selected_file
+        .clone()
+        .unwrap_or_else(|| request.path.clone());
+    let target_list: Vec<_> = request
+        .targets
+        .iter()
+        .map(|item| item.label.as_str())
+        .collect();
+    let message = if request.chinese {
+        format!(
+            "确认按队列依次刷写 {} 台设备？\n引擎：{}\n版本：{}\n目标：\n- {}",
+            request.targets.len(),
+            engine_label(engine),
+            file_label,
+            target_list.join("\n- ")
+        )
+    } else {
+        format!(
+            "Confirm sequential batch flash to {} devices?\nEngine: {}\nFirmware: {}\nTargets:\n- {}",
+            request.targets.len(),
+            engine_label(engine),
+            file_label,
+            target_list.join("\n- ")
+        )
+    };
+
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(message)
+        .title(if request.chinese {
+            "确认批量刷写"
+        } else {
+            "Confirm batch flash"
+        })
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .show(move |confirmed| {
+            let _ = send.send(confirmed);
+        });
+    if !receive.await.unwrap_or(false) {
+        return Ok(None);
+    }
+
+    let input_path = request.path.clone();
+    let targets_copy = request.targets.clone();
+    let options = DirectFlashBatchOptions {
+        path: request.path,
+        candidate: request.candidate,
+        targets: request.targets,
+        expected_product: request.expected_product,
+        partition: request.partition,
+        da_path: request.da_path,
+        auth_path: request.auth_path,
+        reset: request.reset,
+        wait_adb: request.wait_adb,
+        continue_on_error: request.continue_on_error,
+        port_timeout_secs: Some(60),
+    };
+
+    let batch = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let mut emit = |event: FlashProgressEvent| {
+            let _ = progress.send(event);
+        };
+        let result =
+            flash_core::execute_batch(options, &cache_root, desktop.as_deref(), &mut emit)?;
+        for outcome in &result.outcomes {
+            let spec = targets_copy
+                .iter()
+                .find(|item| item.id == outcome.target_id);
+            let serial =
+                spec.and_then(|s| s.adb_serial.clone().or_else(|| s.fastboot_serial.clone()));
+            let port = spec.and_then(|s| s.port);
+            let entry = match (&outcome.result, &outcome.error) {
+                (Some(res), _) => make_history_entry(
+                    &input_path,
+                    &result.resolved_file,
+                    result.engine,
+                    &outcome.target_label,
+                    serial,
+                    port,
+                    Ok(res),
+                ),
+                (None, Some(err)) => make_history_entry(
+                    &input_path,
+                    &result.resolved_file,
+                    result.engine,
+                    &outcome.target_label,
+                    serial,
+                    port,
+                    Err(err.as_str()),
+                ),
+                _ => continue,
+            };
+            let _ = flash_core::history::append_history(entry);
+        }
+        Ok::<DirectFlashBatchResult, String>(result)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+
+    Ok(Some(batch))
+}

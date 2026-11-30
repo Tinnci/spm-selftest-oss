@@ -1,0 +1,181 @@
+import type { FlashEngine, ResolvedFirmware } from "@/api/flash";
+import { t } from "@/i18n";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+
+export const FASTBOOT_PARTITIONS = [
+  "boot",
+  "init_boot",
+  "vendor_boot",
+  "dtbo",
+  "recovery",
+  "system",
+  "system_ext",
+  "vendor",
+  "product",
+  "odm",
+];
+
+const selectClass =
+  "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
+
+export function flashEngineLabel(engine: FlashEngine): string {
+  switch (engine) {
+    case "unisoc":
+      return "UNISOC · PAC";
+    case "mtk_v5":
+      return "MTK V5 · Scatter";
+    case "mtk_v6":
+      return "MTK V6 · Console XML";
+    case "fastboot":
+      return "Android Fastboot";
+  }
+}
+
+export function FirmwareSummaryCard({
+  resolved,
+  candidate,
+  onCandidateChange,
+  daPath,
+  onDaPathChange,
+  authPath,
+  onAuthPathChange,
+  expectedProduct,
+  onExpectedProductChange,
+  partition,
+  onPartitionChange,
+  onBrowseDa,
+  onBrowseAuth,
+  busy,
+}: {
+  resolved: ResolvedFirmware;
+  candidate: string;
+  onCandidateChange: (value: string) => void;
+  daPath: string;
+  onDaPathChange: (value: string) => void;
+  authPath: string;
+  onAuthPathChange: (value: string) => void;
+  expectedProduct: string;
+  onExpectedProductChange: (value: string) => void;
+  partition: string;
+  onPartitionChange: (value: string) => void;
+  onBrowseDa: () => void;
+  onBrowseAuth: () => void;
+  busy: boolean;
+}) {
+  return (
+    <div className="grid gap-2 rounded-md border p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        {resolved.engine ? (
+          <Badge variant="secondary">{flashEngineLabel(resolved.engine)}</Badge>
+        ) : (
+          <Badge variant="outline">{t("directFlash.chooseCandidate")}</Badge>
+        )}
+        {resolved.isRemote && (
+          <Badge variant="outline">{t("directFlash.remoteStaging")}</Badge>
+        )}
+        {resolved.isArchive && (
+          <Badge variant="outline">{t("directFlash.archiveExtract")}</Badge>
+        )}
+        {resolved.selectedFile && (
+          <span className="font-mono text-xs">{resolved.selectedFile}</span>
+        )}
+      </div>
+      {resolved.summary && (
+        <p className="text-muted-foreground">{resolved.summary}</p>
+      )}
+      {!resolved.engineAvailable && resolved.engineHint && (
+        <p className="text-destructive">{resolved.engineHint}</p>
+      )}
+      {resolved.candidates.length > 1 && (
+        <label className="grid gap-1">
+          {t("directFlash.candidateLabel")}
+          <select
+            className={selectClass}
+            value={candidate}
+            disabled={busy}
+            onChange={(event) => onCandidateChange(event.target.value)}
+          >
+            <option value="">{t("directFlash.chooseCandidate")}</option>
+            {resolved.candidates.map((item) => (
+              <option key={item.relativePath} value={item.relativePath}>
+                {item.relativePath} · {flashEngineLabel(item.engine)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {resolved.engine === "mtk_v5" && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="grid gap-1">
+            {t("directFlash.daPath")}
+            <div className="flex gap-1">
+              <Input
+                value={daPath}
+                disabled={busy}
+                onChange={(event) => onDaPathChange(event.target.value)}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onBrowseDa}
+              >
+                …
+              </Button>
+            </div>
+          </label>
+          <label className="grid gap-1">
+            {t("directFlash.authPath")}
+            <div className="flex gap-1">
+              <Input
+                value={authPath}
+                disabled={busy}
+                onChange={(event) => onAuthPathChange(event.target.value)}
+              />
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onBrowseAuth}
+              >
+                …
+              </Button>
+            </div>
+          </label>
+        </div>
+      )}
+      {resolved.engine === "fastboot" && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="grid gap-1">
+            {t("directFlash.expectedProduct")}
+            <Input
+              value={expectedProduct}
+              disabled={busy}
+              placeholder={t("directFlash.optional")}
+              onChange={(event) => onExpectedProductChange(event.target.value)}
+            />
+          </label>
+          {resolved.partitions.length === 1 && (
+            <label className="grid gap-1">
+              {t("flash.partition")}
+              <select
+                className={selectClass}
+                value={partition}
+                disabled={busy}
+                onChange={(event) => onPartitionChange(event.target.value)}
+              >
+                {FASTBOOT_PARTITIONS.map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

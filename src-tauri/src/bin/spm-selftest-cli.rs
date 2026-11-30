@@ -2,6 +2,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use spm_selftest::flash_core::{
+    DirectFlashOptions, FlashHistoryEntry, FlashProgressEvent, discover_targets, execute_version,
+    history, resolve_version,
+};
 use spm_selftest::self_test::{
     SelfTestError, SelfTestRecord, XlsxOptions, compute_diff, data_dir, encode_text,
     export_backup_zip, import_backup_zip, render_csv_ledger, render_markdown_report,
@@ -121,6 +125,41 @@ enum Commands {
         file: PathBuf,
         #[arg(long)]
         overwrite: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    Flash {
+        path: String,
+        #[arg(long)]
+        candidate: Option<String>,
+        #[arg(long)]
+        serial: Option<String>,
+        #[arg(long)]
+        fastboot_serial: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        product: Option<String>,
+        #[arg(long)]
+        partition: Option<String>,
+        #[arg(long)]
+        da: Option<String>,
+        #[arg(long)]
+        auth: Option<String>,
+        #[arg(long)]
+        no_reset: bool,
+        #[arg(long)]
+        wait_adb: bool,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    FlashHistory {
+        #[arg(long)]
+        limit: Option<usize>,
         #[arg(long)]
         json: bool,
     },
@@ -586,6 +625,219 @@ fn run() -> ExitCode {
                 Err(error) => fail(error, EXIT_CAPTURE),
             }
         }
+        Commands::Flash {
+            path,
+            candidate,
+            serial,
+            fastboot_serial,
+            port,
+            product,
+            partition,
+            da,
+            auth,
+            no_reset,
+            wait_adb,
+            dry_run,
+            yes,
+            json,
+        } => {
+            let desktop = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|home| PathBuf::from(home).join("Desktop"));
+            let resolved = match resolve_version(&path, candidate.as_deref(), desktop.as_deref()) {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    return fail(
+                        SelfTestError::with_message("flash_resolve", error),
+                        EXIT_USAGE,
+                    );
+                }
+            };
+            if dry_run {
+                let discovery = discover_targets(Some(&resolved));
+                if json {
+                    return print_json(&serde_json::json!({
+                        "firmware": resolved,
+                        "discovery": discovery,
+                    }));
+                }
+                println!(
+                    "path={} engine={:?} file={} remote={} archive={} available={}",
+                    resolved.normalized_path.display(),
+                    resolved.engine,
+                    resolved.selected_file.as_deref().unwrap_or("-"),
+                    resolved.is_remote,
+                    resolved.is_archive,
+                    resolved.engine_available
+                );
+                if let Some(summary) = resolved.summary {
+                    println!("summary={summary}");
+                }
+                for item in resolved.candidates {
+                    println!("candidate={} ({:?})", item.relative_path, item.engine);
+                }
+                println!("guidance={}", discovery.default_mode_guidance);
+                if let Some(recommended) = &discovery.recommended_id {
+                    println!("recommended={recommended}");
+                }
+                for target in &discovery.targets {
+                    println!(
+                        "target={} compat={:?} transition={:?} {}",
+                        target.id,
+                        target.compatibility,
+                        target.mode_plan.transition,
+                        target.mode_plan.instruction
+                    );
+                }
+                return ExitCode::from(EXIT_OK);
+            }
+            if !yes {
+                return fail(
+                    SelfTestError::with_message(
+                        "confirmation_required",
+                        "Pass --yes to confirm flashing (inspect first with --dry-run).",
+                    ),
+                    EXIT_USAGE,
+                );
+            }
+            if serial.is_none() && fastboot_serial.is_none() && port.is_none() {
+                let discovery = discover_targets(Some(&resolved));
+                if discovery.multiple_matches {
+                    let ids: Vec<_> = discovery
+                        .targets
+                        .iter()
+                        .map(|target| target.id.as_str())
+                        .collect();
+                    return fail(
+                        SelfTestError::with_message(
+                            "multiple_targets",
+                            format!(
+                                "Multiple compatible targets detected ({}); pass --serial, --fastboot-serial, or --port.",
+                                ids.join(", ")
+                            ),
+                        ),
+                        EXIT_USAGE,
+                    );
+                }
+            }
+            let cache_root = std::env::temp_dir().join("spm-selftest-cli-flash");
+            let input_path = path.clone();
+            let resolved_file = resolved
+                .selected_file
+                .clone()
+                .unwrap_or_else(|| path.clone());
+            let engine = resolved.engine;
+            let serial_copy = serial.clone().or_else(|| fastboot_serial.clone());
+            let target_label = port
+                .map(|p| format!("COM{p}"))
+                .or_else(|| serial_copy.clone())
+                .unwrap_or_else(|| "auto".into());
+            let options = DirectFlashOptions {
+                path,
+                candidate,
+                adb_serial: serial,
+                fastboot_serial,
+                expected_product: product,
+                partition,
+                port,
+                da_path: da,
+                auth_path: auth,
+                reset: !no_reset,
+                wait_adb,
+                port_timeout_secs: Some(60),
+            };
+            let mut emit = |event: FlashProgressEvent| {
+                if !json {
+                    eprintln!("[{:?}] {}", event.stage, event.message);
+                }
+            };
+            match execute_version(options, &cache_root, desktop.as_deref(), &mut emit) {
+                Ok(result) => {
+                    let now = chrono::Utc::now();
+                    let _ = history::append_history(FlashHistoryEntry {
+                        id: format!("{}-{}", now.timestamp_millis(), std::process::id()),
+                        timestamp: now.to_rfc3339(),
+                        input_path,
+                        resolved_file: result.resolved_file.clone(),
+                        engine: result.engine,
+                        target_label,
+                        serial: result.adb_serial.clone().or(serial_copy),
+                        port: result.port.or(port),
+                        status: "passed".into(),
+                        verified: result.verified,
+                        error: None,
+                        log_path: result.log_path.clone(),
+                    });
+                    if json {
+                        print_json(&result)
+                    } else {
+                        println!(
+                            "flashed={} engine={:?} verified={} port={}",
+                            result.resolved_file,
+                            result.engine,
+                            result.verified,
+                            result
+                                .port
+                                .map(|p| format!("COM{p}"))
+                                .unwrap_or_else(|| "-".into())
+                        );
+                        if let Some(log_path) = result.log_path {
+                            println!("log={}", log_path.display());
+                        }
+                        ExitCode::from(EXIT_OK)
+                    }
+                }
+                Err(error) => {
+                    if let Some(eng) = engine {
+                        let now = chrono::Utc::now();
+                        let _ = history::append_history(FlashHistoryEntry {
+                            id: format!("{}-{}", now.timestamp_millis(), std::process::id()),
+                            timestamp: now.to_rfc3339(),
+                            input_path,
+                            resolved_file,
+                            engine: eng,
+                            target_label,
+                            serial: serial_copy,
+                            port,
+                            status: "failed".into(),
+                            verified: false,
+                            error: Some(error.clone()),
+                            log_path: None,
+                        });
+                    }
+                    fail(
+                        SelfTestError::with_message("flash_failed", error),
+                        EXIT_CAPTURE,
+                    )
+                }
+            }
+        }
+        Commands::FlashHistory { limit, json } => match history::load_history() {
+            Ok(mut entries) => {
+                if let Some(max) = limit {
+                    entries.truncate(max);
+                }
+                if json {
+                    print_json(&entries)
+                } else {
+                    for entry in entries {
+                        println!(
+                            "{} | {} | {:?} | {} | {}",
+                            entry.timestamp,
+                            entry.status,
+                            entry.engine,
+                            entry.resolved_file,
+                            entry.target_label
+                        );
+                    }
+                    ExitCode::from(EXIT_OK)
+                }
+            }
+            Err(error) => fail(
+                SelfTestError::with_message("flash_history", error),
+                EXIT_CAPTURE,
+            ),
+        },
     }
 }
 

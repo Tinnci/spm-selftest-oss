@@ -1,0 +1,616 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  ClipboardPaste,
+  FileArchive,
+  FolderOpen,
+  History,
+  Smartphone,
+  Zap,
+} from "lucide-react";
+import { readClipboardText } from "@/api/shell";
+import { desktop } from "@/api/transport";
+import {
+  clearFlashHistory,
+  discoverFlashTargets,
+  executeDirectFlash,
+  executeDirectFlashBatch,
+  listFlashHistory,
+  pickFlashPath,
+  resolveFirmwareVersion,
+  type BatchTargetOutcome,
+  type BatchTargetSpec,
+  type FlashHistoryEntry,
+  type FlashProgressEvent,
+  type ResolvedFirmware,
+  type TargetDiscovery,
+} from "@/api/flash";
+import { t, type Language } from "@/i18n";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Progress } from "@/components/ui/progress";
+import { FirmwareSummaryCard } from "@/components/flash/firmware-summary-card";
+import { FlashHistoryPanel } from "@/components/flash/flash-history-panel";
+import { TargetSelector } from "@/components/flash/target-selector";
+
+const RECENT_PATHS_KEY = "spm-direct-flash-recent";
+
+function loadRecentPaths(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_PATHS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentPath(path: string): string[] {
+  const next = [
+    path,
+    ...loadRecentPaths().filter((item) => item !== path),
+  ].slice(0, 5);
+  try {
+    localStorage.setItem(RECENT_PATHS_KEY, JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+export function DirectFlashDialog({
+  open,
+  onOpenChange,
+  language,
+  collecting,
+  initialPath,
+  initialPathSeq = 0,
+  onFlashBusyChange,
+  onFlashed,
+  onCaptureDevice,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  language: Language;
+  collecting: boolean;
+  initialPath?: string;
+  initialPathSeq?: number;
+  onFlashBusyChange?: (busy: boolean) => void;
+  onFlashed?: () => void;
+  onCaptureDevice?: (serial: string, note?: string) => void;
+}) {
+  const [path, setPath] = useState("");
+  const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
+  const [resolving, setResolving] = useState(false);
+  const [resolved, setResolved] = useState<ResolvedFirmware | null>(null);
+  const [candidate, setCandidate] = useState("");
+  const [daPath, setDaPath] = useState("");
+  const [authPath, setAuthPath] = useState("");
+  const [expectedProduct, setExpectedProduct] = useState("");
+  const [partition, setPartition] = useState("boot");
+  const [discovery, setDiscovery] = useState<TargetDiscovery | null>(null);
+  const [selectedTargetId, setSelectedTargetId] = useState("auto");
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const [continueOnError, setContinueOnError] = useState(true);
+  const [batchOutcomes, setBatchOutcomes] = useState<BatchTargetOutcome[]>([]);
+  const [manualPort, setManualPort] = useState("");
+  const [reset, setReset] = useState(true);
+  const [waitAdb, setWaitAdb] = useState(false);
+  const [autoCapture, setAutoCapture] = useState(false);
+  const [flashing, setFlashing] = useState(false);
+  const [stageEvent, setStageEvent] = useState<FlashProgressEvent | null>(null);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [status, setStatus] = useState("");
+  const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [history, setHistory] = useState<FlashHistoryEntry[]>([]);
+
+  useEffect(() => {
+    onFlashBusyChange?.(flashing);
+  }, [flashing, onFlashBusyChange]);
+
+  const loadHistoryList = useCallback(async () => {
+    if (!desktop()) return;
+    try {
+      const items = await listFlashHistory();
+      setHistory(Array.isArray(items) ? items : []);
+    } catch {}
+  }, []);
+
+  const refreshTargets = useCallback(
+    async (targetPath?: string, selectedCandidate?: string) => {
+      if (!desktop()) return;
+      try {
+        const result = await discoverFlashTargets(
+          targetPath,
+          selectedCandidate,
+        );
+        setDiscovery(result);
+        setSelectedTargetId((current) => {
+          if (
+            current &&
+            current !== "auto" &&
+            result.targets.some((item) => item.id === current)
+          ) {
+            return current;
+          }
+          if (!result.multipleMatches && result.recommendedId) {
+            return result.recommendedId;
+          }
+          if (result.multipleMatches) {
+            return "";
+          }
+          return "auto";
+        });
+        setBatchIds((current) =>
+          current.filter((id) => result.targets.some((item) => item.id === id)),
+        );
+      } catch {}
+    },
+    [],
+  );
+
+  const inspect = useCallback(
+    async (targetPath: string, selectedCandidate?: string) => {
+      const trimmed = targetPath.trim();
+      if (!trimmed) return;
+      setResolving(true);
+      setStatus("");
+      setCapturedSerial(null);
+      try {
+        const info = await resolveFirmwareVersion(trimmed, selectedCandidate);
+        setResolved(info);
+        const nextCandidate = selectedCandidate ?? info.selectedFile ?? "";
+        setCandidate(nextCandidate);
+        setDaPath(info.daPath ?? "");
+        setAuthPath(info.authPath ?? "");
+        if (info.partitions.length === 1) {
+          setPartition(info.partitions[0].partition);
+        }
+        setRecentPaths(saveRecentPath(trimmed));
+        await refreshTargets(trimmed, nextCandidate);
+      } catch (error) {
+        setResolved(null);
+        setStatus(error instanceof Error ? error.message : String(error));
+      } finally {
+        setResolving(false);
+      }
+    },
+    [refreshTargets],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    void loadHistoryList();
+    if (initialPath?.trim()) {
+      setPath(initialPath.trim());
+      void inspect(initialPath.trim());
+    } else {
+      void refreshTargets(path, candidate);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialPath, initialPathSeq]);
+
+  async function handlePasteLink() {
+    try {
+      const text = (await readClipboardText()).trim();
+      if (!text) return;
+      setPath(text);
+      await inspect(text);
+    } catch {}
+  }
+
+  async function handleBrowse(kind: "file" | "folder" | "da" | "auth") {
+    const picked = await pickFlashPath(kind);
+    if (!picked) return;
+    if (kind === "da") {
+      setDaPath(picked);
+      return;
+    }
+    if (kind === "auth") {
+      setAuthPath(picked);
+      return;
+    }
+    setPath(picked);
+    await inspect(picked);
+  }
+
+  function toggleBatchId(id: string) {
+    setBatchIds((current) =>
+      current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [...current, id],
+    );
+  }
+
+  async function handleFlash() {
+    if (!resolved?.engine) return;
+    setFlashing(true);
+    setStatus("");
+    setLogs([]);
+    setStageEvent(null);
+    setBatchOutcomes([]);
+    setCapturedSerial(null);
+    try {
+      if (batchMode) {
+        const specs: BatchTargetSpec[] = (discovery?.targets ?? [])
+          .filter((item) => batchIds.includes(item.id))
+          .map((item) => ({
+            id: item.id,
+            label: item.label,
+            ...(item.transport === "adb" &&
+              item.serial && { adbSerial: item.serial }),
+            ...(item.transport === "fastboot" &&
+              item.serial && { fastbootSerial: item.serial }),
+            ...(item.transport === "com_port" &&
+              item.port && { port: item.port }),
+          }));
+        const batch = await executeDirectFlashBatch(
+          {
+            path: path.trim(),
+            ...(candidate && { candidate }),
+            targets: specs,
+            ...(expectedProduct.trim() && {
+              expectedProduct: expectedProduct.trim(),
+            }),
+            ...(resolved.engine === "fastboot" &&
+              resolved.partitions.length === 1 && { partition }),
+            ...(daPath.trim() && { daPath: daPath.trim() }),
+            ...(authPath.trim() && { authPath: authPath.trim() }),
+            reset,
+            waitAdb,
+            continueOnError,
+            chinese: language === "zh-CN",
+          },
+          (event) => {
+            setStageEvent(event);
+            if (event.logLine) {
+              setLogs((current) => [...current.slice(-59), event.logLine!]);
+            }
+          },
+        );
+        if (batch) {
+          setBatchOutcomes(batch.outcomes);
+          setStatus(
+            t("directFlash.batchCompleted", {
+              passed: batch.passed,
+              failed: batch.failed,
+              file: batch.resolvedFile,
+            }),
+          );
+          onFlashed?.();
+        } else {
+          setStatus(t("directFlash.cancelled"));
+        }
+        return;
+      }
+
+      const parsedManualPort = manualPort.trim()
+        ? Number(manualPort.trim())
+        : undefined;
+      let adbSerial: string | undefined;
+      let fastbootSerial: string | undefined;
+      let port = parsedManualPort;
+      if (selectedTargetId.startsWith("adb:")) {
+        adbSerial = selectedTargetId.slice(4);
+      } else if (selectedTargetId.startsWith("fastboot:")) {
+        fastbootSerial = selectedTargetId.slice(9);
+      } else if (selectedTargetId.startsWith("com:") && !port) {
+        port = Number(selectedTargetId.slice(4));
+      }
+      const result = await executeDirectFlash(
+        {
+          path: path.trim(),
+          ...(candidate && { candidate }),
+          ...(adbSerial && { adbSerial }),
+          ...(fastbootSerial && { fastbootSerial }),
+          ...(expectedProduct.trim() && {
+            expectedProduct: expectedProduct.trim(),
+          }),
+          ...(resolved.engine === "fastboot" &&
+            resolved.partitions.length === 1 && { partition }),
+          ...(port && port > 0 && { port }),
+          ...(daPath.trim() && { daPath: daPath.trim() }),
+          ...(authPath.trim() && { authPath: authPath.trim() }),
+          reset,
+          waitAdb,
+          chinese: language === "zh-CN",
+        },
+        (event) => {
+          setStageEvent(event);
+          if (event.logLine) {
+            setLogs((current) => [...current.slice(-59), event.logLine!]);
+          }
+        },
+      );
+      if (result) {
+        setStatus(
+          t("directFlash.completed", {
+            file: result.resolvedFile,
+            log: result.logPath ?? "—",
+          }),
+        );
+        if (result.adbSerial) {
+          setCapturedSerial(result.adbSerial);
+          if (autoCapture && onCaptureDevice) {
+            onCaptureDevice(result.adbSerial, result.resolvedFile);
+          }
+        }
+        onFlashed?.();
+      } else {
+        setStatus(t("directFlash.cancelled"));
+      }
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setFlashing(false);
+      void loadHistoryList();
+    }
+  }
+
+  const busy = resolving || flashing || collecting;
+  const targetReady = batchMode
+    ? batchIds.length > 0
+    : discovery?.multipleMatches
+      ? Boolean(
+          (selectedTargetId && selectedTargetId !== "auto") ||
+          manualPort.trim(),
+        )
+      : Boolean(selectedTargetId || manualPort.trim());
+  const canFlash =
+    Boolean(resolved?.engine) &&
+    Boolean(resolved?.engineAvailable) &&
+    targetReady &&
+    !busy;
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!flashing) onOpenChange(next);
+      }}
+    >
+      <DialogContent className="settings-dialog app-settings-dialog">
+        <DialogHeader>
+          <div className="flex items-center justify-between gap-2 pr-6">
+            <DialogTitle className="flex items-center gap-2">
+              <Zap aria-hidden="true" size={16} />
+              {t("directFlash.title")}
+            </DialogTitle>
+            <Button
+              variant={historyOpen ? "secondary" : "ghost"}
+              size="sm"
+              disabled={busy}
+              onClick={() => setHistoryOpen((current) => !current)}
+            >
+              <History aria-hidden="true" size={14} />
+              {t("directFlash.historyTitle")}
+            </Button>
+          </div>
+          <DialogDescription>{t("directFlash.description")}</DialogDescription>
+        </DialogHeader>
+
+        <div className="grid gap-4">
+          {historyOpen && (
+            <FlashHistoryPanel
+              entries={history}
+              busy={busy}
+              onUsePath={(historyPath) => {
+                setPath(historyPath);
+                setHistoryOpen(false);
+                void inspect(historyPath);
+              }}
+              onClear={() =>
+                void clearFlashHistory()
+                  .then(() => setHistory([]))
+                  .catch(() => {})
+              }
+            />
+          )}
+
+          <div className="grid gap-2">
+            <label className="grid gap-1 text-sm">
+              {t("directFlash.pathLabel")}
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  className="min-w-[220px] flex-1"
+                  value={path}
+                  placeholder={t("directFlash.pathPlaceholder")}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setPath(event.target.value);
+                    setResolved(null);
+                    setCandidate("");
+                    setStatus("");
+                  }}
+                />
+                <Button
+                  variant="outline"
+                  disabled={busy || !path.trim()}
+                  onClick={() => void inspect(path)}
+                >
+                  {t("directFlash.inspect")}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handlePasteLink()}
+                >
+                  <ClipboardPaste aria-hidden="true" size={14} />
+                  {t("directFlash.pasteLink")}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handleBrowse("file")}
+                >
+                  <FileArchive aria-hidden="true" size={14} />
+                  {t("directFlash.browseFile")}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handleBrowse("folder")}
+                >
+                  <FolderOpen aria-hidden="true" size={14} />
+                  {t("directFlash.browseFolder")}
+                </Button>
+              </div>
+            </label>
+            <p className="rounded border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
+              {t("directFlash.dropZoneHint")}
+            </p>
+            {recentPaths.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-muted-foreground">
+                  {t("directFlash.recent")}:
+                </span>
+                {recentPaths.map((recent) => (
+                  <Button
+                    key={recent}
+                    variant="ghost"
+                    size="sm"
+                    className="h-6 max-w-64 truncate px-2 text-xs"
+                    disabled={busy}
+                    title={recent}
+                    onClick={() => {
+                      setPath(recent);
+                      void inspect(recent);
+                    }}
+                  >
+                    {recent}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {resolved && (
+            <FirmwareSummaryCard
+              resolved={resolved}
+              candidate={candidate}
+              onCandidateChange={(next) => {
+                setCandidate(next);
+                if (next) void inspect(path, next);
+              }}
+              daPath={daPath}
+              onDaPathChange={setDaPath}
+              authPath={authPath}
+              onAuthPathChange={setAuthPath}
+              expectedProduct={expectedProduct}
+              onExpectedProductChange={setExpectedProduct}
+              partition={partition}
+              onPartitionChange={setPartition}
+              onBrowseDa={() => void handleBrowse("da")}
+              onBrowseAuth={() => void handleBrowse("auth")}
+              busy={busy}
+            />
+          )}
+
+          <TargetSelector
+            discovery={discovery}
+            selectedTargetId={selectedTargetId}
+            onSelectTargetId={setSelectedTargetId}
+            batchMode={batchMode}
+            onBatchModeChange={(next) => {
+              setBatchMode(next);
+              setBatchOutcomes([]);
+            }}
+            batchIds={batchIds}
+            onToggleBatchId={toggleBatchId}
+            continueOnError={continueOnError}
+            onContinueOnErrorChange={setContinueOnError}
+            batchOutcomes={batchOutcomes}
+            activeTargetId={flashing ? (stageEvent?.targetId ?? null) : null}
+            manualPort={manualPort}
+            onManualPortChange={setManualPort}
+            reset={reset}
+            onResetChange={setReset}
+            waitAdb={waitAdb}
+            onWaitAdbChange={setWaitAdb}
+            autoCapture={autoCapture}
+            onAutoCaptureChange={setAutoCapture}
+            onRefresh={() => void refreshTargets(path, candidate)}
+            busy={busy}
+          />
+
+          {stageEvent && (
+            <div className="grid gap-1 text-sm">
+              <p role="status">
+                {stageEvent.targetIndex && stageEvent.targetTotal
+                  ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
+                  : ""}
+                {stageEvent.message}
+              </p>
+              {stageEvent.percent !== null && (
+                <Progress value={stageEvent.percent} />
+              )}
+            </div>
+          )}
+
+          {status && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p
+                role="status"
+                className="whitespace-pre-wrap break-all text-sm"
+              >
+                {status}
+              </p>
+              {capturedSerial && onCaptureDevice && (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    onCaptureDevice(
+                      capturedSerial,
+                      resolved?.selectedFile ?? path.trim(),
+                    )
+                  }
+                >
+                  <Smartphone aria-hidden="true" size={14} />
+                  {t("directFlash.captureNow")}
+                </Button>
+              )}
+            </div>
+          )}
+
+          {logs.length > 0 && (
+            <pre
+              role="log"
+              aria-label={t("vendorFlash.log")}
+              className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words"
+            >
+              {logs.join("\n")}
+            </pre>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button
+            variant="outline"
+            disabled={flashing}
+            onClick={() => onOpenChange(false)}
+          >
+            {t("settings.close")}
+          </Button>
+          <Button disabled={!canFlash} onClick={() => void handleFlash()}>
+            <Zap aria-hidden="true" size={14} />
+            {flashing
+              ? t("flash.working")
+              : batchMode
+                ? t("directFlash.flashBatchAction", { count: batchIds.length })
+                : t("directFlash.flashAction")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { desktopOnly } from "./transport";
 
@@ -13,6 +13,14 @@ export function openRepository() {
 export async function copyText(text: string) {
   if (isTauri()) await writeText(text);
   else await navigator.clipboard.writeText(text);
+}
+
+export async function readClipboardText(): Promise<string> {
+  if (isTauri()) return (await readText()) ?? "";
+  if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+    return await navigator.clipboard.readText();
+  }
+  return "";
 }
 
 export function revealPath(path: string) {

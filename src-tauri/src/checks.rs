@@ -275,6 +275,53 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
         checks.push(check("pass", "required_complete"));
     }
 
+    if let Some(base) = baseline {
+        let current_fp = field(record, "fingerprint").trim();
+        let base_fp = field(base, "fingerprint").trim();
+        let both_user = build_type.eq_ignore_ascii_case("user")
+            && field(base, "buildtype").eq_ignore_ascii_case("user");
+        if both_user
+            && present(current_fp)
+            && present(base_fp)
+            && current_fp.eq_ignore_ascii_case(base_fp)
+        {
+            let current_build = field(record, "build").trim();
+            let base_build = field(base, "build").trim();
+            let build_changed = present(current_build)
+                && present(base_build)
+                && !current_build.eq_ignore_ascii_case(base_build);
+            let current_ota = record.ota_version.trim();
+            let base_ota = base.ota_version.trim();
+            let ota_changed = !current_ota.is_empty()
+                && !base_ota.is_empty()
+                && !current_ota.eq_ignore_ascii_case(base_ota);
+            let patch_changed = current_patch.is_some()
+                && baseline_patch.is_some()
+                && current_patch != baseline_patch;
+            if build_changed || ota_changed || patch_changed {
+                let current_label = if !current_ota.is_empty() {
+                    current_ota.to_owned()
+                } else {
+                    current_build.to_owned()
+                };
+                let base_label = if !base_ota.is_empty() {
+                    base_ota.to_owned()
+                } else {
+                    base_build.to_owned()
+                };
+                checks.push(with(
+                    "warn",
+                    "fingerprint_unchanged_user_build",
+                    [
+                        ("current", current_label),
+                        ("baseline", base_label),
+                        ("fingerprint", current_fp.to_owned()),
+                    ],
+                ));
+            }
+        }
+    }
+
     evaluate_gemini_placement(record, &mut checks);
 
     checks
@@ -574,6 +621,51 @@ mod tests {
         assert!(has(
             &evaluate(&missing, None),
             "gemini_missing_from_launcher",
+            "warn"
+        ));
+    }
+
+    #[test]
+    fn warns_when_user_build_fingerprint_stays_identical_across_versions() {
+        let mut base = record("IR");
+        base.fields.insert("build".into(), "V1.0.0".into());
+        base.fields.insert("buildtype".into(), "user".into());
+        base.fields.insert(
+            "fingerprint".into(),
+            "Brand/Product/Device:15/AP3A/100:user/release-keys".into(),
+        );
+
+        let mut same_fp = record("MR");
+        same_fp.fields.insert("build".into(), "V1.1.0".into());
+        same_fp.fields.insert("buildtype".into(), "user".into());
+        same_fp.fields.insert(
+            "fingerprint".into(),
+            "Brand/Product/Device:15/AP3A/100:user/release-keys".into(),
+        );
+        assert!(has(
+            &evaluate(&same_fp, Some(&base)),
+            "fingerprint_unchanged_user_build",
+            "warn"
+        ));
+
+        let mut changed_fp = same_fp.clone();
+        changed_fp.fields.insert(
+            "fingerprint".into(),
+            "Brand/Product/Device:15/AP3A/101:user/release-keys".into(),
+        );
+        assert!(!has(
+            &evaluate(&changed_fp, Some(&base)),
+            "fingerprint_unchanged_user_build",
+            "warn"
+        ));
+
+        let mut userdebug = same_fp;
+        userdebug
+            .fields
+            .insert("buildtype".into(), "userdebug".into());
+        assert!(!has(
+            &evaluate(&userdebug, Some(&base)),
+            "fingerprint_unchanged_user_build",
             "warn"
         ));
     }

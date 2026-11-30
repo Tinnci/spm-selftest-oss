@@ -55,6 +55,7 @@ export function SettingsDialog({
   xlsx,
   onPreferencesChange,
   onBackupImported,
+  onOpenDirectFlash,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -69,6 +70,7 @@ export function SettingsDialog({
   xlsx: XlsxPreferences;
   onPreferencesChange: typeof savePreferences;
   onBackupImported?: () => void;
+  onOpenDirectFlash?: (initialPath?: string) => void;
 }) {
   const toast = useToast();
   const [storage, setStorage] = useState("");
@@ -345,7 +347,11 @@ export function SettingsDialog({
             </SettingsGroup>
 
             {desktop() && (
-              <FlashSettings language={language} collecting={collecting} />
+              <FlashSettings
+                language={language}
+                collecting={collecting}
+                onOpenDirectFlash={onOpenDirectFlash}
+              />
             )}
 
             <SettingsGroup title={t("settings.about")}>

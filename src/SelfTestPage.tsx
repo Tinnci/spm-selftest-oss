@@ -135,6 +135,7 @@ const CHECK_FIELD: Record<string, string> = {
   baseos_required: "baseos",
   baseos_match: "baseos",
   firstapi_lr: "firstapi",
+  fingerprint_unchanged_user_build: "fingerprint",
   build_type_user: "buildtype",
   build_tags_release: "tags",
 };
@@ -158,6 +159,7 @@ export function SelfTestPage({
   shortcutsOpen: controlledShortcutsOpen,
   onShortcutsOpenChange,
   onImportBackup,
+  captureRequest,
   refreshKey = 0,
 }: {
   onActivity?: (busy: boolean) => void;
@@ -171,6 +173,7 @@ export function SelfTestPage({
   shortcutsOpen?: boolean;
   onShortcutsOpenChange?: (open: boolean) => void;
   onImportBackup?: () => void;
+  captureRequest?: { serial: string; note?: string; id: number } | null;
   refreshKey?: number;
 }) {
   useTranslation();
@@ -435,6 +438,20 @@ export function SelfTestPage({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshKey]);
+
+  useEffect(() => {
+    if (!captureRequest) return;
+    collection.adb.setSerial(captureRequest.serial);
+    if (captureRequest.note) {
+      collection.setDraft((current) => ({
+        ...current,
+        note: `Flashed: ${captureRequest.note}`,
+      }));
+    }
+    collection.onOpenChange(true);
+    void collection.adb.scanEnv("");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [captureRequest]);
 
   useEffect(() => {
     if (

@@ -1,0 +1,253 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlashEngine {
+    Unisoc,
+    MtkV5,
+    MtkV6,
+    Fastboot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FastbootImage {
+    pub partition: String,
+    pub file_name: String,
+    pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirmwareCandidate {
+    pub name: String,
+    pub relative_path: String,
+    pub engine: FlashEngine,
+    pub bytes: Option<u64>,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedFirmware {
+    pub input_path: String,
+    pub normalized_path: PathBuf,
+    pub is_remote: bool,
+    pub is_archive: bool,
+    pub engine: Option<FlashEngine>,
+    pub selected_file: Option<String>,
+    pub summary: Option<String>,
+    pub package_product: Option<String>,
+    pub package_chip: Option<String>,
+    pub candidates: Vec<FirmwareCandidate>,
+    pub da_path: Option<PathBuf>,
+    pub auth_path: Option<PathBuf>,
+    pub partitions: Vec<FastbootImage>,
+    pub engine_available: bool,
+    pub engine_hint: Option<String>,
+    pub needs_staging: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComPortInfo {
+    pub port: u16,
+    pub name: String,
+    pub description: String,
+    pub vendor_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlashStage {
+    Resolving,
+    Staging,
+    Extracting,
+    Rebooting,
+    WaitingPort,
+    Flashing,
+    Verifying,
+    WaitingAdb,
+    Done,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlashProgressEvent {
+    pub stage: FlashStage,
+    pub message: String,
+    pub percent: Option<u8>,
+    pub log_line: Option<String>,
+    pub target_id: Option<String>,
+    pub target_index: Option<usize>,
+    pub target_total: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTargetSpec {
+    pub id: String,
+    pub label: String,
+    pub adb_serial: Option<String>,
+    pub fastboot_serial: Option<String>,
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectFlashBatchOptions {
+    pub path: String,
+    pub candidate: Option<String>,
+    pub targets: Vec<BatchTargetSpec>,
+    pub expected_product: Option<String>,
+    pub partition: Option<String>,
+    pub da_path: Option<String>,
+    pub auth_path: Option<String>,
+    pub reset: bool,
+    pub wait_adb: bool,
+    pub continue_on_error: bool,
+    pub port_timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchTargetOutcome {
+    pub target_id: String,
+    pub target_label: String,
+    pub status: String,
+    pub result: Option<DirectFlashResult>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectFlashBatchResult {
+    pub engine: FlashEngine,
+    pub resolved_file: String,
+    pub passed: usize,
+    pub failed: usize,
+    pub outcomes: Vec<BatchTargetOutcome>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlashHistoryEntry {
+    pub id: String,
+    pub timestamp: String,
+    pub input_path: String,
+    pub resolved_file: String,
+    pub engine: FlashEngine,
+    pub target_label: String,
+    pub serial: Option<String>,
+    pub port: Option<u16>,
+    pub status: String,
+    pub verified: bool,
+    pub error: Option<String>,
+    pub log_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectFlashOptions {
+    pub path: String,
+    pub candidate: Option<String>,
+    pub adb_serial: Option<String>,
+    pub fastboot_serial: Option<String>,
+    pub expected_product: Option<String>,
+    pub partition: Option<String>,
+    pub port: Option<u16>,
+    pub da_path: Option<String>,
+    pub auth_path: Option<String>,
+    pub reset: bool,
+    pub wait_adb: bool,
+    pub port_timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectFlashResult {
+    pub engine: FlashEngine,
+    pub verified: bool,
+    pub log_path: Option<PathBuf>,
+    pub output: String,
+    pub resolved_file: String,
+    pub port: Option<u16>,
+    pub adb_serial: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetTransport {
+    Adb,
+    Fastboot,
+    ComPort,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetCompatibility {
+    Recommended,
+    Compatible,
+    Warning,
+    Incompatible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceMode {
+    AndroidAdb,
+    FastbootBootloader,
+    Fastbootd,
+    UnisocDownload,
+    MtkVcom,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeTransition {
+    AlreadyReady,
+    Automatic,
+    ManualRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadModePlan {
+    pub current_mode: DeviceMode,
+    pub required_mode: DeviceMode,
+    pub transition: ModeTransition,
+    pub command_hint: Option<String>,
+    pub instruction: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlashTarget {
+    pub id: String,
+    pub transport: TargetTransport,
+    pub label: String,
+    pub serial: Option<String>,
+    pub port: Option<u16>,
+    pub model: Option<String>,
+    pub product: Option<String>,
+    pub soc_vendor: Option<String>,
+    pub soc_model: Option<String>,
+    pub unlocked: Option<bool>,
+    pub userspace: Option<bool>,
+    pub compatibility: TargetCompatibility,
+    pub score: u16,
+    pub reasons: Vec<String>,
+    pub mode_plan: DownloadModePlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetDiscovery {
+    pub targets: Vec<FlashTarget>,
+    pub recommended_id: Option<String>,
+    pub multiple_matches: bool,
+    pub default_mode_guidance: String,
+}

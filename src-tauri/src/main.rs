@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_update;
+mod direct_flash;
 mod firmware_catalog;
 mod firmware_source;
 mod flashing;
@@ -33,6 +34,14 @@ fn main() {
             flashing::flash_adb_devices,
             flashing::flash_adb_vendor,
             flashing::flash_reboot,
+            direct_flash::flash_resolve_version,
+            direct_flash::flash_com_ports,
+            direct_flash::flash_discover_targets,
+            direct_flash::flash_pick_path,
+            direct_flash::flash_history_list,
+            direct_flash::flash_history_clear,
+            direct_flash::flash_execute_version,
+            direct_flash::flash_execute_batch,
             vendor_flash::vendor_flash_engines,
             vendor_flash::vendor_flash_run,
             firmware_source::check_firmware_source,

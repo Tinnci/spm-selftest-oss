@@ -39,9 +39,11 @@ const selectClass =
 export function FlashSettings({
   language,
   collecting,
+  onOpenDirectFlash,
 }: {
   language: Language;
   collecting: boolean;
+  onOpenDirectFlash?: (initialPath?: string) => void;
 }) {
   const [tools, setTools] = useState<Tools>();
   const [engines, setEngines] = useState<VendorEngines>();
@@ -66,7 +68,18 @@ export function FlashSettings({
   const [firmwareName, setFirmwareName] = useState("");
   const [catalog, setCatalog] = useState<FirmwareCatalog>();
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress>();
+  const [downloadedPath, setDownloadedPath] = useState("");
   const downloadName = sourceFileName.trim() || firmwareName;
+
+  function combinedSourcePath(): string | undefined {
+    const folder = sourceFolder.trim().replace(/[\\/]+$/, "");
+    const file = (firmwareName || sourceFileName).trim();
+    if (folder && file) {
+      const sep = folder.includes("\\") ? "\\" : "/";
+      return `${folder}${sep}${file}`;
+    }
+    return folder || undefined;
+  }
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -221,7 +234,10 @@ export function FlashSettings({
           progress,
         },
       );
-      if (result) setStatus(t("flash.downloaded", result));
+      if (result) {
+        setDownloadedPath(result.path);
+        setStatus(t("flash.downloaded", result));
+      }
     } finally {
       setDownloadProgress(undefined);
     }
@@ -236,6 +252,15 @@ export function FlashSettings({
     <SettingsGroup title={t("flash.title")}>
       <div className="grid gap-3">
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenDirectFlash && (
+            <Button
+              variant="default"
+              disabled={busy || vendorBusy || collecting}
+              onClick={() => onOpenDirectFlash(combinedSourcePath())}
+            >
+              {t("directFlash.open")}
+            </Button>
+          )}
           <Button
             variant="outline"
             disabled={busy || vendorBusy || collecting}
@@ -350,20 +375,30 @@ export function FlashSettings({
           </label>
         )}
         {tools?.firmware_download && (
-          <Button
-            variant="outline"
-            className="justify-self-start"
-            disabled={
-              !sourceFolder.trim() ||
-              !downloadName ||
-              busy ||
-              vendorBusy ||
-              collecting
-            }
-            onClick={() => void run(downloadFirmware)}
-          >
-            {t("flash.downloadFirmware")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              disabled={
+                !sourceFolder.trim() ||
+                !downloadName ||
+                busy ||
+                vendorBusy ||
+                collecting
+              }
+              onClick={() => void run(downloadFirmware)}
+            >
+              {t("flash.downloadFirmware")}
+            </Button>
+            {downloadedPath && onOpenDirectFlash && (
+              <Button
+                variant="outline"
+                disabled={busy || vendorBusy || collecting}
+                onClick={() => onOpenDirectFlash(downloadedPath)}
+              >
+                {t("directFlash.flashDownloaded")}
+              </Button>
+            )}
+          </div>
         )}
         {downloadProgress && (
           <p role="status" className="text-sm">

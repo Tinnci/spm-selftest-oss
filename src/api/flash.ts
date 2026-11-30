@@ -1,0 +1,253 @@
+import { Channel } from "@tauri-apps/api/core";
+import { call } from "./transport";
+
+export type FlashEngine = "unisoc" | "mtk_v5" | "mtk_v6" | "fastboot";
+
+export type FastbootImage = {
+  partition: string;
+  fileName: string;
+  relativePath: string;
+};
+
+export type FirmwareCandidate = {
+  name: string;
+  relativePath: string;
+  engine: FlashEngine;
+  bytes: number | null;
+  summary: string | null;
+};
+
+export type ResolvedFirmware = {
+  inputPath: string;
+  normalizedPath: string;
+  isRemote: boolean;
+  isArchive: boolean;
+  engine: FlashEngine | null;
+  selectedFile: string | null;
+  summary: string | null;
+  packageProduct?: string | null;
+  packageChip?: string | null;
+  candidates: FirmwareCandidate[];
+  daPath: string | null;
+  authPath: string | null;
+  partitions: FastbootImage[];
+  engineAvailable: boolean;
+  engineHint: string | null;
+  needsStaging: boolean;
+};
+
+export type ComPortInfo = {
+  port: number;
+  name: string;
+  description: string;
+  vendorHint: string | null;
+};
+
+export type TargetTransport = "adb" | "fastboot" | "com_port";
+
+export type TargetCompatibility =
+  "recommended" | "compatible" | "warning" | "incompatible";
+
+export type DeviceMode =
+  | "android_adb"
+  | "fastboot_bootloader"
+  | "fastbootd"
+  | "unisoc_download"
+  | "mtk_vcom"
+  | "unknown";
+
+export type ModeTransition = "already_ready" | "automatic" | "manual_required";
+
+export type DownloadModePlan = {
+  currentMode: DeviceMode;
+  requiredMode: DeviceMode;
+  transition: ModeTransition;
+  commandHint: string | null;
+  instruction: string;
+};
+
+export type FlashTarget = {
+  id: string;
+  transport: TargetTransport;
+  label: string;
+  serial: string | null;
+  port: number | null;
+  model: string | null;
+  product: string | null;
+  socVendor: string | null;
+  socModel: string | null;
+  unlocked: boolean | null;
+  userspace: boolean | null;
+  compatibility: TargetCompatibility;
+  score: number;
+  reasons: string[];
+  modePlan: DownloadModePlan;
+};
+
+export type TargetDiscovery = {
+  targets: FlashTarget[];
+  recommendedId: string | null;
+  multipleMatches: boolean;
+  defaultModeGuidance: string;
+};
+
+export type FlashStage =
+  | "resolving"
+  | "staging"
+  | "extracting"
+  | "rebooting"
+  | "waiting_port"
+  | "flashing"
+  | "verifying"
+  | "waiting_adb"
+  | "done";
+
+export type FlashProgressEvent = {
+  stage: FlashStage;
+  message: string;
+  percent: number | null;
+  logLine: string | null;
+  targetId?: string | null;
+  targetIndex?: number | null;
+  targetTotal?: number | null;
+};
+
+export type BatchTargetSpec = {
+  id: string;
+  label: string;
+  adbSerial?: string;
+  fastbootSerial?: string;
+  port?: number;
+};
+
+export type DirectFlashBatchRequest = {
+  path: string;
+  candidate?: string;
+  targets: BatchTargetSpec[];
+  expectedProduct?: string;
+  partition?: string;
+  daPath?: string;
+  authPath?: string;
+  reset: boolean;
+  waitAdb: boolean;
+  continueOnError: boolean;
+  chinese: boolean;
+};
+
+export type BatchTargetOutcome = {
+  targetId: string;
+  targetLabel: string;
+  status: "passed" | "failed";
+  result: DirectFlashResult | null;
+  error: string | null;
+};
+
+export type DirectFlashBatchResult = {
+  engine: FlashEngine;
+  resolvedFile: string;
+  passed: number;
+  failed: number;
+  outcomes: BatchTargetOutcome[];
+};
+
+export type FlashHistoryEntry = {
+  id: string;
+  timestamp: string;
+  inputPath: string;
+  resolvedFile: string;
+  engine: FlashEngine;
+  targetLabel: string;
+  serial: string | null;
+  port: number | null;
+  status: "passed" | "failed";
+  verified: boolean;
+  error: string | null;
+  logPath: string | null;
+};
+
+export type DirectFlashRequest = {
+  path: string;
+  candidate?: string;
+  adbSerial?: string;
+  fastbootSerial?: string;
+  expectedProduct?: string;
+  partition?: string;
+  port?: number;
+  daPath?: string;
+  authPath?: string;
+  reset: boolean;
+  waitAdb: boolean;
+  chinese: boolean;
+};
+
+export type DirectFlashResult = {
+  engine: FlashEngine;
+  verified: boolean;
+  logPath: string | null;
+  output: string;
+  resolvedFile: string;
+  port: number | null;
+  adbSerial: string | null;
+};
+
+export function resolveFirmwareVersion(
+  path: string,
+  candidate?: string,
+): Promise<ResolvedFirmware> {
+  return call<ResolvedFirmware>("flash_resolve_version", {
+    path,
+    ...(candidate ? { candidate } : {}),
+  });
+}
+
+export function discoverFlashTargets(
+  path?: string,
+  candidate?: string,
+): Promise<TargetDiscovery> {
+  return call<TargetDiscovery>("flash_discover_targets", {
+    ...(path?.trim() ? { path: path.trim() } : {}),
+    ...(candidate?.trim() ? { candidate: candidate.trim() } : {}),
+  });
+}
+
+export function listFlashComPorts(): Promise<ComPortInfo[]> {
+  return call<ComPortInfo[]>("flash_com_ports");
+}
+
+export function pickFlashPath(
+  kind: "file" | "folder" | "da" | "auth",
+): Promise<string | null> {
+  return call<string | null>("flash_pick_path", { kind });
+}
+
+export function executeDirectFlash(
+  request: DirectFlashRequest,
+  onProgress: (event: FlashProgressEvent) => void,
+): Promise<DirectFlashResult | null> {
+  const progress = new Channel<FlashProgressEvent>();
+  progress.onmessage = onProgress;
+  return call<DirectFlashResult | null>("flash_execute_version", {
+    request,
+    progress,
+  });
+}
+
+export function executeDirectFlashBatch(
+  request: DirectFlashBatchRequest,
+  onProgress: (event: FlashProgressEvent) => void,
+): Promise<DirectFlashBatchResult | null> {
+  const progress = new Channel<FlashProgressEvent>();
+  progress.onmessage = onProgress;
+  return call<DirectFlashBatchResult | null>("flash_execute_batch", {
+    request,
+    progress,
+  });
+}
+
+export function listFlashHistory(): Promise<FlashHistoryEntry[]> {
+  return call<FlashHistoryEntry[]>("flash_history_list");
+}
+
+export function clearFlashHistory(): Promise<void> {
+  return call<void>("flash_history_clear");
+}

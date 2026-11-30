@@ -1,0 +1,465 @@
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../src/App";
+import { call } from "../src/api/transport";
+import { setLanguage } from "../src/i18n";
+import { setTheme } from "../src/theme";
+
+vi.mock("../src/api/transport", () => ({
+  desktop: () => true,
+  call: vi.fn(),
+  desktopOnly: () => {
+    throw new Error("desktop only");
+  },
+}));
+
+const readClipboardText = vi.fn(() => Promise.resolve(""));
+
+vi.mock("../src/api/shell", () => ({
+  SOURCE_REPOSITORY: "https://github.com/Tinnci/spm-selftest-oss",
+  openRepository: () => Promise.resolve(),
+  appVersion: () => Promise.resolve("0.1.0"),
+  revealPath: vi.fn(),
+  copyText: vi.fn(),
+  readClipboardText: () => readClipboardText(),
+}));
+
+vi.mock("../src/api/session", () => ({
+  onCaptionMax: () => Promise.resolve(() => {}),
+  watchWindow: () => () => {},
+  minimizeWindow: vi.fn(),
+  toggleMaximizeWindow: vi.fn(),
+  closeWindow: vi.fn(),
+}));
+
+vi.mock("../src/api/self_test", () => ({
+  selfTestEnv: () =>
+    Promise.resolve({
+      adb_found: true,
+      adb_path: "/usr/bin/adb",
+      adb_version: "1.0.41",
+      devices: [
+        {
+          serial: "UNI001",
+          state: "device",
+          model: "DemoProduct",
+          product: "DemoProduct",
+          device: "demo",
+        },
+      ],
+      error: null,
+    }),
+  selfTestList: () => Promise.resolve([]),
+  selfTestGet: vi.fn(),
+  selfTestRun: vi.fn(),
+  selfTestUpdateMeta: vi.fn(),
+  selfTestDelete: vi.fn(),
+  selfTestDiff: vi.fn(),
+  selfTestExportFile: vi.fn(),
+  selfTestStorage: () => Promise.resolve("/tmp/self-tests"),
+  selfTestRename: vi.fn(),
+  selfTestRecheck: vi.fn(),
+  selfTestAdbRestart: vi.fn(),
+  selfTestWaitDevice: vi.fn(),
+}));
+
+afterEach(() => {
+  cleanup();
+  clearMocks();
+  vi.mocked(call).mockReset();
+});
+
+beforeEach(async () => {
+  window.localStorage.removeItem("spm.selftest.preferences.v1");
+  window.localStorage.removeItem("spm-direct-flash-recent");
+  await setLanguage("en");
+  setTheme("light");
+});
+
+describe("Direct version flashing", () => {
+  it("auto-selects a single recommended UNISOC device, flashes, and offers Self-Test capture chaining", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_discover_targets") {
+          const hasPath = Boolean(args?.path);
+          return {
+            targets: [
+              {
+                id: "adb:UNI001",
+                transport: "adb",
+                label: "ADB · UNI001 · DemoProduct",
+                serial: "UNI001",
+                port: null,
+                model: "DemoProduct",
+                product: "DemoProduct",
+                socVendor: "Unisoc",
+                socModel: "T606",
+                unlocked: null,
+                userspace: null,
+                compatibility: hasPath ? "recommended" : "compatible",
+                score: hasPath ? 100 : 50,
+                reasons: hasPath
+                  ? ["ADB device uses UNISOC SoC"]
+                  : ["Connected via ADB"],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: hasPath ? "unisoc_download" : "unknown",
+                  transition: hasPath ? "automatic" : "manual_required",
+                  commandHint: hasPath ? "adb reboot autodloader" : null,
+                  instruction: hasPath
+                    ? "Will automatically run `adb reboot autodloader` and wait for the UNISOC COM port."
+                    : "Select a firmware version to evaluate download mode.",
+                },
+              },
+            ],
+            recommendedId: hasPath ? "adb:UNI001" : null,
+            multipleMatches: false,
+            defaultModeGuidance: "UNISOC PAC requires Download Mode.",
+          } as T;
+        }
+        if (command === "flash_resolve_version") {
+          return {
+            inputPath: "D:\\Firmware\\V1.2.pac",
+            normalizedPath: "D:\\Firmware\\V1.2.pac",
+            isRemote: false,
+            isArchive: false,
+            engine: "unisoc",
+            selectedFile: "V1.2.pac",
+            summary: "DemoProduct · V1.2 · 12 entries",
+            packageProduct: "DemoProduct",
+            packageChip: null,
+            candidates: [],
+            daPath: null,
+            authPath: null,
+            partitions: [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_execute_version") {
+          return {
+            engine: "unisoc",
+            verified: true,
+            logPath: "C:\\cache\\flash.log",
+            output: "Download Result = Passed;",
+            resolvedFile: "V1.2.pac",
+            port: 5,
+            adbSerial: "UNI001",
+          } as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Direct flash by path" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+    );
+    await user.type(
+      dialog.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\V1.2.pac",
+    );
+    await user.click(dialog.getByRole("button", { name: "Inspect" }));
+    await dialog.findByText("UNISOC · PAC");
+    await dialog.findByText("Recommended");
+    await dialog.findByText("Auto download mode");
+    await dialog.findByText("adb reboot autodloader");
+
+    await user.click(dialog.getByRole("button", { name: "Flash version" }));
+
+    expect(invoke).toHaveBeenCalledWith(
+      "flash_execute_version",
+      expect.objectContaining({
+        request: expect.objectContaining({
+          path: "D:\\Firmware\\V1.2.pac",
+          adbSerial: "UNI001",
+          reset: true,
+          waitAdb: false,
+          chinese: false,
+        }),
+      }),
+    );
+    await dialog.findByText(/Flashed V1\.2\.pac/);
+    const captureBtn = await dialog.findByRole("button", {
+      name: "Capture Self-Test Now",
+    });
+    await user.click(captureBtn);
+    await screen.findByDisplayValue("Flashed: V1.2.pac");
+  });
+
+  it("supports sequential multi-device batch queue and requires explicit choice in single mode", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [
+            {
+              id: "adb:UNI001",
+              transport: "adb",
+              label: "ADB · UNI001 · DeviceA",
+              serial: "UNI001",
+              port: null,
+              model: "DeviceA",
+              product: "DeviceA",
+              socVendor: "Unisoc",
+              socModel: "T606",
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 90,
+              reasons: ["ADB device uses UNISOC SoC"],
+              modePlan: {
+                currentMode: "android_adb",
+                requiredMode: "unisoc_download",
+                transition: "automatic",
+                commandHint: "adb reboot autodloader",
+                instruction: "Will automatically run `adb reboot autodloader`.",
+              },
+            },
+            {
+              id: "adb:UNI002",
+              transport: "adb",
+              label: "ADB · UNI002 · DeviceB",
+              serial: "UNI002",
+              port: null,
+              model: "DeviceB",
+              product: "DeviceB",
+              socVendor: "Unisoc",
+              socModel: "T606",
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 90,
+              reasons: ["ADB device uses UNISOC SoC"],
+              modePlan: {
+                currentMode: "android_adb",
+                requiredMode: "unisoc_download",
+                transition: "automatic",
+                commandHint: "adb reboot autodloader",
+                instruction: "Will automatically run `adb reboot autodloader`.",
+              },
+            },
+          ],
+          recommendedId: "adb:UNI001",
+          multipleMatches: true,
+          defaultModeGuidance: "UNISOC PAC requires Download Mode.",
+        } as T;
+      }
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: "D:\\Firmware\\V1.2.pac",
+          normalizedPath: "D:\\Firmware\\V1.2.pac",
+          isRemote: false,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "V1.2.pac",
+          summary: "Demo · V1.2",
+          packageProduct: null,
+          packageChip: null,
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_execute_batch") {
+        return {
+          engine: "unisoc",
+          resolvedFile: "V1.2.pac",
+          passed: 2,
+          failed: 0,
+          outcomes: [
+            {
+              targetId: "adb:UNI001",
+              targetLabel: "ADB · UNI001 · DeviceA",
+              status: "passed",
+              result: null,
+              error: null,
+            },
+            {
+              targetId: "adb:UNI002",
+              targetLabel: "ADB · UNI002 · DeviceB",
+              status: "passed",
+              result: null,
+              error: null,
+            },
+          ],
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Direct flash by path" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+    );
+    await user.type(
+      dialog.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\V1.2.pac",
+    );
+    await user.click(dialog.getByRole("button", { name: "Inspect" }));
+    await dialog.findByText(/Multiple compatible devices are connected/);
+    expect(
+      dialog.getByRole("button", { name: "Flash version" }),
+    ).toHaveProperty("disabled", true);
+
+    await user.click(dialog.getByRole("checkbox", { name: "Batch queue" }));
+    await user.click(dialog.getByRole("checkbox", { name: /ADB · UNI001/ }));
+    await user.click(dialog.getByRole("checkbox", { name: /ADB · UNI002/ }));
+    await user.click(dialog.getByRole("button", { name: "Flash queue (2)" }));
+
+    expect(invoke).toHaveBeenCalledWith(
+      "flash_execute_batch",
+      expect.objectContaining({
+        request: expect.objectContaining({
+          path: "D:\\Firmware\\V1.2.pac",
+          targets: [
+            expect.objectContaining({ id: "adb:UNI001", adbSerial: "UNI001" }),
+            expect.objectContaining({ id: "adb:UNI002", adbSerial: "UNI002" }),
+          ],
+        }),
+      }),
+    );
+    await dialog.findByText(
+      /Batch finished for V1\.2\.pac: 2 passed, 0 failed/,
+    );
+  });
+
+  it("loads flash history and allows reusing a historical path", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") {
+        return [
+          {
+            id: "hist-1",
+            timestamp: "2026-11-30T10:00:00Z",
+            inputPath: "\\\\nas\\fw\\SMR.pac",
+            resolvedFile: "SMR.pac",
+            engine: "unisoc",
+            targetLabel: "COM5",
+            serial: null,
+            port: 5,
+            status: "passed",
+            verified: true,
+            error: null,
+            logPath: null,
+          },
+        ] as T;
+      }
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [],
+          recommendedId: null,
+          multipleMatches: false,
+          defaultModeGuidance: "Select a firmware version.",
+        } as T;
+      }
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: "\\\\nas\\fw\\SMR.pac",
+          normalizedPath: "\\\\nas\\fw\\SMR.pac",
+          isRemote: true,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "SMR.pac",
+          summary: "Restored SMR.pac",
+          packageProduct: null,
+          packageChip: null,
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: true,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Direct flash by path" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+    );
+    await user.click(dialog.getByRole("button", { name: "Flash history" }));
+    await dialog.findByText("SMR.pac");
+    await user.click(dialog.getByRole("button", { name: "Use path" }));
+    await dialog.findByText("Restored SMR.pac");
+  });
+
+  it("pastes a quoted Windows Explorer path from clipboard and inspects it", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    readClipboardText.mockResolvedValueOnce('"D:\\Firmware\\Quoted.pac"');
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [],
+          recommendedId: null,
+          multipleMatches: false,
+          defaultModeGuidance: "UNISOC PAC requires Download Mode.",
+        } as T;
+      }
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: '"D:\\Firmware\\Quoted.pac"',
+          normalizedPath: "D:\\Firmware\\Quoted.pac",
+          isRemote: false,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "Quoted.pac",
+          summary: "Quoted Demo · V1.0",
+          packageProduct: null,
+          packageChip: null,
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Direct flash by path" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+    );
+    await user.click(dialog.getByRole("button", { name: "Paste link" }));
+    expect(invoke).toHaveBeenCalledWith("flash_resolve_version", {
+      path: '"D:\\Firmware\\Quoted.pac"',
+    });
+    await dialog.findByText("Quoted Demo · V1.0");
+  });
+});

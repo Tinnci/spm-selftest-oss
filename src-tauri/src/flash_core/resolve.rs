@@ -1,0 +1,1428 @@
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use tauri::Url;
+
+use crate::self_test;
+
+use super::types::{FastbootImage, FirmwareCandidate, FlashEngine, ResolvedFirmware};
+
+pub const FASTBOOT_PARTITIONS: &[&str] = &[
+    "boot",
+    "init_boot",
+    "vendor_boot",
+    "dtbo",
+    "recovery",
+    "system",
+    "system_ext",
+    "vendor",
+    "product",
+    "odm",
+];
+
+pub const DYNAMIC_PARTITIONS: &[&str] = &["system", "system_ext", "vendor", "product", "odm"];
+
+const MAX_ZIP_ENTRIES: usize = 512;
+const MAX_ZIP_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+
+struct SingleFileDetails {
+    engine: FlashEngine,
+    summary: Option<String>,
+    package_product: Option<String>,
+    package_chip: Option<String>,
+    da_path: Option<PathBuf>,
+    auth_path: Option<PathBuf>,
+    partitions: Vec<FastbootImage>,
+}
+
+struct PacHeaderInfo {
+    product: String,
+    version: String,
+    entries: u64,
+}
+
+impl PacHeaderInfo {
+    fn summary(&self) -> String {
+        format!(
+            "{} · {} · {} entries",
+            self.product, self.version, self.entries
+        )
+    }
+}
+
+fn extract_path_candidate(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
+        || (trimmed.starts_with('<') && trimmed.ends_with('>') && trimmed.len() >= 2)
+    {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    };
+
+    if stripped.starts_with("smb://")
+        || stripped.starts_with("file://")
+        || stripped.starts_with(r"\\")
+        || stripped.starts_with("//")
+        || stripped.starts_with('/')
+        || regex::Regex::new(r"^[A-Za-z]:[\\/]")
+            .expect("static drive pattern")
+            .is_match(stripped)
+    {
+        return stripped.to_owned();
+    }
+
+    let snippet_re = regex::Regex::new(
+        r#"(?:smb://[^\s"'<>]+|file://[^\s"'<>]+|\\\\[^\\/\r\n"'<>]+\\[^\r\n"'<>]+|[A-Za-z]:[\\/][^\r\n"'<>]+)"#,
+    )
+    .expect("static snippet pattern");
+    if let Some(found) = snippet_re.find(stripped) {
+        return found
+            .as_str()
+            .trim_end_matches(['"', '\'', '>', ',', ';'])
+            .to_owned();
+    }
+
+    stripped.to_owned()
+}
+
+pub fn normalize_path(raw: &str) -> Result<PathBuf, String> {
+    let candidate = extract_path_candidate(raw);
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        return Err("Enter a firmware file, folder, or archive path.".into());
+    }
+    let path = if let Some(smb) = trimmed.strip_prefix("smb://") {
+        let url = Url::parse(&format!("file://{smb}")).map_err(|error| error.to_string())?;
+        if url.host_str().is_none() || url.query().is_some() || url.fragment().is_some() {
+            return Err("Enter an SMB server and share without URL options.".into());
+        }
+        url.to_file_path().map_err(|_| {
+            "Use a Windows UNC path or an absolute path to the mounted SMB share.".to_owned()
+        })?
+    } else if trimmed.starts_with("file://") {
+        let url = Url::parse(trimmed).map_err(|error| error.to_string())?;
+        url.to_file_path()
+            .map_err(|_| "Enter a valid local or UNC file:// URL.".to_owned())?
+    } else if cfg!(windows) && trimmed.starts_with("//") {
+        PathBuf::from(trimmed.replace('/', r"\"))
+    } else {
+        PathBuf::from(trimmed)
+    };
+    if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir) {
+        return Err("Enter an absolute file, folder, UNC, or SMB path.".into());
+    }
+    #[cfg(windows)]
+    if !matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(
+                prefix.kind(),
+                std::path::Prefix::UNC(..)
+                    | std::path::Prefix::VerbatimUNC(..)
+                    | std::path::Prefix::Disk(_)
+                    | std::path::Prefix::VerbatimDisk(_)
+            )
+    ) {
+        return Err("Use a normal filesystem path.".into());
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+pub fn is_remote_path(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Prefix;
+    use windows_sys::Win32::{
+        Storage::FileSystem::GetDriveTypeW, System::WindowsProgramming::DRIVE_REMOTE,
+    };
+
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {
+            let root: Vec<_> = prefix
+                .as_os_str()
+                .encode_wide()
+                .chain([u16::from(b'\\'), 0])
+                .collect();
+            unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn is_remote_path(_path: &Path) -> bool {
+    false
+}
+
+fn bundled_tool(exe: &str) -> Option<PathBuf> {
+    let path = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("tools/fastboot")
+        .join(exe);
+    path.is_file().then_some(path)
+}
+
+pub fn resolve_fastboot() -> Result<PathBuf, String> {
+    let exe = if cfg!(windows) {
+        "fastboot.exe"
+    } else {
+        "fastboot"
+    };
+    if let Some(path) = bundled_tool(exe) {
+        return Ok(path);
+    }
+    let sdk = ["ANDROID_SDK_ROOT", "ANDROID_HOME"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(|root| PathBuf::from(root).join("platform-tools"));
+    let local = std::env::var_os("LOCALAPPDATA")
+        .map(|root| PathBuf::from(root).join("Android/Sdk/platform-tools"));
+    let paths = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&paths)
+        .chain(sdk)
+        .chain(local)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(exe))
+        .find(|path| path.is_file())
+        .ok_or_else(|| {
+            "Fastboot was not found. Install Android Platform-Tools or add it to PATH.".into()
+        })
+}
+
+pub fn resolve_adb() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
+    bundled_tool(exe).or_else(|| self_test::resolve_adb_path(None))
+}
+
+pub fn mtk_selector_tool(desktop: &Path, relative: &str) -> Option<PathBuf> {
+    fs::read_dir(desktop)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("SP_Flash_Tool_Selector_")
+        })
+        .map(|entry| entry.path().join(relative))
+        .filter(|path| path.is_file())
+        .max()
+}
+
+pub fn resolve_vendor_engine(engine: FlashEngine, desktop_dir: Option<&Path>) -> Option<PathBuf> {
+    match engine {
+        FlashEngine::Fastboot => resolve_fastboot().ok(),
+        FlashEngine::MtkV5 => {
+            if !cfg!(windows) {
+                return None;
+            }
+            let path = mtk_selector_tool(desktop_dir?, "SP_Flash_Tool_V5/flash_tool.exe")?;
+            path.is_file().then_some(path)
+        }
+        FlashEngine::MtkV6 => {
+            if !cfg!(windows) {
+                return None;
+            }
+            let path = mtk_selector_tool(desktop_dir?, "SP_Flash_Tool_V6/SPFlashToolV6.exe")?;
+            path.is_file().then_some(path)
+        }
+        FlashEngine::Unisoc => {
+            if !cfg!(windows) {
+                return None;
+            }
+            let path = desktop_dir?.join("UNISOC download tools/Bin/CmdDloader.exe");
+            path.is_file().then_some(path)
+        }
+    }
+}
+
+fn engine_hint(engine: FlashEngine) -> &'static str {
+    match engine {
+        FlashEngine::Unisoc => {
+            "Install UNISOC download tools/Bin/CmdDloader.exe on Windows Desktop."
+        }
+        FlashEngine::MtkV5 => {
+            "Install SP_Flash_Tool_Selector_*/SP_Flash_Tool_V5/flash_tool.exe on Windows Desktop."
+        }
+        FlashEngine::MtkV6 => {
+            "Install SP_Flash_Tool_Selector_*/SP_Flash_Tool_V6/SPFlashToolV6.exe on Windows Desktop."
+        }
+        FlashEngine::Fastboot => "Install Android Platform-Tools (fastboot) or add it to PATH.",
+    }
+}
+
+pub fn is_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
+fn partition_from_img_name(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".img")?;
+    FASTBOOT_PARTITIONS
+        .iter()
+        .copied()
+        .find(|part| *part == stem)
+}
+
+pub fn small_text_file(path: &Path) -> Result<String, String> {
+    let mut text = String::new();
+    File::open(path)
+        .and_then(|file| file.take(2 * 1024 * 1024 + 1).read_to_string(&mut text))
+        .map_err(|error| error.to_string())?;
+    if text.len() > 2 * 1024 * 1024 {
+        return Err("Firmware configuration exceeds 2 MiB.".into());
+    }
+    Ok(text)
+}
+
+pub fn parse_scatter_summary(text: &str) -> Result<(String, &'static str), String> {
+    let field = |name: &str| {
+        text.lines().find_map(|line| {
+            let (key, value) = line.trim().split_once(':')?;
+            (key == name).then(|| value.trim().trim_matches(['"', '\'']))
+        })
+    };
+    let chip = field("platform").unwrap_or_default();
+    if !regex::Regex::new(r"^(MT\d{4}[A-Z]?|ELBRUS)$")
+        .expect("static chip pattern")
+        .is_match(chip)
+    {
+        return Err("Unsupported or missing MediaTek platform in the scatter file.".into());
+    }
+    let storage = match field("storage").unwrap_or_default() {
+        "EMMC" | "HW_STORAGE_EMMC" => "EMMC",
+        "UFS" | "HW_STORAGE_UFS" => "UFS",
+        "NAND" | "HW_STORAGE_NAND" => "NAND",
+        _ => return Err("Unsupported or missing storage type in the scatter file.".into()),
+    };
+    if !text
+        .lines()
+        .any(|line| line.trim_start().starts_with("partition_name:"))
+    {
+        return Err("The scatter file has no partitions.".into());
+    }
+    Ok((chip.into(), storage))
+}
+
+fn read_pac_header_info(reader: &mut dyn Read, length: u64) -> Result<PacHeaderInfo, String> {
+    const HEADER: usize = 2124;
+    const ENTRY: u64 = 2580;
+    let mut header = [0_u8; HEADER];
+    reader
+        .read_exact(&mut header)
+        .map_err(|error| error.to_string())?;
+    let text = |start: usize, end: usize| {
+        String::from_utf16_lossy(
+            &header[start..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
+                .take_while(|code| *code != 0)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let word = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+    let count = u64::from(word(1076));
+    let index = u64::from(word(1080));
+    if !text(0, 44).starts_with("BP_R1")
+        || word(2116) != 0xFFFAFFFA
+        || count == 0
+        || index < HEADER as u64
+        || index + ENTRY * count > length
+    {
+        return Err("Invalid or unsupported PAC header.".into());
+    }
+    Ok(PacHeaderInfo {
+        product: text(52, 564),
+        version: text(564, 1076),
+        entries: count,
+    })
+}
+
+pub fn verify_pac_full(path: &Path) -> Result<String, String> {
+    const HEADER: usize = 2124;
+    const ENTRY: u64 = 2580;
+    let mut file = File::open(path).map_err(|error| error.to_string())?;
+    let length = file.metadata().map_err(|error| error.to_string())?.len();
+    let mut header = [0_u8; HEADER];
+    file.read_exact(&mut header)
+        .map_err(|error| error.to_string())?;
+    let text = |start: usize, end: usize| {
+        String::from_utf16_lossy(
+            &header[start..end]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
+                .take_while(|code| *code != 0)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let word = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+    let count = u64::from(word(1076));
+    let index = u64::from(word(1080));
+    if !text(0, 44).starts_with("BP_R1")
+        || word(2116) != 0xFFFAFFFA
+        || count == 0
+        || index < HEADER as u64
+        || index + ENTRY * count > length
+    {
+        return Err("Invalid or unsupported PAC header.".into());
+    }
+    let table: [u16; 256] = std::array::from_fn(|idx| {
+        (0..8).fold(idx as u16, |crc, _| {
+            (crc >> 1) ^ if crc & 1 == 1 { 0xa001 } else { 0 }
+        })
+    });
+    let crc16 = |initial: u16, bytes: &[u8]| {
+        bytes.iter().fold(initial, |crc, byte| {
+            (crc >> 8) ^ table[usize::from((crc as u8) ^ byte)]
+        })
+    };
+    if crc16(0, &header[..2120]) != u16::from_le_bytes([header[2120], header[2121]]) {
+        return Err("The PAC header checksum does not match.".into());
+    }
+    let mut data = vec![0; 1024 * 1024];
+    let mut checksum = 0;
+    loop {
+        let read = file.read(&mut data).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        checksum = crc16(checksum, &data[..read]);
+    }
+    if checksum != u16::from_le_bytes([header[2122], header[2123]]) {
+        return Err("The PAC data checksum does not match.".into());
+    }
+    Ok(format!(
+        "{} · {} · {} entries",
+        text(52, 564),
+        text(564, 1076),
+        count
+    ))
+}
+
+pub fn find_mtk_companion_files(
+    package_dir: &Path,
+    desktop_dir: Option<&Path>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    let mut da_path = None;
+    let mut auth_path = None;
+    let mut search_dirs = vec![package_dir.to_path_buf()];
+    if let Some(parent) = package_dir.parent() {
+        search_dirs.push(parent.to_path_buf());
+    }
+    for dir in &search_dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        let mut names: Vec<_> = entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.path())
+            .collect();
+        names.sort();
+        for file in names {
+            let name = file
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if da_path.is_none()
+                && name.ends_with(".bin")
+                && (name.contains("da") || name.contains("download_agent"))
+            {
+                da_path = Some(file.clone());
+            }
+            if auth_path.is_none() && name.ends_with(".auth") {
+                auth_path = Some(file);
+            }
+        }
+    }
+    if da_path.is_none()
+        && let Some(desktop) = desktop_dir
+        && let Some(v5_exe) = mtk_selector_tool(desktop, "SP_Flash_Tool_V5/flash_tool.exe")
+        && let Some(v5_dir) = v5_exe.parent()
+    {
+        for candidate in ["MTK_AllInOne_DA.bin", "DA_PL.bin"] {
+            let path = v5_dir.join(candidate);
+            if path.is_file() {
+                da_path = Some(path);
+                break;
+            }
+        }
+    }
+    (da_path, auth_path)
+}
+
+fn is_v6_xml_text(text: &str) -> bool {
+    text.contains("<cflashtool-config")
+}
+
+fn inspect_single_file(
+    path: &Path,
+    desktop_dir: Option<&Path>,
+) -> Result<SingleFileDetails, String> {
+    let file_name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or("Firmware file name is missing.")?;
+    let lower = file_name.to_ascii_lowercase();
+    if lower.ends_with(".pac") {
+        let mut file = File::open(path).map_err(|error| error.to_string())?;
+        let length = file.metadata().map_err(|error| error.to_string())?.len();
+        if length < 2124 {
+            return Err(
+                "PAC firmware file is truncated or invalid (smaller than 2124-byte header).".into(),
+            );
+        }
+        let header = read_pac_header_info(&mut file, length)?;
+        let summary = Some(header.summary());
+        let package_product = Some(header.product).filter(|value| !value.trim().is_empty());
+        return Ok(SingleFileDetails {
+            engine: FlashEngine::Unisoc,
+            summary,
+            package_product,
+            package_chip: None,
+            da_path: None,
+            auth_path: None,
+            partitions: Vec::new(),
+        });
+    }
+    if lower.ends_with("_scatter.txt") || (lower.ends_with(".txt") && lower.contains("scatter")) {
+        let text = small_text_file(path)?;
+        let (chip, storage) = parse_scatter_summary(&text)?;
+        let parent = path.parent().unwrap_or(path);
+        let (da_path, auth_path) = find_mtk_companion_files(parent, desktop_dir);
+        return Ok(SingleFileDetails {
+            engine: FlashEngine::MtkV5,
+            summary: Some(format!("{chip} · {storage} · Download Only")),
+            package_product: None,
+            package_chip: Some(chip),
+            da_path,
+            auth_path,
+            partitions: Vec::new(),
+        });
+    }
+    if lower.ends_with(".xml") {
+        let text = small_text_file(path)?;
+        if !is_v6_xml_text(&text) {
+            return Err("XML file is not an MTK V6 cflashtool-config file.".into());
+        }
+        return Ok(SingleFileDetails {
+            engine: FlashEngine::MtkV6,
+            summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
+            package_product: None,
+            package_chip: None,
+            da_path: None,
+            auth_path: None,
+            partitions: Vec::new(),
+        });
+    }
+    if lower.ends_with(".img") {
+        let partition = partition_from_img_name(file_name).unwrap_or("boot");
+        let images = vec![FastbootImage {
+            partition: partition.to_owned(),
+            file_name: file_name.to_owned(),
+            relative_path: file_name.to_owned(),
+        }];
+        return Ok(SingleFileDetails {
+            engine: FlashEngine::Fastboot,
+            summary: Some(format!("Fastboot · {partition}")),
+            package_product: None,
+            package_chip: None,
+            da_path: None,
+            auth_path: None,
+            partitions: images,
+        });
+    }
+    Err("Unsupported firmware file. Choose a .pac, scatter .txt, V6 .xml, .img, or .zip.".into())
+}
+
+fn inspect_zip_entries(
+    archive_path: &Path,
+) -> Result<(Vec<FirmwareCandidate>, Vec<FastbootImage>), String> {
+    let file = File::open(archive_path).map_err(|error| error.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
+    let mut candidates = Vec::new();
+    let mut images = Vec::new();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(rel_path) = entry.enclosed_name() else {
+            continue;
+        };
+        let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+        if rel_str.starts_with("__MACOSX/") {
+            continue;
+        }
+        let file_name = rel_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let lower = file_name.to_ascii_lowercase();
+        let size = entry.size();
+        if lower.ends_with(".pac") {
+            let summary = read_pac_header_info(&mut entry, size)
+                .ok()
+                .map(|info| info.summary());
+            candidates.push(FirmwareCandidate {
+                name: file_name,
+                relative_path: rel_str,
+                engine: FlashEngine::Unisoc,
+                bytes: Some(size),
+                summary,
+            });
+        } else if lower.ends_with("_scatter.txt") {
+            let mut text = String::new();
+            let _ = (&mut entry).take(2 * 1024 * 1024).read_to_string(&mut text);
+            let summary = parse_scatter_summary(&text)
+                .ok()
+                .map(|(chip, storage)| format!("{chip} · {storage} · Download Only"));
+            candidates.push(FirmwareCandidate {
+                name: file_name,
+                relative_path: rel_str,
+                engine: FlashEngine::MtkV5,
+                bytes: Some(size),
+                summary,
+            });
+        } else if lower.ends_with(".xml") && size <= 2 * 1024 * 1024 {
+            let mut text = String::new();
+            if (&mut entry)
+                .take(64 * 1024)
+                .read_to_string(&mut text)
+                .is_ok()
+                && is_v6_xml_text(&text)
+            {
+                candidates.push(FirmwareCandidate {
+                    name: file_name,
+                    relative_path: rel_str,
+                    engine: FlashEngine::MtkV6,
+                    bytes: Some(size),
+                    summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
+                });
+            }
+        } else if let Some(partition) = partition_from_img_name(&file_name) {
+            images.push(FastbootImage {
+                partition: partition.to_owned(),
+                file_name,
+                relative_path: rel_str,
+            });
+        }
+    }
+    candidates.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    images.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    Ok((candidates, images))
+}
+
+fn collect_directory_entries(
+    root: &Path,
+    depth: usize,
+    out: &mut Vec<(PathBuf, String, u64)>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(root)
+        .map_err(|error| format!("Could not read directory {}: {error}", root.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        let path = entry.path();
+        if kind.is_dir() && depth == 0 {
+            collect_directory_entries(&path, 1, out)?;
+        } else if kind.is_file() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push((path, name, bytes));
+        }
+    }
+    Ok(())
+}
+
+fn inspect_directory(dir: &Path) -> Result<(Vec<FirmwareCandidate>, Vec<FastbootImage>), String> {
+    let mut files = Vec::new();
+    collect_directory_entries(dir, 0, &mut files)?;
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut candidates = Vec::new();
+    let mut images = Vec::new();
+    for (path, name, bytes) in files {
+        let rel = path
+            .strip_prefix(dir)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".pac") {
+            let summary = File::open(&path)
+                .ok()
+                .and_then(|mut file| read_pac_header_info(&mut file, bytes).ok())
+                .map(|info| info.summary());
+            candidates.push(FirmwareCandidate {
+                name,
+                relative_path: rel,
+                engine: FlashEngine::Unisoc,
+                bytes: Some(bytes),
+                summary,
+            });
+        } else if lower.ends_with("_scatter.txt") {
+            let summary = small_text_file(&path)
+                .ok()
+                .and_then(|text| parse_scatter_summary(&text).ok())
+                .map(|(chip, storage)| format!("{chip} · {storage} · Download Only"));
+            candidates.push(FirmwareCandidate {
+                name,
+                relative_path: rel,
+                engine: FlashEngine::MtkV5,
+                bytes: Some(bytes),
+                summary,
+            });
+        } else if lower.ends_with(".xml") && bytes <= 2 * 1024 * 1024 {
+            if let Ok(text) = small_text_file(&path)
+                && is_v6_xml_text(&text)
+            {
+                candidates.push(FirmwareCandidate {
+                    name,
+                    relative_path: rel,
+                    engine: FlashEngine::MtkV6,
+                    bytes: Some(bytes),
+                    summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
+                });
+            }
+        } else if let Some(partition) = partition_from_img_name(&name) {
+            images.push(FastbootImage {
+                partition: partition.to_owned(),
+                file_name: name,
+                relative_path: rel,
+            });
+        }
+    }
+    Ok((candidates, images))
+}
+
+pub fn resolve_version(
+    raw_path: &str,
+    candidate: Option<&str>,
+    desktop_dir: Option<&Path>,
+) -> Result<ResolvedFirmware, String> {
+    let normalized = normalize_path(raw_path)?;
+    let is_remote = is_remote_path(&normalized);
+    let metadata = fs::metadata(&normalized)
+        .map_err(|error| format!("Could not access {}: {error}", normalized.display()))?;
+
+    if metadata.is_file() {
+        if metadata.len() == 0 {
+            return Err("Firmware file is empty (0 bytes).".into());
+        }
+        let lower = normalized
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if lower.ends_with(".zip") {
+            let (candidates, images) = inspect_zip_entries(&normalized)?;
+            return build_bundle_resolution(
+                raw_path,
+                normalized,
+                is_remote,
+                true,
+                candidates,
+                images,
+                candidate,
+                desktop_dir,
+            );
+        }
+        let details = inspect_single_file(&normalized, desktop_dir)?;
+        let selected_file = normalized
+            .file_name()
+            .and_then(|value| value.to_str())
+            .map(str::to_owned);
+        let available = resolve_vendor_engine(details.engine, desktop_dir).is_some();
+        return Ok(ResolvedFirmware {
+            input_path: raw_path.trim().to_owned(),
+            normalized_path: normalized,
+            is_remote,
+            is_archive: false,
+            engine: Some(details.engine),
+            selected_file,
+            summary: details.summary,
+            package_product: details.package_product,
+            package_chip: details.package_chip,
+            candidates: Vec::new(),
+            da_path: details.da_path,
+            auth_path: details.auth_path,
+            partitions: details.partitions,
+            engine_available: available,
+            engine_hint: (!available).then(|| engine_hint(details.engine).to_owned()),
+            needs_staging: is_remote,
+        });
+    }
+
+    if metadata.is_dir() {
+        let (candidates, images) = inspect_directory(&normalized)?;
+        return build_bundle_resolution(
+            raw_path,
+            normalized,
+            is_remote,
+            false,
+            candidates,
+            images,
+            candidate,
+            desktop_dir,
+        );
+    }
+
+    Err("Choose a regular firmware file, archive, or directory.".into())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_bundle_resolution(
+    raw_path: &str,
+    normalized: PathBuf,
+    is_remote: bool,
+    is_archive: bool,
+    candidates: Vec<FirmwareCandidate>,
+    images: Vec<FastbootImage>,
+    candidate_filter: Option<&str>,
+    desktop_dir: Option<&Path>,
+) -> Result<ResolvedFirmware, String> {
+    if candidates.is_empty() && !images.is_empty() {
+        let available = resolve_vendor_engine(FlashEngine::Fastboot, desktop_dir).is_some();
+        let names: Vec<_> = images.iter().map(|img| img.partition.as_str()).collect();
+        let summary = Some(format!(
+            "Fastboot · {} image(s): {}",
+            images.len(),
+            names.join(", ")
+        ));
+        return Ok(ResolvedFirmware {
+            input_path: raw_path.trim().to_owned(),
+            normalized_path: normalized,
+            is_remote,
+            is_archive,
+            engine: Some(FlashEngine::Fastboot),
+            selected_file: Some(format!("{} partition image(s)", images.len())),
+            summary,
+            package_product: None,
+            package_chip: None,
+            candidates: Vec::new(),
+            da_path: None,
+            auth_path: None,
+            partitions: images,
+            engine_available: available,
+            engine_hint: (!available).then(|| engine_hint(FlashEngine::Fastboot).to_owned()),
+            needs_staging: is_remote || is_archive,
+        });
+    }
+
+    if candidates.is_empty() {
+        return Err(
+            "No supported firmware (.pac, *_scatter.txt, V6 .xml, or .img) was found.".into(),
+        );
+    }
+
+    let picked = if let Some(filter) = candidate_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(
+            candidates
+                .iter()
+                .find(|item| item.relative_path == filter || item.name == filter)
+                .ok_or_else(|| format!("Firmware candidate '{filter}' was not found."))?
+                .clone(),
+        )
+    } else if candidates.len() == 1 {
+        Some(candidates[0].clone())
+    } else {
+        None
+    };
+
+    if let Some(chosen) = picked {
+        let mut package_product = None;
+        let mut package_chip = None;
+        if let Some(summary) = &chosen.summary {
+            if chosen.engine == FlashEngine::Unisoc {
+                package_product = summary
+                    .split(" · ")
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            } else if chosen.engine == FlashEngine::MtkV5 {
+                package_chip = summary
+                    .split(" · ")
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+        let (da_path, auth_path) = if chosen.engine == FlashEngine::MtkV5 && !is_archive {
+            let pkg_dir = normalized
+                .join(&chosen.relative_path)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| normalized.clone());
+            find_mtk_companion_files(&pkg_dir, desktop_dir)
+        } else {
+            (None, None)
+        };
+        let available = resolve_vendor_engine(chosen.engine, desktop_dir).is_some();
+        return Ok(ResolvedFirmware {
+            input_path: raw_path.trim().to_owned(),
+            normalized_path: normalized,
+            is_remote,
+            is_archive,
+            engine: Some(chosen.engine),
+            selected_file: Some(chosen.relative_path),
+            summary: chosen.summary,
+            package_product,
+            package_chip,
+            candidates,
+            da_path,
+            auth_path,
+            partitions: Vec::new(),
+            engine_available: available,
+            engine_hint: (!available).then(|| engine_hint(chosen.engine).to_owned()),
+            needs_staging: is_remote || is_archive,
+        });
+    }
+
+    Ok(ResolvedFirmware {
+        input_path: raw_path.trim().to_owned(),
+        normalized_path: normalized,
+        is_remote,
+        is_archive,
+        engine: None,
+        selected_file: None,
+        summary: Some(format!(
+            "Found {} firmware candidates; select one to continue.",
+            candidates.len()
+        )),
+        package_product: None,
+        package_chip: None,
+        candidates,
+        da_path: None,
+        auth_path: None,
+        partitions: Vec::new(),
+        engine_available: true,
+        engine_hint: None,
+        needs_staging: is_remote || is_archive,
+    })
+}
+
+pub fn extract_zip_safely(archive_path: &Path, dest: &Path) -> Result<(), String> {
+    let file = File::open(archive_path).map_err(|error| error.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
+    if archive.is_empty() {
+        return Err("Firmware archive is empty.".into());
+    }
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "Firmware archive has too many entries ({}; max {MAX_ZIP_ENTRIES}).",
+            archive.len()
+        ));
+    }
+    let mut total_bytes = 0_u64;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        total_bytes = total_bytes
+            .checked_add(entry.size())
+            .ok_or("Firmware archive total size overflow.")?;
+        if total_bytes > MAX_ZIP_TOTAL_BYTES {
+            return Err("Firmware archive uncompressed size exceeds 32 GiB safety limit.".into());
+        }
+    }
+    fs::create_dir_all(dest).map_err(|error| error.to_string())?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| (mode & 0o170000) == 0o120000)
+        {
+            return Err(format!(
+                "Archive contains an unsupported symbolic link: {:?}",
+                entry.name()
+            ));
+        }
+        let Some(relative) = entry.enclosed_name() else {
+            return Err(format!(
+                "Archive entry has an unsafe path: {:?}",
+                entry.name()
+            ));
+        };
+        let target = dest.join(relative);
+        if entry.is_dir() {
+            fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+        } else {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            let mut out = File::create(&target).map_err(|error| error.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub fn rewrite_v6_port(config: &str, port: &str) -> Result<String, String> {
+    use quick_xml::{Reader, Writer, XmlVersion, events::Event};
+
+    let mut reader = Reader::from_str(config);
+    let mut writer = Writer::new(Vec::with_capacity(config.len() + 32));
+    let mut saw_connect = false;
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        let next = match event {
+            Event::Start(mut tag) | Event::Empty(mut tag)
+                if tag.name().as_ref() == "connect-args" =>
+            {
+                saw_connect = true;
+                let mut attrs = Vec::new();
+                let mut replaced = false;
+                for attr in tag.attributes() {
+                    let attr = attr.map_err(|error| error.to_string())?;
+                    let key = attr.key.as_ref().to_owned();
+                    let value = if key == "com_port_name" {
+                        replaced = true;
+                        port.to_owned()
+                    } else {
+                        attr.normalized_value(XmlVersion::Implicit1_0)
+                            .map_err(|error| error.to_string())?
+                            .into_owned()
+                    };
+                    attrs.push((key, value));
+                }
+                if !replaced {
+                    attrs.push(("com_port_name".to_owned(), port.to_owned()));
+                }
+                tag.clear_attributes();
+                for (key, value) in &attrs {
+                    tag.push_attribute((key.as_str(), value.as_str()));
+                }
+                if empty {
+                    Event::Empty(tag)
+                } else {
+                    Event::Start(tag)
+                }
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            other => other,
+        };
+        writer
+            .write_event(next)
+            .map_err(|error| error.to_string())?;
+    }
+    if !saw_connect {
+        return Err("V6 configuration is missing <connect-args>.".into());
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+pub fn validate_v6(text: &str, port: &str) -> Result<(), String> {
+    use quick_xml::{Reader, events::Event};
+    let mut xml = Reader::from_str(text);
+    let mut stack = Vec::<String>::new();
+    let mut port_ok = None;
+    let mut writes = 0;
+    let mut commands = 0;
+    let mut valid_root = false;
+    loop {
+        let event = xml.read_event().map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let name = e.name().as_ref().to_owned();
+                let allowed: &[&str] = match stack.last().map(String::as_str) {
+                    None if !valid_root => &["cflashtool-config"],
+                    Some("cflashtool-config") => &["general", "commands"],
+                    Some("general") => &["connect-args", "runtime-parameter", "log-info"],
+                    Some("connect-args") => &[
+                        "flash-xml",
+                        "auth-file",
+                        "cert-file",
+                        "fmc-file",
+                        "fw-file",
+                        "per-device-cert-file",
+                        "da-file",
+                    ],
+                    Some("commands") => &["WRITE-PARTITIONS", "REBOOT"],
+                    Some("WRITE-PARTITIONS") => &["source-file", "flash_list"],
+                    Some("flash_list") => &["pt"],
+                    _ => &[],
+                };
+                if !allowed.contains(&name.as_str()) {
+                    return Err(
+                        "Use a V6 console XML with WRITE-PARTITIONS and optional REBOOT only."
+                            .into(),
+                    );
+                }
+                if name == "cflashtool-config" {
+                    valid_root = true;
+                }
+                if name == "WRITE-PARTITIONS" {
+                    writes += 1;
+                }
+                if name == "commands" {
+                    commands += 1;
+                }
+                let mut local_file = false;
+                let mut existing_file = false;
+                for attr in e.attributes() {
+                    let attr = attr.map_err(|error| error.to_string())?;
+                    let value = attr
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map_err(|error| error.to_string())?;
+                    if name == "source-file" && attr.key.as_ref() == "file_type" {
+                        local_file = value == "LOCAL_FILE";
+                    }
+                    if name == "source-file" && attr.key.as_ref() == "file_name" {
+                        let source = Path::new(value.as_ref());
+                        existing_file = source.is_absolute() && source.is_file();
+                    }
+                    if name == "connect-args"
+                        && attr.key.as_ref() == "com_port_name"
+                        && port_ok.replace(value.eq_ignore_ascii_case(port)).is_some()
+                    {
+                        return Err("The V6 configuration may select only one COM port.".into());
+                    }
+                }
+                if name == "source-file" && !(local_file && existing_file) {
+                    return Err("The V6 configuration must use a local source file.".into());
+                }
+                if !empty {
+                    stack.push(name);
+                }
+            }
+            Event::End(_) => {
+                stack.pop().ok_or("Unexpected XML close tag.")?;
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !valid_root || port_ok != Some(true) || writes != 1 || commands != 1 || !stack.is_empty() {
+        return Err("V6 configuration must contain one WRITE-PARTITIONS command and match the chosen COM port.".into());
+    }
+    Ok(())
+}
+
+pub fn v6_reboot(config: &str, enabled: bool) -> Result<String, String> {
+    use quick_xml::{
+        Reader, Writer,
+        events::{BytesStart, Event},
+    };
+
+    let mut reader = Reader::from_str(config);
+    let mut writer = Writer::new(Vec::with_capacity(config.len()));
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match &event {
+            Event::Empty(tag) if tag.name().as_ref() == "REBOOT" => continue,
+            Event::Start(tag) if tag.name().as_ref() == "REBOOT" => {
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+                continue;
+            }
+            Event::End(tag) if enabled && tag.name().as_ref() == "commands" => {
+                writer
+                    .write_event(Event::Empty(BytesStart::new("REBOOT")))
+                    .map_err(|error| error.to_string())?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        writer
+            .write_event(event)
+            .map_err(|error| error.to_string())?;
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+fn rebase_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let relative = path.strip_prefix(from).ok()?;
+    relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+        .then(|| to.join(relative))
+}
+
+pub fn v6_rebase_paths(text: &str, mapping: Option<(&Path, &Path)>) -> Result<String, String> {
+    use quick_xml::{
+        Reader, Writer, XmlVersion,
+        events::{BytesText, Event},
+    };
+    const PATH_FIELDS: &[&str] = &[
+        "flash-xml",
+        "auth-file",
+        "cert-file",
+        "fmc-file",
+        "fw-file",
+        "per-device-cert-file",
+        "da-file",
+    ];
+    let mut reader = Reader::from_str(text);
+    let mut writer = Writer::new(Vec::with_capacity(text.len()));
+    let mut path_text: Option<String> = None;
+    let map = |original: &str| -> Result<String, String> {
+        let trimmed = original.trim();
+        if trimmed.is_empty() {
+            return Ok(original.into());
+        }
+        let path = Path::new(trimmed);
+        if let Some((from, to)) = mapping
+            && let Some(copied) = rebase_path(path, from, to)
+        {
+            if !copied.is_file() {
+                return Err(format!("Missing staged firmware file: {}", path.display()));
+            }
+            return Ok(copied.to_string_lossy().into_owned());
+        }
+        if is_remote_path(path) || trimmed.starts_with("smb://") {
+            return Err(format!(
+                "Remote path in V6 XML could not be mapped locally: {}",
+                path.display()
+            ));
+        }
+        Ok(original.into())
+    };
+
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        let write = match event {
+            Event::Start(mut tag) | Event::Empty(mut tag) => {
+                let name = tag.name();
+                if !empty && PATH_FIELDS.contains(&name.as_ref()) {
+                    path_text = Some(String::new());
+                }
+                if name.as_ref() == "source-file" {
+                    let mut attributes = Vec::new();
+                    for attribute in tag.attributes() {
+                        let attribute = attribute.map_err(|error| error.to_string())?;
+                        let key = attribute.key.as_ref().to_owned();
+                        let original = attribute
+                            .normalized_value(XmlVersion::Implicit1_0)
+                            .map_err(|error| error.to_string())?;
+                        let value = if key == "file_name" {
+                            map(&original)?
+                        } else {
+                            original.into_owned()
+                        };
+                        attributes.push((key, value));
+                    }
+                    tag.clear_attributes();
+                    for (name, value) in &attributes {
+                        tag.push_attribute((name.as_str(), value.as_str()));
+                    }
+                }
+                if empty {
+                    Event::Empty(tag)
+                } else {
+                    Event::Start(tag)
+                }
+            }
+            Event::Text(value) if path_text.is_some() => {
+                if let Some(path) = &mut path_text {
+                    path.push_str(&value.xml_content(XmlVersion::Implicit1_0));
+                }
+                continue;
+            }
+            Event::GeneralRef(reference) if path_text.is_some() => {
+                let raw = format!("&{};", reference.into_inner());
+                if let Some(path) = &mut path_text {
+                    path.push_str(
+                        &quick_xml::escape::unescape(&raw).map_err(|error| error.to_string())?,
+                    );
+                }
+                continue;
+            }
+            Event::CData(value) if path_text.is_some() => {
+                if let Some(path) = &mut path_text {
+                    path.push_str(&value.xml_content(XmlVersion::Implicit1_0));
+                }
+                continue;
+            }
+            Event::End(end) => {
+                if let Some(path) = path_text.take() {
+                    let mapped = map(&path)?;
+                    writer
+                        .write_event(Event::Text(BytesText::new(&mapped)))
+                        .map_err(|error| error.to_string())?;
+                }
+                Event::End(end)
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            other => other,
+        };
+        writer
+            .write_event(write)
+            .map_err(|error| error.to_string())?;
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+pub fn v5_config(
+    chip: &str,
+    storage: &str,
+    port: &str,
+    scatter: &Path,
+    da: &Path,
+    auth: Option<&Path>,
+) -> String {
+    let xml = |path: &Path| quick_xml::escape::escape(path.to_string_lossy()).into_owned();
+    let auth = auth
+        .map(|path| format!("<authentication>{}</authentication>", xml(path)))
+        .unwrap_or_default();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<flashtool-config version="2.0"><general>
+<chip-name>{chip}</chip-name><storage-type>{storage}</storage-type>
+<download-agent>{}</download-agent><scatter>{}</scatter>{auth}
+<connection type="BromUSB" high-speed="true" power="AutoDetect" com-port="{port}" brom_timeout_ms="60000" da_timeout_ms="60000" />
+<checksum-level>both</checksum-level></general>
+<commands><download-only/></commands></flashtool-config>"#,
+        xml(da),
+        xml(scatter)
+    )
+}
+
+fn research_profile(original: &[u8], reset: bool) -> Result<Vec<u8>, String> {
+    let settings = [
+        (b"PowerOff".as_slice(), if reset { b'0' } else { b'1' }),
+        (b"Reset".as_slice(), if reset { b'1' } else { b'0' }),
+        (b"WriteEfuse".as_slice(), b'0'),
+    ];
+    let mut seen = [false; 3];
+    let mut in_options = false;
+    let mut updated = Vec::with_capacity(original.len());
+    for line in original.split_inclusive(|byte| *byte == b'\n') {
+        let text = line.trim_ascii();
+        if text.starts_with(b"[") {
+            in_options = text.eq_ignore_ascii_case(b"[Options]");
+        }
+        if in_options
+            && let Some(equals) = text.iter().position(|byte| *byte == b'=')
+            && let Some((index, &(key, value))) = settings
+                .iter()
+                .enumerate()
+                .find(|(_, (key, _))| text[..equals].trim_ascii_end().eq_ignore_ascii_case(key))
+        {
+            if std::mem::replace(&mut seen[index], true) {
+                return Err("Duplicate setting in the installed ResearchDownload profile.".into());
+            }
+            updated.extend_from_slice(key);
+            updated.extend_from_slice(&[b'=', value, b'\r', b'\n']);
+        } else {
+            updated.extend_from_slice(line);
+        }
+    }
+    if !seen.into_iter().all(|found| found) {
+        return Err(
+            "The installed ResearchDownload profile is missing required device-action settings."
+                .into(),
+        );
+    }
+    Ok(updated)
+}
+
+pub fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<PathBuf, String> {
+    let source = exe
+        .parent()
+        .ok_or("Missing ResearchDownload installation directory.")?;
+    for folder in ["App", "System", "Setting"] {
+        self_test::copy_tree(&source.join(folder), &runtime.join(folder))
+            .map_err(|error| error.to_string())?;
+    }
+    let profile = runtime.join("Setting/ResearchDownload.ini");
+    let original = fs::read(&profile).map_err(|error| error.to_string())?;
+    fs::write(profile, research_profile(&original, reset)?).map_err(|error| error.to_string())?;
+    let staged = runtime.join("CmdDloader.exe");
+    fs::copy(exe, &staged).map_err(|error| error.to_string())?;
+    Ok(staged)
+}
+
+pub fn validate_scatter_images(scatter_path: &Path) -> Result<(), String> {
+    let parent = scatter_path
+        .parent()
+        .ok_or("Missing scatter package directory.")?;
+    let text = small_text_file(scatter_path)?;
+    for partition in text.split("- partition_index:").skip(1) {
+        let field = |name: &str| {
+            partition.lines().find_map(|line| {
+                let (key, value) = line.trim().split_once(':')?;
+                (key == name).then(|| value.trim().trim_matches(['"', '\'']))
+            })
+        };
+        if field("is_download").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
+            continue;
+        }
+        let Some(value) = field("file_name") else {
+            continue;
+        };
+        if value.is_empty() || value.eq_ignore_ascii_case("NONE") {
+            continue;
+        }
+        let relative = Path::new(value);
+        if relative.is_absolute()
+            || value.contains(':')
+            || relative
+                .components()
+                .any(|part| part == Component::ParentDir)
+        {
+            return Err(format!(
+                "Scatter partition references an invalid file path: {value}"
+            ));
+        }
+        let image = parent.join(relative);
+        let metadata = fs::symlink_metadata(&image)
+            .map_err(|_| format!("Missing scatter partition image: {value}"))?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(format!(
+                "Scatter partition image must be a non-empty file: {value}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_fastboot_images(local_root: &Path, images: &[FastbootImage]) -> Result<(), String> {
+    for img in images {
+        let path = if local_root.is_file() {
+            local_root.to_path_buf()
+        } else {
+            local_root.join(&img.relative_path)
+        };
+        let metadata = fs::symlink_metadata(&path).map_err(|_| {
+            format!(
+                "Missing Fastboot partition image for '{}': {}",
+                img.partition, img.relative_path
+            )
+        })?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            return Err(format!(
+                "Fastboot image for '{}' must be a non-empty file: {}",
+                img.partition, img.relative_path
+            ));
+        }
+    }
+    Ok(())
+}
