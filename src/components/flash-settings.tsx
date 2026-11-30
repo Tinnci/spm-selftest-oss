@@ -58,6 +58,7 @@ export function FlashSettings({
   const [sourceFolder, setSourceFolder] = useState("");
   const [sourceFileName, setSourceFileName] = useState("");
   const [sourceFiles, setSourceFiles] = useState<FirmwareSource>();
+  const [listedWithCmd, setListedWithCmd] = useState(false);
   const [firmwareName, setFirmwareName] = useState("");
   const [catalog, setCatalog] = useState<FirmwareCatalog>();
 
@@ -159,14 +160,17 @@ export function FlashSettings({
     }
   }
 
-  async function checkSource() {
+  async function checkSource(useCmd = false) {
     setSourceFiles(undefined);
     setFirmwareName("");
+    setListedWithCmd(false);
     const result = await call<FirmwareSource>("check_firmware_source", {
       folder: sourceFolder.trim(),
-      ...(sourceFileName.trim() && { firmwareName: sourceFileName.trim() }),
+      ...(useCmd
+        ? { listWithCmd: true }
+        : sourceFileName.trim() && { firmwareName: sourceFileName.trim() }),
     });
-    if (sourceFileName.trim()) {
+    if (!useCmd && sourceFileName.trim()) {
       const file = result.files[0];
       if (file && !file.name.toLowerCase().endsWith(".zip")) {
         setFirmwareName(file.name);
@@ -175,10 +179,18 @@ export function FlashSettings({
       return;
     }
     setSourceFiles(result);
+    setListedWithCmd(useCmd);
     setStatus(
-      t(result.files.length ? "flash.sourceReady" : "flash.sourceEmpty", {
-        path: result.path,
-      }),
+      t(
+        result.files.length
+          ? useCmd
+            ? "flash.sourceCmdListed"
+            : "flash.sourceReady"
+          : "flash.sourceEmpty",
+        {
+          path: result.path,
+        },
+      ),
     );
   }
 
@@ -263,22 +275,45 @@ export function FlashSettings({
                 : "flash.checkSource",
             )}
           </Button>
+          {/^(?:smb:\/\/|\\\\|[a-z]:[\\/])/i.test(sourceFolder.trim()) &&
+            !sourceFileName.trim() && (
+              <Button
+                variant="outline"
+                disabled={busy || vendorBusy || collecting}
+                onClick={() => void run(() => checkSource(true))}
+              >
+                {t("flash.sourceCmd")}
+              </Button>
+            )}
         </div>
         {sourceFiles && sourceFiles.files.length > 0 && (
           <label className="grid gap-1 text-sm">
             {t("flash.sourceFile")}
             <select
               className={selectClass}
-              value={firmwareName}
+              value={listedWithCmd ? sourceFileName : firmwareName}
               disabled={busy || vendorBusy || collecting}
-              onChange={(event) => setFirmwareName(event.target.value)}
+              onChange={(event) => {
+                if (listedWithCmd) {
+                  setSourceFileName(event.target.value);
+                } else {
+                  setFirmwareName(event.target.value);
+                }
+              }}
             >
-              <option value="">{t("flash.sourcePicker")}</option>
+              <option value="">
+                {t(
+                  listedWithCmd
+                    ? "flash.sourceChooseToCheck"
+                    : "flash.sourcePicker",
+                )}
+              </option>
               {sourceFiles.files.map(({ name, bytes, error }) => (
                 <option
                   key={name}
                   disabled={
-                    Boolean(error) || name.toLowerCase().endsWith(".zip")
+                    Boolean(error) ||
+                    (!listedWithCmd && name.toLowerCase().endsWith(".zip"))
                   }
                   value={name}
                 >

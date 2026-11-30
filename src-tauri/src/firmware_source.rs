@@ -48,8 +48,18 @@ pub fn directory(value: Option<&str>) -> Result<Option<PathBuf>, String> {
 pub async fn check_firmware_source(
     folder: String,
     firmware_name: Option<String>,
+    list_with_cmd: Option<bool>,
 ) -> Result<FirmwareSource, String> {
     let path = directory(Some(&folder))?.ok_or("Enter the firmware folder.")?;
+    if list_with_cmd.unwrap_or_default() {
+        if firmware_name.is_some() {
+            return Err("Check a file or list the share directory separately.".into());
+        }
+        #[cfg(windows)]
+        return list_share_with_cmd(path).await;
+        #[cfg(not(windows))]
+        return Err("CMD directory listing is available on Windows.".into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(name) = firmware_name {
             if !firmware_candidate(&name) {
@@ -95,6 +105,86 @@ struct FirmwareEntry {
     name: String,
     bytes: Option<u64>,
     error: Option<String>,
+}
+
+#[cfg(windows)]
+fn cmd_directory_argument(path: &Path) -> Result<String, String> {
+    let path = path.to_str().ok_or("Use a valid Windows directory name.")?;
+    if path
+        .chars()
+        .any(|c| c.is_control() || "\"%!?*&|<>^".contains(c))
+    {
+        return Err(
+            "Use a directory path without command characters or wildcards for CMD listing.".into(),
+        );
+    }
+    Ok(format!("{}\\*", path.trim_end_matches(['\\', '/'])))
+}
+
+#[cfg(windows)]
+fn cmd_unicode(bytes: &[u8]) -> Result<String, String> {
+    let (words, tail) = bytes.as_chunks::<2>();
+    if !tail.is_empty() {
+        return Err("CMD returned incomplete Unicode directory output.".into());
+    }
+    let utf16: Vec<_> = words.iter().copied().map(u16::from_le_bytes).collect();
+    String::from_utf16(utf16.strip_prefix(&[0xfeff]).unwrap_or(&utf16))
+        .map_err(|_| "CMD returned invalid Unicode directory output.".into())
+}
+
+#[cfg(windows)]
+async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, process::CommandExt},
+    };
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    if !remote(&path) {
+        return Err("CMD listing accepts Windows network shares and mapped network drives.".into());
+    }
+    let argument = cmd_directory_argument(&path)?;
+    let mut system_dir = [0; 260];
+    let length =
+        unsafe { GetSystemDirectoryW(system_dir.as_mut_ptr(), system_dir.len() as u32) } as usize;
+    if length == 0 || length >= system_dir.len() {
+        return Err("Could not locate the Windows system directory.".into());
+    }
+    let system_dir = PathBuf::from(OsString::from_wide(&system_dir[..length]));
+    let mut command = std::process::Command::new(system_dir.join("cmd.exe"));
+    command
+        .current_dir(system_dir)
+        .creation_flags(0x0800_0000)
+        .args(["/d", "/u", "/v:off", "/c"])
+        .env_remove("DIRCMD")
+        .env("SPM_SELFTEST_LIST_PATH", argument)
+        .raw_arg("dir /a:-d-l /b \"%SPM_SELFTEST_LIST_PATH%\"");
+    let mut command = tokio::process::Command::from(command);
+    command.kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(12), command.output())
+        .await
+        .map_err(|_| "CMD share listing timed out.")?
+        .map_err(|error| format!("Could not start CMD share listing: {error}"))?;
+    if !output.status.success() {
+        let diagnostic = cmd_unicode(&output.stderr).unwrap_or_default();
+        return Err(format!(
+            "Could not list firmware folder {} ({}): {}",
+            path.display(),
+            output.status,
+            diagnostic.trim()
+        ));
+    }
+    let mut files: Vec<_> = cmd_unicode(&output.stdout)?
+        .lines()
+        .filter(|name| firmware_candidate(name) && file_name(name).is_ok())
+        .map(|name| FirmwareEntry {
+            name: name.into(),
+            bytes: None,
+            error: None,
+        })
+        .collect();
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(FirmwareSource { path, files })
 }
 
 fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
@@ -696,6 +786,24 @@ mod tests {
         let duplicate = Transfer::prepare(source, target).err().unwrap();
         assert!(duplicate.contains("Could not prepare local firmware cache"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_listing_handles_unicode_and_rejects_shell_syntax() {
+        let path = Path::new(r"\\server\share\软件 A");
+        assert_eq!(
+            cmd_directory_argument(path).unwrap(),
+            r"\\server\share\软件 A\*"
+        );
+        assert!(cmd_directory_argument(Path::new(r#"\\server\share\a"&dir"#)).is_err());
+        assert!(cmd_directory_argument(Path::new(r"\\server\share\a%PATH%")).is_err());
+        let bytes: Vec<_> = "\u{feff}固件 A.pac\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        assert_eq!(cmd_unicode(&bytes).unwrap(), "固件 A.pac\r\n");
+        assert!(cmd_unicode(&[1]).is_err());
     }
 
     #[cfg(windows)]
