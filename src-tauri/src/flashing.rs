@@ -339,26 +339,39 @@ pub async fn flash_image(
     tauri::async_runtime::spawn(async move {
         let _guard = guard;
         let _staging = staging;
-        let mut args: Vec<_> = ["-s", &serial, "flash", &partition]
-            .into_iter()
-            .map(std::ffi::OsStr::new)
-            .collect();
-        args.push(image.as_os_str());
-        let output = run_fastboot(&path, &args, false).await?;
-        if !reboot_after {
-            return Ok(Some(output));
-        }
-        match read_fastboot(&path, &["-s", &serial, "reboot"]).await {
-            Ok(reboot_output) => Ok(Some(format!("{output}\n{reboot_output}").trim().to_owned())),
-            Err(error) => Err(if chinese {
-                format!("{output}\n刷写成功，但重启失败：{error}")
-            } else {
-                format!("{output}\nFlash completed, but reboot failed: {error}")
-            }),
-        }
+        write_fastboot_image(&path, &serial, &partition, &image, reboot_after, chinese)
+            .await
+            .map(Some)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+async fn write_fastboot_image(
+    tool: &Path,
+    serial: &str,
+    partition: &str,
+    image: &Path,
+    reboot_after: bool,
+    chinese: bool,
+) -> Result<String, String> {
+    let mut args: Vec<_> = ["-s", serial, "flash", partition]
+        .into_iter()
+        .map(std::ffi::OsStr::new)
+        .collect();
+    args.push(image.as_os_str());
+    let output = run_fastboot(tool, &args, false).await?;
+    if !reboot_after {
+        return Ok(output);
+    }
+    match read_fastboot(tool, &["-s", serial, "reboot"]).await {
+        Ok(reboot_output) => Ok(format!("{output}\n{reboot_output}").trim().to_owned()),
+        Err(error) => Err(if chinese {
+            format!("{output}\n刷写成功，但重启失败：{error}")
+        } else {
+            format!("{output}\nFlash completed, but reboot failed: {error}")
+        }),
+    }
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -499,6 +512,35 @@ pub async fn flash_reboot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fastboot_reboots_only_after_flash_succeeds_on_the_same_device() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let root = std::env::temp_dir().join(format!("spm-fastboot-flow-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let cli = root.join("fastboot");
+        let log = root.join("commands");
+        fs::write(&cli, "#!/bin/sh\necho \"$2 $3\" >> \"${0%/*}/commands\"\n[ \"$3\" != flash ] || [ \"$4\" = boot ]\n").unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let image = root.join("boot.img");
+        assert!(
+            write_fastboot_image(&cli, "test-device", "vendor", &image, true, false)
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), "test-device flash\n");
+        fs::write(&log, "").unwrap();
+        write_fastboot_image(&cli, "test-device", "boot", &image, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "test-device flash\ntest-device reboot\n"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn reboot_target_requires_unisoc_adb_for_autodloader() {

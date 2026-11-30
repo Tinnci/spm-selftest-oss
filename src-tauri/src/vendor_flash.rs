@@ -875,6 +875,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mtk_staging_requires_enabled_scatter_images() {
+        let root = std::env::temp_dir().join(format!("spm-mtk-scatter-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let scatter = root.join("MT6768_Android_scatter.txt");
+        fs::write(&scatter, "- partition_index: SYS0\n  file_name: boot.img\n  is_download: true\n- partition_index: SYS1\n  file_name: skipped.img\n  is_download: false\n").unwrap();
+        assert!(
+            scatter_files(&scatter, &root)
+                .unwrap_err()
+                .contains("boot.img")
+        );
+        fs::write(root.join("boot.img"), b"demo image").unwrap();
+        assert_eq!(scatter_files(&scatter, &root).unwrap().len(), 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn v6_rebases_only_paths_and_preserves_relative_payload_layout() {
         let base = std::env::temp_dir().join(format!("spm-v6-source-{}", std::process::id()));
         let source = base.join("share");

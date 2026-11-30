@@ -61,12 +61,14 @@ pub struct FirmwareSource {
 #[derive(Serialize)]
 struct FirmwareEntry {
     name: String,
-    bytes: u64,
+    bytes: Option<u64>,
     error: Option<String>,
 }
 
 fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
-    let inspect = |error: std::io::Error| format!("{}: {error}", path.display());
+    let inspect = |error: std::io::Error| {
+        format!("Could not list firmware folder {}: {error}", path.display())
+    };
     let mut files = Vec::new();
     for entry in fs::read_dir(&path).map_err(inspect)? {
         let entry = entry.map_err(inspect)?;
@@ -82,20 +84,27 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
         {
             continue;
         }
-        let metadata = entry.metadata().map_err(inspect)?;
+        let metadata = entry.metadata();
+        let error = match &metadata {
+            Ok(_) => read_sample(&candidate).err(),
+            Err(error) => Some(format!("Could not read file attributes: {error}")),
+        };
         files.push(FirmwareEntry {
             name,
-            bytes: metadata.len(),
-            error: read_sample(&candidate).err().map(|error| error.to_string()),
+            bytes: metadata.ok().map(|metadata| metadata.len()),
+            error,
         });
     }
     files.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(FirmwareSource { path, files })
 }
 
-fn read_sample(path: &Path) -> std::io::Result<()> {
+fn read_sample(path: &Path) -> Result<(), String> {
     let mut sample = [0];
-    fs::File::open(path)?.read_exact(&mut sample)
+    fs::File::open(path)
+        .map_err(|error| format!("Could not open firmware file: {error}"))?
+        .read_exact(&mut sample)
+        .map_err(|error| format!("Could not read firmware data: {error}"))
 }
 
 pub async fn select(
@@ -291,15 +300,23 @@ struct Transfer {
 
 impl Transfer {
     fn prepare(source: PathBuf, target: PathBuf) -> Result<Self, String> {
-        let check =
-            |error: std::io::Error| format!("Could not stage {}: {error}", source.display());
-        let initial = fs::metadata(&source).map_err(check)?;
+        let initial = fs::metadata(&source).map_err(|error| {
+            format!(
+                "Could not inspect firmware source {}: {error}",
+                source.display()
+            )
+        })?;
         fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&target)
             .and_then(|file| file.set_len(initial.len()))
-            .map_err(check)?;
+            .map_err(|error| {
+                format!(
+                    "Could not prepare local firmware cache {}: {error}",
+                    target.display()
+                )
+            })?;
         Ok(Self {
             source,
             target,
@@ -489,9 +506,15 @@ mod tests {
         let source = inspect_source(root.clone()).unwrap();
         assert_eq!(source.files.len(), 2);
         assert_eq!(source.files[0].name, "a.pac");
-        assert_eq!(source.files[0].bytes, 6);
+        assert_eq!(source.files[0].bytes, Some(6));
         assert!(source.files[0].error.is_none());
-        assert!(source.files[1].error.is_some());
+        assert!(
+            source.files[1]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("Could not read firmware data")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -528,6 +551,7 @@ mod tests {
 
     #[test]
     fn staging_copies_large_ranges_and_other_package_files_exactly() {
+        use sha2::{Digest, Sha256};
         use std::io::Write;
 
         let base =
@@ -548,6 +572,10 @@ mod tests {
         fs::write(bundle.join("small.img"), b"other file").unwrap();
         fs::write(bundle.join("empty.txt"), b"").unwrap();
 
+        let serial_target = staging.0.join("serial.pac");
+        let serial = Transfer::prepare(source.clone(), serial_target.clone()).unwrap();
+        serial.copy_range(0, serial.initial.len()).unwrap();
+        serial.verify().unwrap();
         let target = staging.copy_package(&bundle, None).unwrap();
         let destination = target.join("large.pac");
         let fixture = Transfer {
@@ -567,7 +595,10 @@ mod tests {
             ranges.iter().map(|(_, length)| length).sum::<u64>(),
             fixture.initial.len()
         );
-        assert_eq!(fs::read(destination).unwrap(), fs::read(source).unwrap());
+        let hash = |path| Sha256::digest(fs::read(path).unwrap());
+        let expected = hash(&source);
+        assert_eq!(hash(&destination), expected);
+        assert_eq!(hash(&serial_target), expected);
         assert_eq!(fs::read(target.join("small.img")).unwrap(), b"other file");
         assert_eq!(fs::metadata(target.join("empty.txt")).unwrap().len(), 0);
 
@@ -584,15 +615,40 @@ mod tests {
     fn a_short_range_fails_instead_of_using_an_incomplete_copy() {
         let root = std::env::temp_dir().join(format!("spm-firmware-short-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
+        let cache = root.join("cache");
+        fs::create_dir(&cache).unwrap();
+        let staging = Staging(cache.clone());
         let source = root.join("source.img");
         fs::write(&source, b"complete").unwrap();
-        let file = Transfer::prepare(source.clone(), root.join("target.img")).unwrap();
+        let file = Transfer::prepare(source.clone(), cache.join("target.img")).unwrap();
         fs::write(source, b"short").unwrap();
         assert!(
             copy_files(&[file])
                 .unwrap_err()
                 .contains("ended during staging")
         );
+        drop(staging);
+        assert!(!cache.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn staging_reports_a_changed_source_and_a_local_cache_error() {
+        let root =
+            std::env::temp_dir().join(format!("spm-firmware-changed-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source.img");
+        fs::write(&source, b"initial").unwrap();
+        let target = root.join("target.img");
+        let file = Transfer::prepare(source.clone(), target.clone()).unwrap();
+        fs::write(&source, b"new firmware image").unwrap();
+        assert!(
+            copy_files(&[file])
+                .unwrap_err()
+                .contains("changed during staging")
+        );
+        let duplicate = Transfer::prepare(source, target).err().unwrap();
+        assert!(duplicate.contains("Could not prepare local firmware cache"));
         fs::remove_dir_all(root).unwrap();
     }
 

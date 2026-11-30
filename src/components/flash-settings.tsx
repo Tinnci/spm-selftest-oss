@@ -24,7 +24,7 @@ type FirmwareCatalog = {
 };
 type FirmwareSource = {
   path: string;
-  files: { name: string; bytes: number; error: string | null }[];
+  files: { name: string; bytes: number | null; error: string | null }[];
 };
 type AdbDevice = { serial: string; model: string };
 const commonRebootTargets = ["system", "bootloader", "fastbootd", "recovery"];
@@ -253,7 +253,8 @@ export function FlashSettings({
                   }
                   value={name}
                 >
-                  {name} · {bytes.toLocaleString(language)} B
+                  {name}
+                  {bytes !== null && ` · ${bytes.toLocaleString(language)} B`}
                   {error ? ` · ${error}` : ""}
                 </option>
               ))}
