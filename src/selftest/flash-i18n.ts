@@ -88,6 +88,8 @@ const EXACT_MAP: Record<string, string> = {
   "Waiting for UNISOC download COM port…": "flashCore.stage.waitingUnisocPort",
   "Waiting for MediaTek VCOM / PreLoader COM port…":
     "flashCore.stage.waitingMtkPort",
+  "This cache entry is currently in use and cannot be deleted.":
+    "flashCache.errorInUse",
 };
 
 export function localizeFlashText(raw: string): string {

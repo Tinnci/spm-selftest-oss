@@ -20,7 +20,7 @@ import {
 } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
-import { compactPath } from "@/selftest/flash-i18n";
+import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -62,7 +62,11 @@ export function FirmwareCachePanel({
     try {
       setOverview(await getFirmwareCacheOverview());
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
     }
   }, []);
 
@@ -99,7 +103,11 @@ export function FirmwareCachePanel({
     try {
       setOverview(await action());
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
     } finally {
       setBusy(false);
     }

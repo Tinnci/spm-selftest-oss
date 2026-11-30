@@ -652,15 +652,16 @@ pub fn set_entry_pinned(key: &str, pinned: bool) -> Result<FirmwareCacheOverview
     cache_overview()
 }
 
-pub fn delete_entry(key: &str) -> Result<FirmwareCacheOverview, String> {
-    let config = load_cache_config();
-    let root = resolve_cache_dir(&config)?;
-    let mut entries = live_entries(&root, load_index_from(&root));
+pub fn delete_entry_in(root: &Path, key: &str) -> Result<(), String> {
+    if is_entry_protected(key) {
+        return Err("This cache entry is currently in use and cannot be deleted.".into());
+    }
+    let mut entries = live_entries(root, load_index_from(root));
     entries.retain(|item| item.key != key);
-    let _ = fs::remove_dir_all(entries_dir(&root).join(key));
-    save_index_to(&root, &entries)?;
+    let _ = fs::remove_dir_all(entries_dir(root).join(key));
+    save_index_to(root, &entries)?;
     append_log(
-        &root,
+        root,
         CacheLogEvent {
             timestamp: now_iso(),
             event: "delete".into(),
@@ -672,26 +673,31 @@ pub fn delete_entry(key: &str) -> Result<FirmwareCacheOverview, String> {
             detail: Some("Deleted manually".into()),
         },
     );
+    Ok(())
+}
+
+pub fn delete_entry(key: &str) -> Result<FirmwareCacheOverview, String> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config)?;
+    delete_entry_in(&root, key)?;
     cache_overview()
 }
 
-pub fn clear_cache(include_pinned: bool) -> Result<FirmwareCacheOverview, String> {
-    let config = load_cache_config();
-    let root = resolve_cache_dir(&config)?;
-    let entries = live_entries(&root, load_index_from(&root));
+pub fn clear_cache_in(root: &Path, include_pinned: bool) -> Result<usize, String> {
+    let entries = live_entries(root, load_index_from(root));
     let mut kept = Vec::new();
     let mut cleared = 0_usize;
     for entry in entries {
-        if entry.pinned && !include_pinned {
+        if is_entry_protected(&entry.key) || (entry.pinned && !include_pinned) {
             kept.push(entry);
         } else {
-            let _ = fs::remove_dir_all(entries_dir(&root).join(&entry.key));
+            let _ = fs::remove_dir_all(entries_dir(root).join(&entry.key));
             cleared += 1;
         }
     }
-    save_index_to(&root, &kept)?;
+    save_index_to(root, &kept)?;
     append_log(
-        &root,
+        root,
         CacheLogEvent {
             timestamp: now_iso(),
             event: "clear".into(),
@@ -703,6 +709,13 @@ pub fn clear_cache(include_pinned: bool) -> Result<FirmwareCacheOverview, String
             detail: Some(format!("Cleared {cleared} cache entries")),
         },
     );
+    Ok(cleared)
+}
+
+pub fn clear_cache(include_pinned: bool) -> Result<FirmwareCacheOverview, String> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config)?;
+    let _ = clear_cache_in(&root, include_pinned)?;
     cache_overview()
 }
 
@@ -781,6 +794,58 @@ mod tests {
         let partial2 = prepare_partial_dir_in(&base, "entry2", 100, &config).unwrap();
         assert!(committed1.payload_path.is_file());
         drop(partial2);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn delete_and_clear_skip_protected_active_entry() {
+        let base = std::env::temp_dir().join(format!("spm-cache-delete-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let config = FirmwareCacheConfig {
+            enabled: true,
+            cache_dir: Some(base.clone()),
+            max_bytes: 1024,
+            min_free_bytes: 0,
+        };
+
+        let partial = prepare_partial_dir_in(&base, "delete_test_entry1", 100, &config).unwrap();
+        let file = partial.path().join("payload").join("rom1.zip");
+        fs::write(&file, vec![1_u8; 100]).unwrap();
+        let committed = commit_entry_in(
+            &base,
+            partial.path(),
+            CacheEntry {
+                key: "delete_test_entry1".into(),
+                kind: "download".into(),
+                source_path: r"\\nas\Share\rom1.zip".into(),
+                file_name: "rom1.zip".into(),
+                payload_path: file,
+                source_size: 100,
+                source_mtime_high: 1,
+                source_mtime_low: 1,
+                cached_bytes: 100,
+                sha256: Some("abc".into()),
+                verified: true,
+                pinned: false,
+                created_at: "2026-11-30T00:00:00Z".into(),
+                last_used_at: "2026-11-30T00:00:00Z".into(),
+                hits: 0,
+            },
+            10,
+        )
+        .unwrap();
+        drop(partial);
+
+        let lease = protect_path_in(&base, &committed.payload_path).unwrap();
+        assert!(delete_entry_in(&base, "delete_test_entry1").is_err());
+        assert!(committed.payload_path.is_file());
+        assert_eq!(clear_cache_in(&base, true).unwrap(), 0);
+        assert!(committed.payload_path.is_file());
+
+        drop(lease);
+        assert!(delete_entry_in(&base, "delete_test_entry1").is_ok());
+        assert!(!committed.payload_path.exists());
         let _ = fs::remove_dir_all(&base);
     }
 }

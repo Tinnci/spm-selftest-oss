@@ -795,6 +795,7 @@
   "flashCache.pin": "固定条目",
   "flashCache.unpin": "取消固定",
   "flashCache.delete": "删除条目",
+  "flashCache.errorInUse": "该缓存条目正在使用中，暂时无法删除。",
   "directFlash.engine.unisoc": "UNISOC · PAC",
   "directFlash.engine.mtk_v5": "MTK V5 · Scatter",
   "directFlash.engine.mtk_v6": "MTK V6 · 控制台 XML",

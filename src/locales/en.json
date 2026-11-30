@@ -795,6 +795,7 @@
   "flashCache.pin": "Pin entry",
   "flashCache.unpin": "Unpin entry",
   "flashCache.delete": "Delete entry",
+  "flashCache.errorInUse": "This cache entry is currently in use and cannot be deleted.",
   "directFlash.engine.unisoc": "UNISOC · PAC",
   "directFlash.engine.mtk_v5": "MTK V5 · Scatter",
   "directFlash.engine.mtk_v6": "MTK V6 · Console XML",

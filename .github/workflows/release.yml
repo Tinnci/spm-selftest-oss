@@ -230,6 +230,8 @@ jobs:
           RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
           SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
           SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
+          SPM_FIRMWARE_PYTHON: ${{ vars.SPM_FIRMWARE_PYTHON }}
+          SPM_FIRMWARE_DOWNLOAD_FOLDERS: ${{ vars.SPM_FIRMWARE_DOWNLOAD_FOLDERS }}
         with:
           releaseId: ${{ needs.draft.outputs.release-id }}
           uploadUpdaterJson: false
@@ -253,6 +255,8 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
           SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
           SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
+          SPM_FIRMWARE_PYTHON: ${{ vars.SPM_FIRMWARE_PYTHON }}
+          SPM_FIRMWARE_DOWNLOAD_FOLDERS: ${{ vars.SPM_FIRMWARE_DOWNLOAD_FOLDERS }}
         run: |
           $version = $env:RELEASE_TAG.TrimStart('v')
           $name = "SPM-SelfTest-$version-$env:ARCH_LABEL"
