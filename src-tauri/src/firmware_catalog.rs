@@ -114,7 +114,7 @@ pub async fn read_firmware_catalog(app: AppHandle) -> Result<Catalog, String> {
     {
         let url =
             endpoint(CATALOG_URL.ok_or("This package does not configure a firmware catalog.")?)?;
-        return windows_catalog::read(app, url).await;
+        windows_catalog::read(app, url).await
     }
     #[cfg(not(windows))]
     {
