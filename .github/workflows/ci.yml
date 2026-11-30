@@ -19,8 +19,8 @@ env:
   NPM_CONFIG_REPLACE_REGISTRY_HOST: always
 
 jobs:
-  frontend:
-    name: Frontend checks
+  changes:
+    name: Detect changes
     if: ${{ github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
     outputs:
@@ -42,6 +42,16 @@ jobs:
           else
             echo "native=false" >> "$GITHUB_OUTPUT"
           fi
+
+  frontend:
+    name: Frontend checks
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
@@ -56,17 +66,10 @@ jobs:
       - run: npm run build
       - run: npm test
 
-      - uses: actions/upload-artifact@v7
-        with:
-          name: frontend-dist
-          path: dist/
-          if-no-files-found: error
-          retention-days: 1
-
   native:
     name: Native checks and build (${{ matrix.os }})
-    needs: frontend
-    if: ${{ needs.frontend.outputs.native == 'true' }}
+    needs: changes
+    if: ${{ needs.changes.outputs.native == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -80,10 +83,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          name: frontend-dist
-          path: dist/
+
+      - name: Prepare frontend dist placeholder
+        shell: bash
+        run: mkdir -p dist && printf '' > dist/index.html
 
       - name: Install Tauri system dependencies
         if: runner.os == 'Linux'
@@ -114,7 +117,8 @@ jobs:
       - name: Build desktop and CLI
         run: cargo build --locked --manifest-path src-tauri/Cargo.toml --bins
 
-      - uses: actions/upload-artifact@v7
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
         with:
           name: spm-selftest-${{ runner.os }}-debug
           if-no-files-found: error

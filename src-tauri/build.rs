@@ -58,6 +58,7 @@ fn main() {
             "flash_pick_path",
             "flash_history_list",
             "flash_history_clear",
+            "flash_enter_download_mode",
             "flash_execute_version",
             "flash_execute_batch",
             "vendor_flash_engines",

@@ -63,4 +63,4 @@ jobs:
           git commit -m "chore(release): ${NEW_TAG}"
           git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
           git push --atomic origin HEAD:refs/heads/main "refs/tags/$NEW_TAG"
-          gh workflow run release.yml --ref "$NEW_TAG"
+          gh workflow run release.yml --ref main -f tag="$NEW_TAG"

@@ -76,21 +76,37 @@ jobs:
 
   draft:
     name: Prepare draft release
-    needs: frontend
+    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && inputs.tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       release-id: ${{ steps.draft.outputs.release-id }}
-      tag: ${{ needs.frontend.outputs.tag }}
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
+      - name: Select and validate the tag
+        id: tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="$REQUESTED_TAG"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)?$ ]]; then
+            echo "::error::Expected a desktop release tag such as v0.1.5."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
       - name: Create or reuse draft
         id: draft
         shell: bash
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.frontend.outputs.tag }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           release="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
             jq -r --arg tag "$RELEASE_TAG" '.[] | select(.tag_name == $tag) | [.id, .draft] | @tsv')"
@@ -116,7 +132,7 @@ jobs:
   build:
     name: Signed desktop bundle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    needs: draft
+    needs: [frontend, draft]
     permissions:
       contents: write
     strategy:
@@ -162,7 +178,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-          cache: npm
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -173,7 +188,9 @@ jobs:
           workspaces: src-tauri -> target
           shared-key: tauri-release-${{ matrix.arch_label }}
 
-      - run: npm ci
+      - name: Install Tauri CLI
+        shell: bash
+        run: npm install --no-save --no-package-lock "@tauri-apps/cli@$(node -p "require('./package.json').devDependencies['@tauri-apps/cli']")"
 
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         env:

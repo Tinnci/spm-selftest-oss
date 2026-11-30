@@ -28,6 +28,7 @@
     "allow-flash-pick-path",
     "allow-flash-history-list",
     "allow-flash-history-clear",
+    "allow-flash-enter-download-mode",
     "allow-flash-execute-version",
     "allow-flash-execute-batch",
     "allow-vendor-flash-engines",
@@ -54,6 +55,7 @@
     "allow-self-test-adb-restart",
     "allow-self-test-wait-device",
     "clipboard-manager:allow-write-text",
+    "clipboard-manager:allow-read-text",
     "opener:allow-reveal-item-in-dir",
     {
       "identifier": "opener:allow-open-url",
