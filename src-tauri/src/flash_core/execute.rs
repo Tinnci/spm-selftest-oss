@@ -520,8 +520,9 @@ fn prepare_local_payload(
                 None,
             );
             let started = Instant::now();
-            let (root, partial_dir) = cache::prepare_partial_dir(&key, size.saturating_mul(2))?;
-            let payload_dir = partial_dir.join("payload");
+            let _input_lease = cache::protect_path(&local_root);
+            let (root, partial_guard) = cache::prepare_partial_dir(&key, size.saturating_mul(2))?;
+            let payload_dir = partial_guard.path().join("payload");
             extract_zip_safely(&local_root, &payload_dir)?;
             let cached_bytes = cache::dir_size_bytes(&payload_dir);
             let file_name = local_root
@@ -532,7 +533,7 @@ fn prepare_local_payload(
             let now = cache::now_iso();
             let committed = cache::commit_entry(
                 &root,
-                &partial_dir,
+                partial_guard.path(),
                 CacheEntry {
                     key,
                     kind: "extracted".into(),
@@ -1027,7 +1028,7 @@ fn execute_target_with_payload(
         on_progress,
         FlashStage::Done,
         "Firmware flashing completed.".into(),
-        Some(100),
+        Some(batch_done_percent(params.ctx)),
         None,
         params.ctx,
     );
@@ -1187,6 +1188,14 @@ pub fn execute_batch(
             }
             Err(err) => {
                 failed += 1;
+                emit_event(
+                    on_progress,
+                    FlashStage::Done,
+                    format!("Target {}/{total} failed: {label}", idx + 1),
+                    Some(batch_done_percent(ctx)),
+                    None,
+                    ctx,
+                );
                 outcomes.push(BatchTargetOutcome {
                     target_id: id.clone(),
                     target_label: label.clone(),
@@ -1208,4 +1217,26 @@ pub fn execute_batch(
         failed,
         outcomes,
     })
+}
+
+fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
+    match ctx {
+        Some((_, index, total)) if total > 0 => ((index * 100) / total).min(100) as u8,
+        _ => 100,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::batch_done_percent;
+
+    #[test]
+    fn computes_monotonic_batch_completion_percent() {
+        assert_eq!(batch_done_percent(None), 100);
+        assert_eq!(batch_done_percent(Some(("d1", 1, 2))), 50);
+        assert_eq!(batch_done_percent(Some(("d2", 2, 2))), 100);
+        assert_eq!(batch_done_percent(Some(("d1", 1, 3))), 33);
+        assert_eq!(batch_done_percent(Some(("d2", 2, 3))), 66);
+        assert_eq!(batch_done_percent(Some(("d3", 3, 3))), 100);
+    }
 }

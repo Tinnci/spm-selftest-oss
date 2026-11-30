@@ -7,6 +7,8 @@ use tauri::{AppHandle, ipc::Channel};
 pub struct DownloadProgress {
     bytes: u64,
     total: u64,
+    #[serde(default)]
+    phase: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,6 +99,11 @@ pub async fn download_firmware(
         let source = folder.join(name);
         let source_str = source.to_string_lossy().into_owned();
         if auto_cache && cache::load_cache_config().enabled {
+            let _ = progress.send(DownloadProgress {
+                bytes: 0,
+                total: 0,
+                phase: Some("checking_source".into()),
+            });
             let stat_started = Instant::now();
             let stat = stat_remote(python.clone(), source.clone()).await?;
             let stat_ms = stat_started.elapsed().as_millis() as u64;
@@ -121,6 +128,7 @@ pub async fn download_firmware(
                 let _ = progress.send(DownloadProgress {
                     bytes: hit.source_size,
                     total: hit.source_size,
+                    phase: Some("cache_hit".into()),
                 });
                 return Ok(Some(DownloadedFirmware {
                     path: hit.payload_path,
@@ -141,15 +149,20 @@ pub async fn download_firmware(
                 sha256: None,
                 detail: Some("download".into()),
             });
-            let (root, partial_dir) = cache::prepare_partial_dir(&key, stat.bytes)?;
-            let target = partial_dir.join("payload").join(name);
+            let (root, partial_guard) = cache::prepare_partial_dir(&key, stat.bytes)?;
+            let target = partial_guard.path().join("payload").join(name);
             let dl_started = Instant::now();
-            let result = copy(python, source, target, progress).await?;
+            let result = copy(python, source, target, progress.clone()).await?;
             let dl_ms = dl_started.elapsed().as_millis() as u64;
+            let _ = progress.send(DownloadProgress {
+                bytes: result.bytes,
+                total: result.bytes,
+                phase: Some("saving_cache".into()),
+            });
             let now = cache::now_iso();
             let committed = cache::commit_entry(
                 &root,
-                &partial_dir,
+                partial_guard.path(),
                 CacheEntry {
                     key,
                     kind: "download".into(),

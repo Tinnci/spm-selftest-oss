@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -10,6 +13,112 @@ use crate::self_test;
 const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const DEFAULT_MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Default)]
+struct ActiveCacheRegistry {
+    partials: HashMap<PathBuf, usize>,
+    protected_entries: HashMap<String, usize>,
+}
+
+fn registry() -> &'static Mutex<ActiveCacheRegistry> {
+    static REGISTRY: OnceLock<Mutex<ActiveCacheRegistry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(ActiveCacheRegistry::default()))
+}
+
+fn next_partial_seq() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+pub struct PartialDirGuard {
+    path: PathBuf,
+}
+
+impl PartialDirGuard {
+    fn new(path: PathBuf) -> Self {
+        if let Ok(mut guard) = registry().lock() {
+            *guard.partials.entry(path.clone()).or_insert(0) += 1;
+        }
+        Self { path }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for PartialDirGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = registry().lock()
+            && let Some(count) = guard.partials.get_mut(&self.path)
+        {
+            if *count <= 1 {
+                guard.partials.remove(&self.path);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+pub struct EntryLeaseGuard {
+    key: String,
+}
+
+impl EntryLeaseGuard {
+    fn new(key: String) -> Self {
+        if let Ok(mut guard) = registry().lock() {
+            *guard.protected_entries.entry(key.clone()).or_insert(0) += 1;
+        }
+        Self { key }
+    }
+}
+
+impl Drop for EntryLeaseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = registry().lock()
+            && let Some(count) = guard.protected_entries.get_mut(&self.key)
+        {
+            if *count <= 1 {
+                guard.protected_entries.remove(&self.key);
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+}
+
+fn is_partial_active(path: &Path) -> bool {
+    registry()
+        .lock()
+        .map(|guard| guard.partials.contains_key(path))
+        .unwrap_or(false)
+}
+
+fn is_entry_protected(key: &str) -> bool {
+    registry()
+        .lock()
+        .map(|guard| guard.protected_entries.contains_key(key))
+        .unwrap_or(false)
+}
+
+pub fn entry_key_for_path(root: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(entries_dir(root)).ok()?;
+    match rel.components().next()? {
+        Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+        _ => None,
+    }
+}
+
+pub fn protect_path_in(root: &Path, path: &Path) -> Option<EntryLeaseGuard> {
+    entry_key_for_path(root, path).map(EntryLeaseGuard::new)
+}
+
+pub fn protect_path(path: &Path) -> Option<EntryLeaseGuard> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config).ok()?;
+    protect_path_in(&root, path)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -275,6 +384,9 @@ pub fn sweep_stale_entries_in(root: &Path) -> usize {
             continue;
         }
         let path = item.path();
+        if is_partial_active(&path) {
+            continue;
+        }
         let name = item.file_name().to_string_lossy().into_owned();
         if (name.contains(".partial") || !path.join(".ready").is_file())
             && fs::remove_dir_all(&path).is_ok()
@@ -330,7 +442,7 @@ pub fn evict_to_budget_in(
         let candidate_idx = entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| !entry.pinned)
+            .filter(|(_, entry)| !entry.pinned && !is_entry_protected(&entry.key))
             .min_by(|(_, left), (_, right)| left.last_used_at.cmp(&right.last_used_at))
             .map(|(idx, _)| idx);
         let Some(idx) = candidate_idx else {
@@ -394,16 +506,21 @@ pub fn prepare_partial_dir_in(
     key: &str,
     incoming_bytes: u64,
     config: &FirmwareCacheConfig,
-) -> Result<PathBuf, String> {
+) -> Result<PartialDirGuard, String> {
     fs::create_dir_all(entries_dir(root)).map_err(|error| error.to_string())?;
     let _ = sweep_stale_entries_in(root);
     let _ = evict_to_budget_in(root, incoming_bytes, config)?;
-    let partial = entries_dir(root).join(format!("{key}.partial-{}", std::process::id()));
+    let partial = entries_dir(root).join(format!(
+        "{key}.partial-{}-{}",
+        std::process::id(),
+        next_partial_seq()
+    ));
+    let guard = PartialDirGuard::new(partial.clone());
     if partial.exists() {
         fs::remove_dir_all(&partial).map_err(|error| error.to_string())?;
     }
     fs::create_dir_all(partial.join("payload")).map_err(|error| error.to_string())?;
-    Ok(partial)
+    Ok(guard)
 }
 
 pub fn commit_entry_in(
@@ -452,7 +569,10 @@ pub fn lookup_entry(key: &str) -> Option<CacheEntry> {
     lookup_entry_in(&root, key)
 }
 
-pub fn prepare_partial_dir(key: &str, incoming_bytes: u64) -> Result<(PathBuf, PathBuf), String> {
+pub fn prepare_partial_dir(
+    key: &str,
+    incoming_bytes: u64,
+) -> Result<(PathBuf, PartialDirGuard), String> {
     let config = load_cache_config();
     let root = resolve_cache_dir(&config)?;
     let partial = prepare_partial_dir_in(&root, key, incoming_bytes, &config)?;
@@ -584,4 +704,83 @@ pub fn clear_cache(include_pinned: bool) -> Result<FirmwareCacheOverview, String
         },
     );
     cache_overview()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_skips_active_partial_dir() {
+        let base = std::env::temp_dir().join(format!("spm-cache-sweep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let config = FirmwareCacheConfig {
+            enabled: true,
+            cache_dir: Some(base.clone()),
+            max_bytes: 1024,
+            min_free_bytes: 0,
+        };
+
+        let active_guard = prepare_partial_dir_in(&base, "active_key", 100, &config).unwrap();
+        let stale = entries_dir(&base).join("stale.partial");
+        fs::create_dir_all(&stale).unwrap();
+
+        let removed = sweep_stale_entries_in(&base);
+        assert_eq!(removed, 1);
+        assert!(active_guard.path().is_dir());
+        assert!(!stale.exists());
+
+        drop(active_guard);
+        let removed_after_drop = sweep_stale_entries_in(&base);
+        assert_eq!(removed_after_drop, 1);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn eviction_skips_protected_input_entry() {
+        let base = std::env::temp_dir().join(format!("spm-cache-evict-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let config = FirmwareCacheConfig {
+            enabled: true,
+            cache_dir: Some(base.clone()),
+            max_bytes: 150,
+            min_free_bytes: 0,
+        };
+
+        let partial1 = prepare_partial_dir_in(&base, "entry1", 100, &config).unwrap();
+        let file1 = partial1.path().join("payload").join("rom1.zip");
+        fs::write(&file1, vec![1_u8; 100]).unwrap();
+        let committed1 = commit_entry_in(
+            &base,
+            partial1.path(),
+            CacheEntry {
+                key: "entry1".into(),
+                kind: "download".into(),
+                source_path: r"\\nas\Share\rom1.zip".into(),
+                file_name: "rom1.zip".into(),
+                payload_path: file1,
+                source_size: 100,
+                source_mtime_high: 1,
+                source_mtime_low: 1,
+                cached_bytes: 100,
+                sha256: Some("abc".into()),
+                verified: true,
+                pinned: false,
+                created_at: "2026-11-30T00:00:00Z".into(),
+                last_used_at: "2026-11-30T00:00:00Z".into(),
+                hits: 0,
+            },
+            10,
+        )
+        .unwrap();
+        drop(partial1);
+
+        let _lease = protect_path_in(&base, &committed1.payload_path).unwrap();
+        let partial2 = prepare_partial_dir_in(&base, "entry2", 100, &config).unwrap();
+        assert!(committed1.payload_path.is_file());
+        drop(partial2);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

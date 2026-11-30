@@ -1,7 +1,18 @@
 import { Channel } from "@tauri-apps/api/core";
 import { call } from "./transport";
 
-export type FirmwareDownloadProgress = { bytes: number; total: number };
+export type FirmwareDownloadPhase =
+  | "checking_source"
+  | "downloading"
+  | "verifying"
+  | "saving_cache"
+  | "cache_hit"
+  | "inspecting";
+export type FirmwareDownloadProgress = {
+  bytes: number;
+  total: number;
+  phase?: FirmwareDownloadPhase;
+};
 export type FirmwareDownloadStage =
   "open" | "stat" | "read" | "write" | "verify" | "rename";
 export type FirmwareDownloadErrorDetail = {

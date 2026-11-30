@@ -1,4 +1,7 @@
-import { parseFirmwareDownloadError } from "@/api/flash";
+import {
+  parseFirmwareDownloadError,
+  type FirmwareDownloadProgress,
+} from "@/api/flash";
 import { t } from "@/i18n";
 
 const EXACT_MAP: Record<string, string> = {
@@ -252,4 +255,35 @@ export function compactPath(raw: string, maxChars = 56): string {
   }
 
   return `${headPrefix}…${sep}${tailParts.join(sep)}`;
+}
+
+export function formatDownloadPhase(
+  progress: FirmwareDownloadProgress,
+): string {
+  switch (progress.phase) {
+    case "checking_source":
+      return t("flash.phase.checkingSource");
+    case "verifying":
+      return t("flash.verifyingDownloaded");
+    case "saving_cache":
+      return t("flash.phase.savingCache");
+    case "cache_hit":
+      return t("flash.phase.cacheHit");
+    case "inspecting":
+      return t("flash.phase.inspecting");
+    case "downloading":
+      return t("flash.downloading", {
+        percent: Math.floor(
+          (progress.bytes / Math.max(1, progress.total)) * 100,
+        ),
+      });
+    default:
+      return progress.total > 0 && progress.bytes === progress.total
+        ? t("flash.verifyingDownloaded")
+        : t("flash.downloading", {
+            percent: Math.floor(
+              (progress.bytes / Math.max(1, progress.total)) * 100,
+            ),
+          });
+  }
 }

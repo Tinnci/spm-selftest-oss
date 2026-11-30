@@ -585,11 +585,11 @@ Class Name:                 Ports
         };
 
         let partial1 = prepare_partial_dir_in(&base, &key1, 100, &config).unwrap();
-        let file1 = partial1.join("payload").join("build1.zip");
+        let file1 = partial1.path().join("payload").join("build1.zip");
         fs::write(&file1, vec![1_u8; 100]).unwrap();
         let committed1 = commit_entry_in(
             &base,
-            &partial1,
+            partial1.path(),
             CacheEntry {
                 key: key1.clone(),
                 kind: "download".into(),
@@ -620,11 +620,11 @@ Class Name:                 Ports
 
         let partial2 = prepare_partial_dir_in(&base, &key2, 100, &config).unwrap();
         assert!(lookup_entry_in(&base, &key1).is_none());
-        let file2 = partial2.join("payload").join("build2.zip");
+        let file2 = partial2.path().join("payload").join("build2.zip");
         fs::write(&file2, vec![2_u8; 100]).unwrap();
         let _ = commit_entry_in(
             &base,
-            &partial2,
+            partial2.path(),
             CacheEntry {
                 key: key2.clone(),
                 kind: "download".into(),

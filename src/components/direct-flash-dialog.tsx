@@ -33,7 +33,11 @@ import {
   type TargetDiscovery,
 } from "@/api/flash";
 import { t, type Language } from "@/i18n";
-import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
+import {
+  compactPath,
+  formatDownloadPhase,
+  localizeFlashText,
+} from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -138,6 +142,12 @@ export function DirectFlashDialog({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<FlashHistoryEntry[]>([]);
   const [scanningTools, setScanningTools] = useState(false);
+  const [inspectedState, setInspectedState] = useState<{
+    seq: number;
+    path: string;
+    discoveryReady: boolean;
+  } | null>(null);
+  const inspectTokenRef = useRef(0);
   const autoStartedSeqRef = useRef(-1);
 
   useEffect(() => {
@@ -159,8 +169,11 @@ export function DirectFlashDialog({
   }, []);
 
   const refreshTargets = useCallback(
-    async (targetPath?: string, selectedCandidate?: string) => {
-      if (!desktop()) return;
+    async (
+      targetPath?: string,
+      selectedCandidate?: string,
+    ): Promise<boolean> => {
+      if (!desktop()) return false;
       try {
         const result = await discoverFlashTargets(
           targetPath,
@@ -186,21 +199,31 @@ export function DirectFlashDialog({
         setBatchIds((current) =>
           current.filter((id) => result.targets.some((item) => item.id === id)),
         );
-      } catch {}
+        return true;
+      } catch {
+        return false;
+      }
     },
     [],
   );
 
   const inspect = useCallback(
-    async (targetPath: string, selectedCandidate?: string) => {
+    async (
+      targetPath: string,
+      selectedCandidate?: string,
+      requestSeq = initialPathSeq,
+    ) => {
       const trimmed = targetPath.trim();
       if (!trimmed) return;
+      const token = ++inspectTokenRef.current;
       setResolving(true);
+      setInspectedState(null);
       setInspectError("");
       setStatus("");
       setCapturedSerial(null);
       try {
         const info = await resolveFirmwareVersion(trimmed, selectedCandidate);
+        if (token !== inspectTokenRef.current) return;
         setResolved(info);
         const nextCandidate = selectedCandidate ?? info.selectedFile ?? "";
         setCandidate(nextCandidate);
@@ -210,23 +233,40 @@ export function DirectFlashDialog({
           setPartition(info.partitions[0].partition);
         }
         setRecentPaths(saveRecentPath(trimmed));
-        await refreshTargets(trimmed, nextCandidate);
+        const discoveryReady = await refreshTargets(trimmed, nextCandidate);
+        if (token !== inspectTokenRef.current) return;
+        setInspectedState({
+          seq: requestSeq,
+          path: trimmed,
+          discoveryReady,
+        });
       } catch (error) {
+        if (token !== inspectTokenRef.current) return;
         setResolved(null);
+        setInspectedState(null);
         setInspectError(error instanceof Error ? error.message : String(error));
       } finally {
-        setResolving(false);
+        if (token === inspectTokenRef.current) {
+          setResolving(false);
+        }
       }
     },
-    [refreshTargets],
+    [initialPathSeq, refreshTargets],
   );
 
   useEffect(() => {
     if (!open) return;
     void loadHistoryList();
     if (initialPath?.trim()) {
-      setPath(initialPath.trim());
-      void inspect(initialPath.trim());
+      const trimmed = initialPath.trim();
+      setPath(trimmed);
+      setResolved(null);
+      setDiscovery(null);
+      setInspectedState(null);
+      setCandidate("");
+      setInspectError("");
+      setStatus("");
+      void inspect(trimmed, undefined, initialPathSeq);
     } else {
       void refreshTargets(path, candidate);
     }
@@ -253,6 +293,7 @@ export function DirectFlashDialog({
     setCachedHit(false);
     setInspectError("");
     setStatus("");
+    setDownloadProgress({ bytes: 0, total: 0, phase: "checking_source" });
     try {
       const downloaded = await downloadFirmware(
         { path: path.trim(), useCache: true },
@@ -262,7 +303,12 @@ export function DirectFlashDialog({
       setPath(downloaded.path);
       setCandidate("");
       setCachedHit(Boolean(downloaded.cached));
-      await inspect(downloaded.path);
+      setDownloadProgress({
+        bytes: downloaded.bytes,
+        total: downloaded.bytes,
+        phase: "inspecting",
+      });
+      await inspect(downloaded.path, undefined, initialPathSeq);
       if (downloaded.cached) {
         setStatus(
           t("directFlash.cacheHit", {
@@ -546,10 +592,19 @@ export function DirectFlashDialog({
     !busy;
 
   useEffect(() => {
+    const currentTrimmed = path.trim();
+    const initialTrimmed = initialPath?.trim();
+    const inspectionCurrent =
+      inspectedState !== null &&
+      inspectedState.seq === initialPathSeq &&
+      inspectedState.discoveryReady &&
+      inspectedState.path === currentTrimmed &&
+      (!initialTrimmed || inspectedState.path === initialTrimmed);
     if (
       !open ||
       !autoStart ||
       !canFlash ||
+      !inspectionCurrent ||
       batchMode ||
       discovery?.multipleMatches ||
       autoStartedSeqRef.current === initialPathSeq
@@ -563,6 +618,9 @@ export function DirectFlashDialog({
     open,
     autoStart,
     canFlash,
+    inspectedState,
+    path,
+    initialPath,
     batchMode,
     discovery?.multipleMatches,
     initialPathSeq,
@@ -626,6 +684,7 @@ export function DirectFlashDialog({
                       onChange={(event) => {
                         setPath(event.target.value);
                         setResolved(null);
+                        setInspectedState(null);
                         setCandidate("");
                         setCachedHit(false);
                         setInspectError("");
@@ -710,29 +769,35 @@ export function DirectFlashDialog({
                   <div className="grid gap-1.5 rounded-md border p-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span role="status" className="font-medium">
-                        {downloadProgress.bytes === downloadProgress.total
-                          ? t("flash.verifyingDownloaded")
-                          : t("flash.downloading", {
-                              percent: Math.floor(
-                                (downloadProgress.bytes /
-                                  Math.max(1, downloadProgress.total)) *
-                                  100,
-                              ),
-                            })}
+                        {formatDownloadPhase(downloadProgress)}
                       </span>
-                      <span className="font-mono text-muted-foreground">
-                        {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
-                        {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
-                      </span>
+                      {downloadProgress.total > 0 &&
+                        downloadProgress.phase !== "checking_source" &&
+                        downloadProgress.phase !== "inspecting" && (
+                          <span className="font-mono text-muted-foreground">
+                            {(downloadProgress.bytes / (1024 * 1024)).toFixed(
+                              1,
+                            )}{" "}
+                            /{" "}
+                            {(downloadProgress.total / (1024 * 1024)).toFixed(
+                              1,
+                            )}{" "}
+                            MB
+                          </span>
+                        )}
                     </div>
-                    <Progress
-                      value={Math.floor(
-                        (downloadProgress.bytes /
-                          Math.max(1, downloadProgress.total)) *
-                          100,
+                    {downloadProgress.total > 0 &&
+                      downloadProgress.phase !== "checking_source" &&
+                      downloadProgress.phase !== "inspecting" && (
+                        <Progress
+                          value={Math.floor(
+                            (downloadProgress.bytes /
+                              Math.max(1, downloadProgress.total)) *
+                              100,
+                          )}
+                          className="h-1.5"
+                        />
                       )}
-                      className="h-1.5"
-                    />
                   </div>
                 )}
                 {recentPaths.length > 0 && (

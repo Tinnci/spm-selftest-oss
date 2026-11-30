@@ -1,8 +1,15 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
+import { DirectFlashDialog } from "../src/components/direct-flash-dialog";
 import { call } from "../src/api/transport";
 import { setLanguage } from "../src/i18n";
 import { setTheme } from "../src/theme";
@@ -635,6 +642,183 @@ describe("Direct version flashing", () => {
         request: expect.objectContaining({
           adbSerial: "MTK001",
           mtkRebootMode: "download",
+        }),
+      }),
+    );
+  });
+
+  it("does not auto-flash the previous firmware when reopened with a new path while inspection is pending", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    const firmwareA = "C:\\cache\\firmware-a.pac";
+    const firmwareB = "C:\\cache\\firmware-b.pac";
+    let resolveFirmwareB!: (value: unknown) => void;
+    const firmwareBPending = new Promise((resolve) => {
+      resolveFirmwareB = resolve;
+    });
+
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_tools") return { firmware_download: true } as T;
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_resolve_version") {
+          const requestedPath = String(args?.path ?? "");
+          if (requestedPath === firmwareB) {
+            return (await firmwareBPending) as T;
+          }
+          return {
+            inputPath: firmwareA,
+            normalizedPath: firmwareA,
+            isRemote: false,
+            isArchive: false,
+            engine: "unisoc",
+            selectedFile: "firmware-a.pac",
+            summary: "Firmware A",
+            packageProduct: null,
+            packageChip: null,
+            candidates: [],
+            daPath: null,
+            authPath: null,
+            partitions: [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [
+              {
+                id: "adb:DEV1",
+                transport: "adb",
+                label: "DEV1",
+                serial: "DEV1",
+                port: null,
+                model: "Phone",
+                product: "phone",
+                socVendor: "Unisoc",
+                socModel: "T606",
+                unlocked: null,
+                userspace: null,
+                compatibility: "recommended",
+                score: 100,
+                reasons: [],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: "unisoc_download",
+                  transition: "automatic",
+                  commandHint: "adb reboot autodloader",
+                  instruction: "Auto reboot",
+                },
+              },
+            ],
+            recommendedId: "adb:DEV1",
+            multipleMatches: false,
+            defaultModeGuidance: "UNISOC",
+          } as T;
+        }
+        if (command === "flash_execute_version") {
+          return {
+            engine: "unisoc",
+            verified: true,
+            logPath: "C:\\cache\\flash.log",
+            output: "Passed",
+            resolvedFile: "firmware-b.pac",
+            port: 5,
+            adbSerial: null,
+          } as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const view = render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+        initialPath={firmwareA}
+        initialPathSeq={1}
+        autoStart={false}
+      />,
+    );
+
+    await screen.findByText("Firmware A");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "flash_execute_version",
+      expect.anything(),
+    );
+
+    view.rerender(
+      <DirectFlashDialog
+        open={false}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+        initialPath={firmwareA}
+        initialPathSeq={1}
+        autoStart={false}
+      />,
+    );
+
+    view.rerender(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+        initialPath={firmwareB}
+        initialPathSeq={2}
+        autoStart={true}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "flash_resolve_version",
+        expect.objectContaining({ path: firmwareB }),
+      );
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "flash_execute_version",
+      expect.anything(),
+    );
+
+    resolveFirmwareB({
+      inputPath: firmwareB,
+      normalizedPath: firmwareB,
+      isRemote: false,
+      isArchive: false,
+      engine: "unisoc",
+      selectedFile: "firmware-b.pac",
+      summary: "Firmware B",
+      packageProduct: null,
+      packageChip: null,
+      candidates: [],
+      daPath: null,
+      authPath: null,
+      partitions: [],
+      engineAvailable: true,
+      engineHint: null,
+      needsStaging: false,
+    });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "flash_execute_version",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            path: firmwareB,
+          }),
+        }),
+      );
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "flash_execute_version",
+      expect.objectContaining({
+        request: expect.objectContaining({
+          path: firmwareA,
         }),
       }),
     );

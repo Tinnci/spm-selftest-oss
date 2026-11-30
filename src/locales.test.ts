@@ -3,7 +3,11 @@ import en from "./locales/en.json";
 import zh from "./locales/zh-CN.json";
 import { setLanguage } from "./i18n";
 import { parseFirmwareDownloadError } from "./api/flash";
-import { compactPath, localizeFlashText } from "./selftest/flash-i18n";
+import {
+  compactPath,
+  formatDownloadPhase,
+  localizeFlashText,
+} from "./selftest/flash-i18n";
 
 describe("translation catalogs", () => {
   it("define the same keys", () => {
@@ -106,6 +110,37 @@ describe("translation catalogs", () => {
     expect(localizeFlashText(writeNoCode)).toContain(
       "写入本机临时文件阶段失败",
     );
+    await setLanguage("en");
+  });
+
+  it("formats explicit firmware download and inspection phases", async () => {
+    await setLanguage("en");
+    expect(
+      formatDownloadPhase({ bytes: 0, total: 0, phase: "checking_source" }),
+    ).toBe("Checking remote source…");
+    expect(
+      formatDownloadPhase({ bytes: 50, total: 100, phase: "downloading" }),
+    ).toBe("Downloading firmware 50%");
+    expect(
+      formatDownloadPhase({ bytes: 100, total: 100, phase: "verifying" }),
+    ).toBe("Verifying the local copy…");
+    expect(
+      formatDownloadPhase({ bytes: 100, total: 100, phase: "saving_cache" }),
+    ).toBe("Saving to firmware cache…");
+    expect(
+      formatDownloadPhase({ bytes: 100, total: 100, phase: "cache_hit" }),
+    ).toBe("Reusing cached firmware…");
+    expect(
+      formatDownloadPhase({ bytes: 100, total: 100, phase: "inspecting" }),
+    ).toBe("Inspecting local firmware…");
+
+    await setLanguage("zh-CN");
+    expect(
+      formatDownloadPhase({ bytes: 0, total: 0, phase: "checking_source" }),
+    ).toBe("正在检查远程源文件…");
+    expect(
+      formatDownloadPhase({ bytes: 100, total: 100, phase: "inspecting" }),
+    ).toBe("正在解析本机固件…");
     await setLanguage("en");
   });
 });

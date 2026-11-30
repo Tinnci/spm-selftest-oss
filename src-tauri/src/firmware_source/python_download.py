@@ -82,7 +82,7 @@ def download(source, target):
         total = initial[0]
         if total <= 0:
             raise StageError("stat", "The firmware file is empty.")
-        emit("progress", bytes=0, total=total)
+        emit("progress", phase="downloading", bytes=0, total=total)
         buffer = c.create_string_buffer(8 * 1024 * 1024)
         view = memoryview(buffer).cast("B")
         received = w.DWORD()
@@ -117,7 +117,7 @@ def download(source, target):
                         raise StageError("write", "Incomplete write to the local firmware file.")
                     digest.update(chunk)
                     if written // step != before // step or written == total:
-                        emit("progress", bytes=written, total=total)
+                        emit("progress", phase="downloading", bytes=written, total=total)
                 try:
                     output.flush()
                     os.fsync(output.fileno())
@@ -126,6 +126,7 @@ def download(source, target):
             if written != total or source_state(handle) != initial:
                 raise StageError("read", "The source changed or ended early during the download.")
             expected = digest.hexdigest()
+            emit("progress", phase="verifying", bytes=written, total=total)
             try:
                 with part.open("rb") as saved:
                     disk_digest = hashlib.file_digest(saved, "sha256").hexdigest()
