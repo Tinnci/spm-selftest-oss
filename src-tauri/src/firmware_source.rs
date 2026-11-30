@@ -1,9 +1,14 @@
 use std::fs;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_dialog::DialogExt;
+
+const COPY_WORKERS: usize = 4;
+const SPLIT_FILE_AT: u64 = 32 * 1024 * 1024;
 
 pub fn directory(value: Option<&str>) -> Result<Option<PathBuf>, String> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
@@ -147,7 +152,7 @@ impl Staging {
             .join(source.file_name().ok_or("Firmware file name is missing.")?);
         fs::create_dir_all(path.parent().ok_or("Missing staging directory.")?)
             .map_err(|error| error.to_string())?;
-        copy_file(source, &path)?;
+        copy_files(&[Transfer::prepare(source.to_path_buf(), path.clone())?])?;
         Ok(path)
     }
 
@@ -168,7 +173,9 @@ impl Staging {
             return Err("Choose a firmware folder outside the application's cache tree.".into());
         }
         let target = self.0.join("package");
-        copy_tree(source, &target)?;
+        let mut files = Vec::new();
+        plan_tree(source, &target, &mut files)?;
+        copy_files(&files)?;
         Ok(target)
     }
 }
@@ -179,30 +186,121 @@ impl Drop for Staging {
     }
 }
 
-fn copy_file(source: &Path, target: &Path) -> Result<(), String> {
-    let check = |error: std::io::Error| format!("Could not stage {}: {error}", source.display());
-    let before = fs::metadata(source).map_err(check)?;
-    let mut input = fs::File::open(source).map_err(check)?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(target)
-        .map_err(check)?;
-    let size = std::io::copy(&mut input, &mut output).map_err(check)?;
-    let after = fs::metadata(source).map_err(check)?;
-    if size != before.len()
-        || size != after.len()
-        || before.modified().ok() != after.modified().ok()
-    {
-        return Err(format!(
-            "{} changed during staging. Select the firmware again.",
-            source.display()
-        ));
-    }
-    Ok(())
+struct Transfer {
+    source: PathBuf,
+    target: PathBuf,
+    initial: fs::Metadata,
 }
 
-fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
+impl Transfer {
+    fn prepare(source: PathBuf, target: PathBuf) -> Result<Self, String> {
+        let check =
+            |error: std::io::Error| format!("Could not stage {}: {error}", source.display());
+        let initial = fs::metadata(&source).map_err(check)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .and_then(|file| file.set_len(initial.len()))
+            .map_err(check)?;
+        Ok(Self {
+            source,
+            target,
+            initial,
+        })
+    }
+
+    fn ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let size = self.initial.len();
+        let stride = if size >= SPLIT_FILE_AT {
+            size.div_ceil(COPY_WORKERS as u64)
+        } else {
+            size.max(1)
+        };
+        (0..size.div_ceil(stride)).map(move |index| {
+            let offset = index * stride;
+            (offset, stride.min(size - offset))
+        })
+    }
+
+    fn copy_range(&self, offset: u64, len: u64) -> Result<(), String> {
+        let check =
+            |error: std::io::Error| format!("Could not stage {}: {error}", self.source.display());
+        let mut input = fs::File::open(&self.source).map_err(check)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .open(&self.target)
+            .map_err(check)?;
+        input.seek(SeekFrom::Start(offset)).map_err(check)?;
+        output.seek(SeekFrom::Start(offset)).map_err(check)?;
+        let mut input = BufReader::with_capacity(len.min(1024 * 1024) as usize, input.take(len));
+        if std::io::copy(&mut input, &mut output).map_err(check)? != len {
+            return Err(format!(
+                "{} ended during staging. Select the firmware again.",
+                self.source.display()
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify(&self) -> Result<(), String> {
+        let after = fs::metadata(&self.source)
+            .map_err(|error| format!("Could not verify {}: {error}", self.source.display()))?;
+        if self.initial.len() != after.len()
+            || self.initial.modified().ok() != after.modified().ok()
+        {
+            return Err(format!(
+                "{} changed during staging. Select the firmware again.",
+                self.source.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn copy_files(files: &[Transfer]) -> Result<(), String> {
+    let tasks: Vec<_> = files
+        .iter()
+        .flat_map(|file| file.ranges().map(move |(offset, len)| (file, offset, len)))
+        .collect();
+    if let [(file, offset, len)] = tasks.as_slice() {
+        file.copy_range(*offset, *len)?;
+    } else if !tasks.is_empty() {
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let worker = || {
+                while !failed.load(Ordering::Relaxed) {
+                    let Some((file, offset, len)) = tasks.get(next.fetch_add(1, Ordering::Relaxed))
+                    else {
+                        break;
+                    };
+                    if let Err(error) = file.copy_range(*offset, *len) {
+                        failed.store(true, Ordering::Relaxed);
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            };
+            let workers: Vec<_> = (0..tasks.len().min(COPY_WORKERS))
+                .map(|_| scope.spawn(worker))
+                .collect();
+            let mut first_error = None;
+            for handle in workers {
+                let finished = handle.join().unwrap_or_else(|_| {
+                    Err("A firmware download worker stopped unexpectedly.".into())
+                });
+                if let Err(error) = finished {
+                    first_error.get_or_insert(error);
+                }
+            }
+            first_error.map_or(Ok(()), Err)
+        })?;
+    }
+    files.iter().try_for_each(Transfer::verify)
+}
+
+fn plan_tree(source: &Path, target: &Path, files: &mut Vec<Transfer>) -> Result<(), String> {
     fs::create_dir(target).map_err(|error| error.to_string())?;
     for entry in fs::read_dir(source).map_err(|error| format!("{}: {error}", source.display()))? {
         let entry = entry.map_err(|error| error.to_string())?;
@@ -221,9 +319,9 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
         }
         let dest = target.join(entry.file_name());
         if kind.is_dir() {
-            copy_tree(&entry.path(), &dest)?;
+            plan_tree(&entry.path(), &dest, files)?;
         } else if kind.is_file() {
-            copy_file(&entry.path(), &dest)?;
+            files.push(Transfer::prepare(entry.path(), dest)?);
         } else {
             return Err(format!(
                 "Unsupported entry in firmware folder: {}",
@@ -303,6 +401,76 @@ mod tests {
         drop(staging);
         assert!(!cache.exists());
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn staging_copies_large_ranges_and_other_package_files_exactly() {
+        use std::io::Write;
+
+        let base =
+            std::env::temp_dir().join(format!("spm-firmware-parallel-{}", std::process::id()));
+        let bundle = base.join("firmware");
+        let cache = base.join("staged");
+        fs::create_dir_all(&bundle).unwrap();
+        fs::create_dir(&cache).unwrap();
+        let staging = Staging(cache);
+        let source = bundle.join("large.pac");
+        let mut file = fs::File::create(&source).unwrap();
+        let blocks = 33_u8;
+        for value in 0..blocks {
+            file.write_all(&vec![value; 1024 * 1024]).unwrap();
+        }
+        file.write_all(b"tail").unwrap();
+        drop(file);
+        fs::write(bundle.join("small.img"), b"other file").unwrap();
+        fs::write(bundle.join("empty.txt"), b"").unwrap();
+
+        let target = staging.copy_package(&bundle).unwrap();
+        let destination = target.join("large.pac");
+        let fixture = Transfer {
+            initial: fs::metadata(&source).unwrap(),
+            source: source.clone(),
+            target: destination.clone(),
+        };
+        let ranges: Vec<_> = fixture.ranges().collect();
+        assert_eq!(ranges.len(), COPY_WORKERS);
+        assert_eq!(ranges[0].0, 0);
+        assert!(
+            ranges
+                .windows(2)
+                .all(|pair| pair[0].0 + pair[0].1 == pair[1].0)
+        );
+        assert_eq!(
+            ranges.iter().map(|(_, length)| length).sum::<u64>(),
+            fixture.initial.len()
+        );
+        assert_eq!(fs::read(destination).unwrap(), fs::read(source).unwrap());
+        assert_eq!(fs::read(target.join("small.img")).unwrap(), b"other file");
+        assert_eq!(fs::metadata(target.join("empty.txt")).unwrap().len(), 0);
+
+        let single = staging.copy_file(&fixture.source, "pac").unwrap();
+        assert_eq!(
+            fs::read(single).unwrap(),
+            fs::read(&fixture.source).unwrap()
+        );
+        drop(staging);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_short_range_fails_instead_of_using_an_incomplete_copy() {
+        let root = std::env::temp_dir().join(format!("spm-firmware-short-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source.img");
+        fs::write(&source, b"complete").unwrap();
+        let file = Transfer::prepare(source.clone(), root.join("target.img")).unwrap();
+        fs::write(source, b"short").unwrap();
+        assert!(
+            copy_files(&[file])
+                .unwrap_err()
+                .contains("ended during staging")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(windows)]
