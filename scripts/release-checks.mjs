@@ -183,3 +183,121 @@ test("manifest keeps updater keys and requires signed binaries for all architect
   assert.equal(missingPortable.status, 1);
   assert.match(missingPortable.stderr, /Missing portable asset/);
 });
+
+test("pre-commit guard blocks manual local version bumps but allows non-version edits", (t) => {
+  const dir = tempDir(t);
+  const env = {
+    ...process.env,
+    CI: "",
+    GITHUB_ACTIONS: "",
+    ALLOW_MANUAL_VERSION_BUMP: "",
+  };
+  const git = (...args) =>
+    spawnSync("git", args, { cwd: dir, encoding: "utf8", env });
+
+  assert.equal(git("init").status, 0);
+  assert.equal(git("config", "user.name", "Test").status, 0);
+  assert.equal(git("config", "user.email", "test@example.com").status, 0);
+
+  const pkgPath = join(dir, "package.json");
+  writeFileSync(
+    pkgPath,
+    JSON.stringify({ name: "spm-selftest", version: "0.1.22" }, null, 2),
+  );
+  assert.equal(git("add", "package.json").status, 0);
+  assert.equal(git("commit", "-m", "init").status, 0);
+
+  writeFileSync(
+    pkgPath,
+    JSON.stringify(
+      { name: "spm-selftest", version: "0.1.22", scripts: { test: "vitest" } },
+      null,
+      2,
+    ),
+  );
+  assert.equal(git("add", "package.json").status, 0);
+  const nonVersionEdit = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./pre-commit-guard.mjs", import.meta.url))],
+    { cwd: dir, encoding: "utf8", env },
+  );
+  assert.equal(nonVersionEdit.status, 0, nonVersionEdit.stderr);
+
+  writeFileSync(
+    pkgPath,
+    JSON.stringify({ name: "spm-selftest", version: "0.1.23" }, null, 2),
+  );
+  assert.equal(git("add", "package.json").status, 0);
+  const bumped = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./pre-commit-guard.mjs", import.meta.url))],
+    { cwd: dir, encoding: "utf8", env },
+  );
+  assert.equal(bumped.status, 1);
+  assert.match(bumped.stderr, /cut-release\.yml/);
+});
+
+test("pre-push guard blocks manual v* release tag pushes and allows branch pushes", () => {
+  const env = {
+    ...process.env,
+    CI: "",
+    GITHUB_ACTIONS: "",
+    ALLOW_MANUAL_RELEASE_TAG: "",
+  };
+  const runPushGuard = (input) =>
+    spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("./pre-push-guard.mjs", import.meta.url))],
+      { input, encoding: "utf8", env },
+    );
+
+  const blocked = runPushGuard(
+    "refs/tags/v0.1.23 1111111111111111111111111111111111111111 refs/tags/v0.1.23 0000000000000000000000000000000000000000\n",
+  );
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /cut-release\.yml/);
+
+  const allowed = runPushGuard(
+    "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 2222222222222222222222222222222222222222\n",
+  );
+  assert.equal(allowed.status, 0, allowed.stderr);
+});
+
+test("pre-commit guard blocks locale key mismatch between en.json and zh-CN.json", (t) => {
+  const dir = tempDir(t);
+  const env = {
+    ...process.env,
+    CI: "",
+    GITHUB_ACTIONS: "",
+  };
+  const git = (...args) =>
+    spawnSync("git", args, { cwd: dir, encoding: "utf8", env });
+
+  assert.equal(git("init").status, 0);
+  assert.equal(git("config", "user.name", "Test").status, 0);
+  assert.equal(git("config", "user.email", "test@example.com").status, 0);
+
+  mkdirSync(join(dir, "src", "locales"), { recursive: true });
+  const enPath = join(dir, "src", "locales", "en.json");
+  const zhPath = join(dir, "src", "locales", "zh-CN.json");
+  writeFileSync(enPath, JSON.stringify({ "a.key": "A" }, null, 2));
+  writeFileSync(zhPath, JSON.stringify({ "a.key": "甲" }, null, 2));
+  assert.equal(
+    git("add", "src/locales/en.json", "src/locales/zh-CN.json").status,
+    0,
+  );
+  assert.equal(git("commit", "-m", "init").status, 0);
+
+  writeFileSync(
+    enPath,
+    JSON.stringify({ "a.key": "A", "b.onlyInEn": "B" }, null, 2),
+  );
+  assert.equal(git("add", "src/locales/en.json").status, 0);
+  const mismatch = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./pre-commit-guard.mjs", import.meta.url))],
+    { cwd: dir, encoding: "utf8", env },
+  );
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /b\.onlyInEn/);
+});
