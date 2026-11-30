@@ -301,3 +301,34 @@ test("pre-commit guard blocks locale key mismatch between en.json and zh-CN.json
   assert.equal(mismatch.status, 1);
   assert.match(mismatch.stderr, /b\.onlyInEn/);
 });
+
+test("release workflow embeds pinned CPython 3.13.17 on Windows", () => {
+  const workflow = readFileSync(
+    new URL("../.github/workflows/release.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(workflow, /scripts\/fetch-embed-python\.mjs/);
+  assert.match(workflow, /SPM_EMBEDDED_PYTHON_ZIP=/);
+
+  const script = readFileSync(
+    new URL("./fetch-embed-python.mjs", import.meta.url),
+    "utf8",
+  );
+  const hashes = Array.from(
+    script.matchAll(/sha256:\s*"([0-9a-f]{64})"/g),
+    ([, hash]) => hash,
+  );
+  assert.equal(hashes.length, 2);
+
+  const badArch = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("./fetch-embed-python.mjs", import.meta.url)),
+      "invalid",
+      "out.zip",
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(badArch.status, 1);
+  assert.match(badArch.stderr, /Usage:/);
+});

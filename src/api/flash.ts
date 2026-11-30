@@ -65,6 +65,7 @@ export type DownloaderConfigOverview = {
   pythonPath: string | null;
   resolvedPython: string | null;
   pythonValid: boolean;
+  embeddedPython?: boolean;
   approvedRoots: string[];
   configured: boolean;
 };

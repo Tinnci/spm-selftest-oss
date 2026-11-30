@@ -2,7 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, ipc::Channel};
+
+include!(concat!(env!("OUT_DIR"), "/embedded_python.rs"));
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +22,7 @@ pub struct DownloaderConfigOverview {
     pub python_path: Option<String>,
     pub resolved_python: Option<String>,
     pub python_valid: bool,
+    pub embedded_python: bool,
     pub approved_roots: Vec<String>,
     pub configured: bool,
 }
@@ -134,18 +138,140 @@ fn validate_python_path(raw: Option<&str>) -> Option<PathBuf> {
     .then_some(path)
 }
 
+#[cfg(any(windows, test))]
+fn extract_embedded_python_in(
+    base_dir: &Path,
+    zip_bytes: &[u8],
+    version: &str,
+) -> Result<PathBuf, String> {
+    let digest = Sha256::digest(zip_bytes);
+    let short_hash: String = digest
+        .iter()
+        .take(6)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let runtime_dir = base_dir.join(format!("python-{version}-{short_hash}"));
+    let exe = runtime_dir.join("python.exe");
+    if runtime_dir.join(".ready").is_file() && exe.is_file() {
+        return Ok(exe);
+    }
+
+    fs::create_dir_all(base_dir).map_err(|error| error.to_string())?;
+    let partial = base_dir.join(format!(
+        "python-{version}-{short_hash}.partial-{}",
+        std::process::id()
+    ));
+    if partial.exists() {
+        let _ = fs::remove_dir_all(&partial);
+    }
+    fs::create_dir_all(&partial).map_err(|error| error.to_string())?;
+
+    let result: Result<(), String> = (|| {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes))
+            .map_err(|error| format!("Invalid embedded Python archive: {error}"))?;
+        for idx in 0..archive.len() {
+            let mut file = archive
+                .by_index(idx)
+                .map_err(|error| format!("Failed reading embedded Python entry: {error}"))?;
+            let Some(rel) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+                return Err("Embedded Python archive contains an unsafe path.".into());
+            };
+            let dest = partial.join(rel);
+            if file.is_dir() {
+                fs::create_dir_all(&dest).map_err(|error| error.to_string())?;
+            } else {
+                if let Some(parent) = dest.parent() {
+                    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                }
+                let mut out = fs::File::create(&dest).map_err(|error| error.to_string())?;
+                std::io::copy(&mut file, &mut out).map_err(|error| error.to_string())?;
+            }
+        }
+        if !partial.join("python.exe").is_file() {
+            return Err("Embedded Python archive is missing python.exe.".into());
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        let _ = fs::remove_dir_all(&partial);
+        return Err(err);
+    }
+
+    if runtime_dir.exists() {
+        if runtime_dir.join(".ready").is_file() && exe.is_file() {
+            let _ = fs::remove_dir_all(&partial);
+            return Ok(exe);
+        }
+        let _ = fs::remove_dir_all(&runtime_dir);
+    }
+    if let Err(err) = fs::rename(&partial, &runtime_dir) {
+        let _ = fs::remove_dir_all(&partial);
+        if runtime_dir.join(".ready").is_file() && exe.is_file() {
+            return Ok(exe);
+        }
+        return Err(err.to_string());
+    }
+    fs::write(runtime_dir.join(".ready"), b"ok").map_err(|error| error.to_string())?;
+    Ok(exe)
+}
+
 #[cfg(windows)]
-fn interpreter() -> Option<PathBuf> {
+fn ensure_embedded_python() -> Result<Option<PathBuf>, String> {
+    let Some(zip_bytes) = EMBEDDED_PYTHON_ZIP else {
+        return Ok(None);
+    };
+    let dir = spm_selftest::self_test::data_dir().map_err(|error| {
+        error
+            .message
+            .unwrap_or_else(|| format!("Storage error: {}", error.code))
+    })?;
+    extract_embedded_python_in(
+        &dir.join("python-runtime"),
+        zip_bytes,
+        EMBEDDED_PYTHON_VERSION,
+    )
+    .map(Some)
+}
+
+#[cfg(windows)]
+fn has_python_runtime(config: &DownloaderConfig) -> bool {
+    let override_py = config
+        .python_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(raw) = override_py {
+        return validate_python_path(Some(raw)).is_some();
+    }
+    EMBEDDED_PYTHON_ZIP.is_some()
+        || validate_python_path(option_env!("SPM_FIRMWARE_PYTHON")).is_some()
+}
+
+#[cfg(windows)]
+fn resolve_interpreter_for_download() -> Result<PathBuf, String> {
     let config = load_downloader_config();
-    let raw = effective_python_raw(&config);
-    validate_python_path(raw.as_deref())
+    let override_py = config
+        .python_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(raw) = override_py {
+        return validate_python_path(Some(raw))
+            .ok_or_else(|| "The configured Windows Python runtime is unavailable.".into());
+    }
+    if let Some(embedded) = ensure_embedded_python()? {
+        return Ok(embedded);
+    }
+    validate_python_path(option_env!("SPM_FIRMWARE_PYTHON"))
+        .ok_or_else(|| "The configured Windows Python runtime is unavailable.".into())
 }
 
 pub fn configured() -> bool {
     #[cfg(windows)]
     {
         let config = load_downloader_config();
-        !effective_approved_roots(&config).is_empty() && interpreter().is_some()
+        !effective_approved_roots(&config).is_empty() && has_python_runtime(&config)
     }
     #[cfg(not(windows))]
     false
@@ -237,7 +363,7 @@ pub fn is_approved_remote_firmware(raw_path: &str) -> bool {
     {
         let config = load_downloader_config();
         let roots = effective_approved_roots(&config);
-        let python_valid = interpreter().is_some();
+        let python_valid = has_python_runtime(&config);
         classify_path_with(raw_path, python_valid, &roots)
             .is_ok_and(|route| route.action == "remote_download")
     }
@@ -254,7 +380,7 @@ pub fn flash_route_path(path: String) -> Result<FirmwarePathRoute, String> {
     {
         let config = load_downloader_config();
         let roots = effective_approved_roots(&config);
-        let python_valid = interpreter().is_some();
+        let python_valid = has_python_runtime(&config);
         classify_path_with(&path, python_valid, &roots)
     }
     #[cfg(not(windows))]
@@ -271,15 +397,39 @@ pub fn flash_route_path(path: String) -> Result<FirmwarePathRoute, String> {
 
 fn current_overview() -> DownloaderConfigOverview {
     let config = load_downloader_config();
-    let effective_py = effective_python_raw(&config);
-    let valid_py = validate_python_path(effective_py.as_deref());
+    let override_py = config
+        .python_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let embedded_available = EMBEDDED_PYTHON_ZIP.is_some();
+    let (python_valid, resolved_python) = if let Some(ref raw) = override_py {
+        let valid = validate_python_path(Some(raw));
+        (
+            valid.is_some(),
+            valid.map(|p| p.to_string_lossy().into_owned()),
+        )
+    } else if embedded_available {
+        (
+            true,
+            Some(format!("Embedded CPython {EMBEDDED_PYTHON_VERSION}")),
+        )
+    } else {
+        let effective_py = effective_python_raw(&config);
+        let valid = validate_python_path(effective_py.as_deref());
+        (
+            valid.is_some(),
+            valid.map(|p| p.to_string_lossy().into_owned()),
+        )
+    };
     let roots = effective_approved_root_strings(&config);
-    let python_valid = valid_py.is_some();
     let configured = python_valid && !effective_approved_roots(&config).is_empty();
     DownloaderConfigOverview {
-        python_path: config.python_path.or(effective_py.clone()),
-        resolved_python: valid_py.map(|p| p.to_string_lossy().into_owned()),
+        python_path: override_py,
+        resolved_python,
         python_valid,
+        embedded_python: embedded_available,
         approved_roots: roots,
         configured,
     }
@@ -349,8 +499,7 @@ pub async fn download_firmware(
         use std::time::Instant;
         use tauri_plugin_dialog::DialogExt;
 
-        let python =
-            interpreter().ok_or("The configured Windows Python runtime is unavailable.")?;
+        let python = resolve_interpreter_for_download()?;
         let auto_cache = use_cache.unwrap_or(path.is_some());
         let (folder, firmware_name) = match (path, folder, firmware_name) {
             (Some(path), None, None) => {
@@ -790,4 +939,67 @@ fn downloader_config_persists_round_trip() {
     save_downloader_config_to(&file, &cfg).unwrap();
     assert_eq!(load_downloader_config_from(&file), cfg);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(test)]
+#[test]
+fn extracts_embedded_python_zip_into_versioned_dir_and_reuses_ready_marker() {
+    fn minimal_stored_zip(name: &str, payload: &[u8]) -> Vec<u8> {
+        let name_bytes = name.as_bytes();
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(payload);
+
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+
+        let cd_size = (out.len() as u32) - cd_offset;
+        out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out
+    }
+
+    let base = std::env::temp_dir().join(format!("spm-embed-py-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let zip_bytes = minimal_stored_zip("python.exe", b"");
+    let exe1 = extract_embedded_python_in(&base, &zip_bytes, "3.13.17").unwrap();
+    assert!(exe1.is_file());
+    assert!(exe1.parent().unwrap().join(".ready").is_file());
+    let exe2 = extract_embedded_python_in(&base, &zip_bytes, "3.13.17").unwrap();
+    assert_eq!(exe1, exe2);
+    let _ = fs::remove_dir_all(&base);
 }

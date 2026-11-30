@@ -700,6 +700,7 @@
   "flashDownloader.pythonPlaceholder": "C:\\Python312\\python.exe",
   "flashDownloader.pythonValid": "Valid",
   "flashDownloader.pythonMissing": "Missing / invalid",
+  "flashDownloader.pythonEmbedded": "Built-in CPython 3.13.17",
   "flashDownloader.rootsLabel": "Approved SMB roots (one UNC or smb:// path per line)",
   "flashDownloader.rootsPlaceholder": "\\\\fileserver\\firmware-share",
   "flashDownloader.save": "Save downloader settings",

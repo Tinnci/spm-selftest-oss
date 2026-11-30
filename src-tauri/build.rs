@@ -46,11 +46,35 @@ fn emit_git_version() {
     println!("cargo:rustc-env=SELFTEST_DISPLAY_VERSION={display}");
 }
 
+fn emit_embedded_python() {
+    println!("cargo:rerun-if-env-changed=SPM_EMBEDDED_PYTHON_ZIP");
+    let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
+    let dest = std::path::Path::new(&out_dir).join("embedded_python.rs");
+    let zip_path = std::env::var("SPM_EMBEDDED_PYTHON_ZIP")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_file());
+    let contents = if let Some(path) = zip_path {
+        let resolved = path.canonicalize().unwrap_or(path);
+        println!("cargo:rerun-if-changed={}", resolved.display());
+        format!(
+            "pub const EMBEDDED_PYTHON_ZIP: Option<&[u8]> = Some(include_bytes!({:?}));\npub const EMBEDDED_PYTHON_VERSION: &str = \"3.13.17\";\n",
+            resolved.to_string_lossy()
+        )
+    } else {
+        "pub const EMBEDDED_PYTHON_ZIP: Option<&[u8]> = None;\npub const EMBEDDED_PYTHON_VERSION: &str = \"3.13.17\";\n".to_owned()
+    };
+    std::fs::write(dest, contents).expect("write embedded_python.rs");
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=SPM_FIRMWARE_CATALOG_URL");
     println!("cargo:rerun-if-env-changed=SPM_FIRMWARE_PYTHON");
     println!("cargo:rerun-if-env-changed=SPM_FIRMWARE_DOWNLOAD_FOLDERS");
     emit_git_version();
+    emit_embedded_python();
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "check_desktop_update",

@@ -700,6 +700,7 @@
   "flashDownloader.pythonPlaceholder": "C:\\Python312\\python.exe",
   "flashDownloader.pythonValid": "有效",
   "flashDownloader.pythonMissing": "缺失或无效",
+  "flashDownloader.pythonEmbedded": "内置 CPython 3.13.17",
   "flashDownloader.rootsLabel": "受信任的 SMB 根目录（每行一个 UNC 或 smb:// 路径）",
   "flashDownloader.rootsPlaceholder": "\\\\fileserver\\firmware-share",
   "flashDownloader.save": "保存下载器设置",

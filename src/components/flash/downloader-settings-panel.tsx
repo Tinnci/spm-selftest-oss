@@ -99,9 +99,11 @@ export function DownloaderSettingsPanel({ disabled }: { disabled?: boolean }) {
                   className="text-muted-foreground"
                 />
               )}
-              {overview.pythonValid
-                ? t("flashDownloader.pythonValid")
-                : t("flashDownloader.pythonMissing")}
+              {overview.embeddedPython && !pythonPath.trim()
+                ? t("flashDownloader.pythonEmbedded")
+                : overview.pythonValid
+                  ? t("flashDownloader.pythonValid")
+                  : t("flashDownloader.pythonMissing")}
             </Badge>
           )}
         </div>

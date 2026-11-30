@@ -220,6 +220,27 @@ jobs:
         shell: bash
         run: npm install --no-save --no-package-lock "@tauri-apps/cli@${{ steps.cli-ver.outputs.version }}"
 
+      - if: runner.os == 'Windows'
+        name: Cache official CPython 3.13.17 embeddable runtime
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/embed-python
+          key: embed-python-3.13.17-${{ matrix.runner_arch }}
+
+      - if: runner.os == 'Windows'
+        name: Fetch and verify CPython 3.13.17 embeddable ZIP
+        shell: bash
+        env:
+          RUNNER_ARCH_VAL: ${{ matrix.runner_arch }}
+        run: |
+          arch="x64"
+          if [ "$RUNNER_ARCH_VAL" = "ARM64" ]; then
+            arch="arm64"
+          fi
+          dest="${RUNNER_TEMP}/embed-python/python-3.13.17-embed.zip"
+          node scripts/fetch-embed-python.mjs "$arch" "$dest"
+          echo "SPM_EMBEDDED_PYTHON_ZIP=$dest" >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         env:
           GITHUB_TOKEN: ${{ github.token }}
