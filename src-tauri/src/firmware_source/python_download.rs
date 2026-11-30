@@ -1,0 +1,176 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, ipc::Channel};
+
+#[derive(Serialize, Deserialize)]
+pub struct DownloadProgress {
+    bytes: u64,
+    total: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct DownloadedFirmware {
+    path: PathBuf,
+    bytes: u64,
+    sha256: String,
+}
+
+#[cfg(windows)]
+fn interpreter() -> Option<PathBuf> {
+    let path = super::directory(option_env!("SPM_FIRMWARE_PYTHON")).ok()??;
+    (!super::remote(&path)
+        && path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("python.exe"))
+        && path.is_file())
+    .then_some(path)
+}
+
+pub fn configured() -> bool {
+    #[cfg(windows)]
+    {
+        option_env!("SPM_FIRMWARE_DOWNLOAD_FOLDERS").is_some_and(|value| !value.trim().is_empty())
+            && interpreter().is_some()
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+#[tauri::command]
+pub async fn download_firmware(
+    app: AppHandle,
+    folder: String,
+    firmware_name: String,
+    progress: Channel<DownloadProgress>,
+) -> Result<Option<DownloadedFirmware>, String> {
+    #[cfg(windows)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        let python =
+            interpreter().ok_or("The configured Windows Python runtime is unavailable.")?;
+        let folder = super::directory(Some(&folder))?.ok_or("Enter the firmware folder.")?;
+        if !super::remote(&folder)
+            || !option_env!("SPM_FIRMWARE_DOWNLOAD_FOLDERS")
+                .unwrap_or_default()
+                .split(';')
+                .filter_map(|value| super::directory(Some(value)).ok().flatten())
+                .any(|approved| same_folder(&approved, &folder))
+        {
+            return Err("This folder is outside the configured firmware download folders.".into());
+        }
+        let name = super::file_name(&firmware_name)?;
+        if !super::firmware_candidate(&firmware_name)
+            || firmware_name
+                .chars()
+                .any(|c| c.is_control() || "<>\"|*?".contains(c))
+        {
+            return Err("Choose a PAC, image, ZIP, XML, or scatter file.".into());
+        }
+        let (send, receive) = tokio::sync::oneshot::channel();
+        app.dialog()
+            .file()
+            .set_title("Firmware download folder")
+            .pick_folder(move |folder| {
+                let _ = send.send(folder.and_then(|path| path.into_path().ok()));
+            });
+        let Some(destination) = receive.await.ok().flatten() else {
+            return Ok(None);
+        };
+        if !destination.is_absolute() || super::remote(&destination) || !destination.is_dir() {
+            return Err("Choose an existing local download folder.".into());
+        }
+        let target = destination.join(name);
+        if target.exists() {
+            return Err("A file with this name already exists in the download folder.".into());
+        }
+        copy(python, folder.join(name), target, progress)
+            .await
+            .map(Some)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, folder, firmware_name, progress);
+        Err("The integrated Windows firmware downloader is unavailable on this platform.".into())
+    }
+}
+
+#[cfg(windows)]
+fn same_folder(approved: &std::path::Path, requested: &std::path::Path) -> bool {
+    let mut approved = approved.components();
+    let mut requested = requested.components();
+    loop {
+        match (approved.next(), requested.next()) {
+            (Some(a), Some(b)) if a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) => (),
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn copy(
+    python: PathBuf,
+    source: PathBuf,
+    target: PathBuf,
+    progress: Channel<DownloadProgress>,
+) -> Result<DownloadedFirmware, String> {
+    use std::{os::windows::process::CommandExt, process::Stdio};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Event {
+        Progress(DownloadProgress),
+        Result(DownloadedFirmware),
+        Error { message: String },
+    }
+
+    let mut command = std::process::Command::new(python);
+    command
+        .creation_flags(0x0800_0000)
+        .args([
+            "-I",
+            "-S",
+            "-X",
+            "utf8",
+            "-c",
+            include_str!("python_download.py"),
+        ])
+        .args([source, target])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("Could not start the firmware downloader: {error}"))?;
+    let output = child
+        .stdout
+        .take()
+        .ok_or("Downloader output is unavailable.")?;
+    let mut lines = BufReader::new(output).lines();
+    let mut result = None;
+    let mut failure = None;
+    while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
+        match serde_json::from_str::<Event>(&line).map_err(|error| error.to_string())? {
+            Event::Progress(update) => {
+                let _ = progress.send(update);
+            }
+            Event::Result(downloaded) => result = Some(downloaded),
+            Event::Error { message } => failure = Some(message),
+        }
+    }
+    if child
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?
+        .success()
+        && let Some(result) = result
+    {
+        return Ok(result);
+    }
+    Err(failure
+        .unwrap_or_else(|| "Firmware downloader exited before verifying the local file.".into()))
+}

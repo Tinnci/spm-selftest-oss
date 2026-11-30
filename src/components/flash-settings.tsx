@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Channel } from "@tauri-apps/api/core";
 import { call } from "@/api/transport";
 import { copyText } from "@/api/shell";
 import { t, type Language } from "@/i18n";
@@ -14,6 +15,7 @@ type Tools = {
   fastboot: string | null;
   adb: boolean;
   catalog?: boolean;
+  firmware_download?: boolean;
   mtk: boolean;
   unisoc: boolean;
   partitions: string[];
@@ -26,6 +28,8 @@ type FirmwareSource = {
   path: string;
   files: { name: string; bytes: number | null; error: string | null }[];
 };
+type DownloadProgress = { bytes: number; total: number };
+type DownloadedFirmware = { path: string; bytes: number; sha256: string };
 type AdbDevice = { serial: string; model: string };
 const commonRebootTargets = ["system", "bootloader", "fastbootd", "recovery"];
 type Bootloader = { product: string; unlocked: boolean; userspace: boolean };
@@ -61,6 +65,8 @@ export function FlashSettings({
   const [listedWithCmd, setListedWithCmd] = useState(false);
   const [firmwareName, setFirmwareName] = useState("");
   const [catalog, setCatalog] = useState<FirmwareCatalog>();
+  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress>();
+  const downloadName = sourceFileName.trim() || firmwareName;
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -203,6 +209,24 @@ export function FlashSettings({
     );
   }
 
+  async function downloadFirmware() {
+    const progress = new Channel<DownloadProgress>();
+    progress.onmessage = setDownloadProgress;
+    try {
+      const result = await call<DownloadedFirmware | null>(
+        "download_firmware",
+        {
+          folder: sourceFolder.trim(),
+          firmwareName: downloadName,
+          progress,
+        },
+      );
+      if (result) setStatus(t("flash.downloaded", result));
+    } finally {
+      setDownloadProgress(undefined);
+    }
+  }
+
   async function openVendor(vendor: "mtk" | "unisoc") {
     await call("launch_flash_vendor", { vendor });
     setStatus(t("flash.vendorOpened"));
@@ -324,6 +348,33 @@ export function FlashSettings({
               ))}
             </select>
           </label>
+        )}
+        {tools?.firmware_download && (
+          <Button
+            variant="outline"
+            className="justify-self-start"
+            disabled={
+              !sourceFolder.trim() ||
+              !downloadName ||
+              busy ||
+              vendorBusy ||
+              collecting
+            }
+            onClick={() => void run(downloadFirmware)}
+          >
+            {t("flash.downloadFirmware")}
+          </Button>
+        )}
+        {downloadProgress && (
+          <p role="status" className="text-sm">
+            {downloadProgress.bytes === downloadProgress.total
+              ? t("flash.verifyingDownloaded")
+              : t("flash.downloading", {
+                  percent: Math.floor(
+                    (downloadProgress.bytes / downloadProgress.total) * 100,
+                  ),
+                })}
+          </p>
         )}
         {tools?.catalog && (
           <Button

@@ -8,6 +8,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_dialog::DialogExt;
 
+pub mod python_download;
+
 const COPY_WORKERS: usize = 4;
 const SPLIT_FILE_AT: u64 = 32 * 1024 * 1024;
 

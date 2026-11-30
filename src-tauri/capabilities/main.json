@@ -25,6 +25,7 @@
     "allow-vendor-flash-engines",
     "allow-vendor-flash-run",
     "allow-check-firmware-source",
+    "allow-download-firmware",
     "allow-read-firmware-catalog",
     "allow-self-test-run",
     "allow-self-test-launcher-layout",

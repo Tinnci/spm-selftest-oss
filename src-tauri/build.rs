@@ -37,6 +37,8 @@ fn emit_git_version() {
 
 fn main() {
     println!("cargo:rerun-if-env-changed=SPM_FIRMWARE_CATALOG_URL");
+    println!("cargo:rerun-if-env-changed=SPM_FIRMWARE_PYTHON");
+    println!("cargo:rerun-if-env-changed=SPM_FIRMWARE_DOWNLOAD_FOLDERS");
     emit_git_version();
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
@@ -53,6 +55,7 @@ fn main() {
             "vendor_flash_engines",
             "vendor_flash_run",
             "check_firmware_source",
+            "download_firmware",
             "read_firmware_catalog",
             "self_test_env",
             "self_test_run",

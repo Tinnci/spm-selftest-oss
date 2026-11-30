@@ -36,6 +36,7 @@ fn main() {
             vendor_flash::vendor_flash_engines,
             vendor_flash::vendor_flash_run,
             firmware_source::check_firmware_source,
+            firmware_source::python_download::download_firmware,
             firmware_catalog::read_firmware_catalog,
             self_test::self_test_env,
             self_test::self_test_run,
