@@ -1,6 +1,6 @@
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
@@ -26,6 +26,7 @@ use windows::{
 
 use super::{Catalog, Snapshot};
 
+static NEXT_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static CATALOG_QUERY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 type Reply = Arc<Mutex<Option<oneshot::Sender<Result<Catalog, String>>>>>;
 
@@ -159,9 +160,10 @@ pub async fn read(app: AppHandle, url: Url) -> Result<Catalog, String> {
     let (sender, receiver) = oneshot::channel();
     let reply = Arc::new(Mutex::new(Some(sender)));
     let navigation = url.clone();
+    let id = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
     let window = WebviewWindowBuilder::new(
         &app,
-        "firmware-catalog-reader",
+        format!("firmware-catalog-reader-{id}"),
         WebviewUrl::External(Url::parse("about:blank").expect("static URL")),
     )
     .visible(false)
