@@ -34,7 +34,7 @@ type UpdateStatus =
   | "restartRequired";
 
 export function useDesktopUpdate() {
-  const enabled = import.meta.env.VITE_ENABLE_UPDATER === "1" && isTauri();
+  const enabled = import.meta.env.PROD && isTauri();
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const [update, setUpdate] = useState<Update | null>(null);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);

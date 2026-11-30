@@ -18,12 +18,13 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it("only checks automatically in builds with an update feed", async () => {
+it("checks automatically in packaged desktop builds", async () => {
+  vi.stubEnv("PROD", false);
   const { unmount } = renderHook(useDesktopUpdate);
   expect(invoke).not.toHaveBeenCalled();
   unmount();
 
-  vi.stubEnv("VITE_ENABLE_UPDATER", "1");
+  vi.stubEnv("PROD", true);
   vi.mocked(invoke).mockResolvedValue(null);
   const { result } = renderHook(useDesktopUpdate);
   await waitFor(() => expect(result.current.status).toBe("current"));
@@ -31,7 +32,7 @@ it("only checks automatically in builds with an update feed", async () => {
 });
 
 it("installs only when requested and offers a retry on failure", async () => {
-  vi.stubEnv("VITE_ENABLE_UPDATER", "1");
+  vi.stubEnv("PROD", true);
   vi.mocked(invoke)
     .mockResolvedValueOnce({ id: 7, version: "0.2.0" })
     .mockRejectedValueOnce(new Error("Download interrupted"))
@@ -53,7 +54,7 @@ it("installs only when requested and offers a retry on failure", async () => {
 });
 
 it("hands off to staged setup.exe on Windows without calling relaunch", async () => {
-  vi.stubEnv("VITE_ENABLE_UPDATER", "1");
+  vi.stubEnv("PROD", true);
   vi.mocked(invoke)
     .mockResolvedValueOnce({ id: 9, version: "0.2.0", portable: true })
     .mockResolvedValueOnce({
@@ -73,7 +74,7 @@ it("hands off to staged setup.exe on Windows without calling relaunch", async ()
 });
 
 it("falls back to manualInstall when staged setup.exe fails to auto-launch", async () => {
-  vi.stubEnv("VITE_ENABLE_UPDATER", "1");
+  vi.stubEnv("PROD", true);
   vi.mocked(invoke)
     .mockResolvedValueOnce({ id: 11, version: "0.2.0", portable: false })
     .mockResolvedValueOnce({
@@ -92,7 +93,7 @@ it("falls back to manualInstall when staged setup.exe fails to auto-launch", asy
 });
 
 it("replaces portable executable in place without calling relaunch", async () => {
-  vi.stubEnv("VITE_ENABLE_UPDATER", "1");
+  vi.stubEnv("PROD", true);
   vi.mocked(invoke)
     .mockResolvedValueOnce({
       id: 12,

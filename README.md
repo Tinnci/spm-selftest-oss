@@ -126,7 +126,7 @@ Linux job 还检查 Rust 格式。Node 和 Rust 版本分别由 `.nvmrc` 和 `ru
 安装发布包后，应用会在启动时检查更新，也可以在「设置 → 关于」手动检查。发现新版本后，
 需要确认安装并重启。应用优先直连公开的 GitHub Release，检查或下载失败时从
 [AKAMS](https://github.akams.cn/) 获取镜像节点并尝试可用线路。更新请求仅包含公开 Release
-地址。应用用内置公钥验证安装包和签名所绑定的版本。普通开发构建继续使用默认配置。
+地址。本地打包和 GitHub 发布的桌面应用默认检查更新，并用同一内置公钥验证安装包和签名所绑定的版本。开发服务器不自动检查更新。
 
 发布签名私钥和密码通过 GitHub Actions Secrets `TAURI_SIGNING_PRIVATE_KEY` 与
 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供。发布配置保存对应公钥。后续版本沿用同一密钥，

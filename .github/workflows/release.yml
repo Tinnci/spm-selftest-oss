@@ -20,7 +20,6 @@ permissions:
 env:
   NPM_CONFIG_REGISTRY: https://registry.npmjs.org
   NPM_CONFIG_REPLACE_REGISTRY_HOST: always
-  VITE_ENABLE_UPDATER: '1'
 
 jobs:
   frontend:

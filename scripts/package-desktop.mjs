@@ -29,7 +29,6 @@ const build = spawnSync(
   ],
   {
     cwd: new URL("../", import.meta.url),
-    env: { ...process.env, VITE_ENABLE_UPDATER: signed ? "1" : "0" },
     stdio: "inherit",
   },
 );
