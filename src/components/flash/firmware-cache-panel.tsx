@@ -20,6 +20,7 @@ import {
 } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
+import { compactPath } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -165,16 +166,17 @@ export function FirmwareCachePanel({
 
       <Progress value={usedPercent} className="h-1.5" />
 
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+      <div className="flex items-center gap-1.5 text-xs">
         <span
           className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1 font-mono"
           title={overview.resolvedDir}
         >
-          {overview.resolvedDir}
+          {compactPath(overview.resolvedDir, 48)}
         </span>
         <Button
           variant="outline"
           size="sm"
+          className="shrink-0"
           disabled={effectiveBusy}
           onClick={() => void handleBrowseDir()}
         >
@@ -184,6 +186,7 @@ export function FirmwareCachePanel({
         <Button
           variant="ghost"
           size="sm"
+          className="shrink-0"
           disabled={effectiveBusy}
           onClick={() => void revealPath(overview.resolvedDir).catch(() => {})}
         >
@@ -193,6 +196,7 @@ export function FirmwareCachePanel({
           <Button
             variant="ghost"
             size="sm"
+            className="shrink-0"
             disabled={effectiveBusy}
             onClick={() =>
               void runAction(() =>
@@ -343,36 +347,46 @@ export function FirmwareCachePanel({
           {overview.recentLogs.length === 0 ? (
             <p className="text-muted-foreground">{t("flashCache.logsEmpty")}</p>
           ) : (
-            overview.recentLogs.map((log, index) => (
-              <div
-                key={`${log.timestamp}-${index}`}
-                className="flex items-center gap-1.5 truncate"
-              >
-                <span className="shrink-0 text-muted-foreground">
-                  {log.timestamp.slice(11, 19)}
-                </span>
-                <Badge variant="outline" className="px-1 py-0 text-[10px]">
-                  {log.event}
-                </Badge>
-                {log.bytes !== null && (
-                  <span className="shrink-0">{formatBytes(log.bytes)}</span>
-                )}
-                {log.durationMs !== null && (
+            overview.recentLogs.map((log, index) => {
+              const rawDetail = log.detail ?? log.sourcePath ?? log.key ?? "";
+              const displayDetail =
+                !log.detail && log.sourcePath
+                  ? compactPath(log.sourcePath, 48)
+                  : rawDetail;
+              return (
+                <div
+                  key={`${log.timestamp}-${index}`}
+                  className="flex items-center gap-1.5"
+                >
                   <span className="shrink-0 text-muted-foreground">
-                    {formatDuration(log.durationMs)}
+                    {log.timestamp.slice(11, 19)}
                   </span>
-                )}
-                <span className="min-w-0 truncate text-muted-foreground">
-                  {log.detail ?? log.sourcePath ?? log.key ?? ""}
-                </span>
-              </div>
-            ))
+                  <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                    {log.event}
+                  </Badge>
+                  {log.bytes !== null && (
+                    <span className="shrink-0">{formatBytes(log.bytes)}</span>
+                  )}
+                  {log.durationMs !== null && (
+                    <span className="shrink-0 text-muted-foreground">
+                      {formatDuration(log.durationMs)}
+                    </span>
+                  )}
+                  <span
+                    className="min-w-0 flex-1 truncate text-muted-foreground"
+                    title={rawDetail || undefined}
+                  >
+                    {displayDetail}
+                  </span>
+                </div>
+              );
+            })
           )}
         </div>
       )}
 
       {status && (
-        <p role="status" className="text-xs text-destructive">
+        <p role="status" className="break-words text-xs text-destructive">
           {status}
         </p>
       )}

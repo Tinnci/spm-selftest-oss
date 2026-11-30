@@ -35,6 +35,7 @@ import {
 import { openRepository, revealPath, SOURCE_REPOSITORY } from "./api/shell";
 import { desktop } from "./api/transport";
 import { t, type Language, type LanguagePreference } from "./i18n";
+import { compactPath } from "./selftest/flash-i18n";
 import type { Theme } from "./theme";
 import {
   RECORD_TAGS,
@@ -281,7 +282,13 @@ export function SettingsDialog({
               <div className="settings-row settings-storage-row">
                 <span>{t("settings.storage")}</span>
                 <div className="settings-path">
-                  <code>{loadingStorage ? "…" : storage || "—"}</code>
+                  <code title={storage || undefined}>
+                    {loadingStorage
+                      ? "…"
+                      : storage
+                        ? compactPath(storage, 56)
+                        : "—"}
+                  </code>
                   <Button
                     variant="outline"
                     size="sm"
@@ -345,7 +352,7 @@ export function SettingsDialog({
                 </div>
               </div>
               {backupStatus ? (
-                <p className="quiet settings-note">{backupStatus}</p>
+                <p className="quiet settings-note break-all">{backupStatus}</p>
               ) : null}
               <p className="quiet settings-note">{t("settings.shared")}</p>
             </SettingsGroup>

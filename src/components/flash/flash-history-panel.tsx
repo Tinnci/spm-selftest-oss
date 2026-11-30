@@ -3,6 +3,7 @@ import type { FlashHistoryEntry } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
+import { compactPath } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { flashEngineLabel } from "./firmware-summary-card";
@@ -60,18 +61,23 @@ export function FlashHistoryPanel({
                 <Badge variant="outline">
                   {flashEngineLabel(entry.engine)}
                 </Badge>
-                <span className="font-mono">{entry.resolvedFile}</span>
+                <span
+                  className="min-w-0 max-w-full truncate font-mono"
+                  title={entry.resolvedFile}
+                >
+                  {compactPath(entry.resolvedFile, 48)}
+                </span>
               </div>
               <span className="text-muted-foreground">
                 {entry.timestamp.replace("T", " ").slice(0, 19)}
               </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-muted-foreground">
+              <span className="min-w-0 flex-1 break-words text-muted-foreground">
                 {entry.targetLabel}
                 {entry.error ? ` · ${entry.error}` : ""}
               </span>
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   variant="ghost"
                   size="sm"

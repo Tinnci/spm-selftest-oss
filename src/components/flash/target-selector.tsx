@@ -256,7 +256,7 @@ export function TargetSelector({
                   {item.modePlan.commandHint ? (
                     <>
                       {" "}
-                      <code className="rounded bg-muted px-1 py-0.5 font-mono">
+                      <code className="rounded bg-muted px-1 py-0.5 font-mono break-all">
                         {item.modePlan.commandHint}
                       </code>
                     </>
@@ -268,7 +268,9 @@ export function TargetSelector({
                   </p>
                 )}
                 {outcome?.error && (
-                  <p className="text-xs text-destructive">{outcome.error}</p>
+                  <p className="break-words text-xs text-destructive">
+                    {outcome.error}
+                  </p>
                 )}
               </button>
               {canEnterDownload && (
@@ -312,9 +314,12 @@ export function TargetSelector({
       </div>
 
       <details className="rounded border bg-muted/20 px-2.5 py-2">
-        <summary className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-2 text-xs font-medium">
-          <span>{t("directFlash.advancedOptions")}</span>
-          <span className="truncate font-normal text-muted-foreground">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium">
+          <span className="shrink-0">{t("directFlash.advancedOptions")}</span>
+          <span
+            className="min-w-0 truncate font-normal text-muted-foreground"
+            title={optionSummary || undefined}
+          >
             {optionSummary || t("directFlash.optionsNone")}
           </span>
         </summary>

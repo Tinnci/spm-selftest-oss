@@ -71,6 +71,7 @@ import { ShortcutsDialog } from "./components/shortcuts-dialog";
 import { useCopyWithToast } from "./hooks/useCopyWithToast";
 import { useSelfTestCollection } from "./hooks/useSelfTestCollection";
 import { revealPath } from "./api/shell";
+import { compactPath } from "./selftest/flash-i18n";
 import {
   selfTestDelete,
   selfTestDiff,
@@ -1561,8 +1562,8 @@ export function SelfTestPage({
           </header>
 
           {exportedPath ? (
-            <p className="quiet" role="status">
-              {t("selftest.exported", { path: exportedPath })}
+            <p className="quiet break-all" role="status" title={exportedPath}>
+              {t("selftest.exported", { path: compactPath(exportedPath, 64) })}
             </p>
           ) : null}
 

@@ -19,7 +19,7 @@ import {
 } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
-import { localizeFlashText } from "@/selftest/flash-i18n";
+import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -171,74 +171,78 @@ export function FlashToolsPanel({
           {overview.tools.map((item) => (
             <div
               key={item.kind}
-              className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5"
+              className="grid gap-1 rounded border px-2.5 py-1.5"
             >
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                {item.warning ? (
-                  <AlertTriangle
-                    aria-hidden="true"
-                    size={14}
-                    className="shrink-0 text-amber-500"
-                  />
-                ) : item.valid ? (
-                  <CheckCircle2
-                    aria-hidden="true"
-                    size={14}
-                    className="shrink-0 text-emerald-500"
-                  />
-                ) : (
-                  <CircleDashed
-                    aria-hidden="true"
-                    size={14}
-                    className="shrink-0 text-muted-foreground"
-                  />
-                )}
-                <span className="w-20 shrink-0 font-medium">
-                  {toolLabel(item.kind)}
-                </span>
-                <Badge variant={item.valid ? "secondary" : "outline"}>
-                  {t(`flashTools.source.${item.source}`)}
-                </Badge>
-                <span
-                  className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
-                  title={item.path ?? undefined}
-                >
-                  {item.path ?? "—"}
-                </span>
-              </div>
-              <div className="flex shrink-0 items-center gap-1">
-                {item.path && (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  {item.warning ? (
+                    <AlertTriangle
+                      aria-hidden="true"
+                      size={14}
+                      className="shrink-0 text-amber-500"
+                    />
+                  ) : item.valid ? (
+                    <CheckCircle2
+                      aria-hidden="true"
+                      size={14}
+                      className="shrink-0 text-emerald-500"
+                    />
+                  ) : (
+                    <CircleDashed
+                      aria-hidden="true"
+                      size={14}
+                      className="shrink-0 text-muted-foreground"
+                    />
+                  )}
+                  <span className="w-20 shrink-0 font-medium">
+                    {toolLabel(item.kind)}
+                  </span>
+                  <Badge variant={item.valid ? "secondary" : "outline"}>
+                    {t(`flashTools.source.${item.source}`)}
+                  </Badge>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {item.path && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={effectiveBusy}
+                      title={t("flashTools.openPath")}
+                      onClick={() =>
+                        void revealPath(item.path!).catch(() => {})
+                      }
+                    >
+                      <FolderOpen aria-hidden="true" size={13} />
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     size="sm"
                     disabled={effectiveBusy}
-                    title={t("flashTools.openPath")}
-                    onClick={() => void revealPath(item.path!).catch(() => {})}
+                    onClick={() => void handleBrowse(item.kind, "tool")}
                   >
-                    <FolderOpen aria-hidden="true" size={13} />
+                    {t("flashTools.browseFile")}
                   </Button>
-                )}
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={effectiveBusy}
-                  onClick={() => void handleBrowse(item.kind, "tool")}
-                >
-                  {t("flashTools.browseFile")}
-                </Button>
-                {item.source === "custom" && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={effectiveBusy}
-                    onClick={() => void handleReset(item.kind)}
-                  >
-                    {t("flashTools.resetOne")}
-                  </Button>
-                )}
+                  {item.source === "custom" && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={effectiveBusy}
+                      onClick={() => void handleReset(item.kind)}
+                    >
+                      {t("flashTools.resetOne")}
+                    </Button>
+                  )}
+                </div>
               </div>
+              <p
+                className="min-w-0 truncate pl-5 font-mono text-xs text-muted-foreground"
+                title={item.path ?? undefined}
+              >
+                {item.path ? compactPath(item.path, 64) : "—"}
+              </p>
               {item.warning && (
-                <p className="w-full text-xs text-amber-600 dark:text-amber-400">
+                <p className="pl-5 text-xs text-amber-600 dark:text-amber-400">
                   {localizeFlashText(item.warning)}
                 </p>
               )}

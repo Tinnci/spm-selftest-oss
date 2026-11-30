@@ -1,7 +1,7 @@
 import { FolderOpen, Search } from "lucide-react";
 import type { FlashEngine, ResolvedFirmware } from "@/api/flash";
 import { t } from "@/i18n";
-import { localizeFlashText } from "@/selftest/flash-i18n";
+import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -85,15 +85,20 @@ export function FirmwareSummaryCard({
           <Badge variant="outline">{t("directFlash.archiveExtract")}</Badge>
         )}
         {resolved.selectedFile && (
-          <span className="font-mono text-xs">{resolved.selectedFile}</span>
+          <span
+            className="min-w-0 max-w-full truncate font-mono text-xs"
+            title={resolved.selectedFile}
+          >
+            {compactPath(resolved.selectedFile, 56)}
+          </span>
         )}
       </div>
       {resolved.summary && (
-        <p className="text-muted-foreground">{resolved.summary}</p>
+        <p className="break-words text-muted-foreground">{resolved.summary}</p>
       )}
       {!resolved.engineAvailable && resolved.engineHint && (
         <div className="grid gap-2 rounded border border-destructive/40 bg-destructive/5 p-2.5">
-          <p className="text-destructive">
+          <p className="break-words text-destructive">
             {localizeFlashText(resolved.engineHint)}
           </p>
           {resolved.engine && (
