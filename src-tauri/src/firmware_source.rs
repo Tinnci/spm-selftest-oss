@@ -45,11 +45,43 @@ pub fn directory(value: Option<&str>) -> Result<Option<PathBuf>, String> {
 }
 
 #[tauri::command]
-pub async fn check_firmware_source(folder: String) -> Result<FirmwareSource, String> {
+pub async fn check_firmware_source(
+    folder: String,
+    firmware_name: Option<String>,
+) -> Result<FirmwareSource, String> {
     let path = directory(Some(&folder))?.ok_or("Enter the firmware folder.")?;
-    tauri::async_runtime::spawn_blocking(move || inspect_source(path))
-        .await
-        .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(name) = firmware_name {
+            if !firmware_candidate(&name) {
+                return Err("Choose a PAC, image, ZIP, XML, or scatter file.".into());
+            }
+            let file_path = path.join(file_name(&name)?);
+            let mut file = open_firmware(&file_path)
+                .map_err(|error| format!("{}: {error}", file_path.display()))?;
+            let metadata = file.metadata().map_err(|error| {
+                format!(
+                    "Could not read file attributes {}: {error}",
+                    file_path.display()
+                )
+            })?;
+            if !metadata.is_file() {
+                return Err("Choose a regular firmware file.".into());
+            }
+            probe_contents(&mut file)
+                .map_err(|error| format!("{}: {error}", file_path.display()))?;
+            return Ok(FirmwareSource {
+                path: file_path,
+                files: vec![FirmwareEntry {
+                    name,
+                    bytes: Some(metadata.len()),
+                    error: None,
+                }],
+            });
+        }
+        inspect_source(path)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(Serialize)]
@@ -74,14 +106,7 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
         let entry = entry.map_err(inspect)?;
         let candidate = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let lower = name.to_ascii_lowercase();
-        if !(lower.ends_with(".pac")
-            || lower.ends_with(".img")
-            || lower.ends_with(".zip")
-            || lower.ends_with(".xml")
-            || lower.ends_with("_scatter.txt"))
-            || !entry.file_type().map_err(inspect)?.is_file()
-        {
+        if !firmware_candidate(&name) || !entry.file_type().map_err(inspect)?.is_file() {
             continue;
         }
         let metadata = entry.metadata();
@@ -99,12 +124,37 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
     Ok(FirmwareSource { path, files })
 }
 
-fn read_sample(path: &Path) -> Result<(), String> {
+fn firmware_candidate(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".pac", ".img", ".zip", ".xml", "_scatter.txt"]
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
+}
+
+fn open_firmware(path: &Path) -> Result<fs::File, String> {
+    fs::File::open(path).map_err(|error| format!("Could not open firmware file: {error}"))
+}
+
+fn probe_contents(file: &mut fs::File) -> Result<(), String> {
     let mut sample = [0];
-    fs::File::open(path)
-        .map_err(|error| format!("Could not open firmware file: {error}"))?
-        .read_exact(&mut sample)
+    file.read_exact(&mut sample)
         .map_err(|error| format!("Could not read firmware data: {error}"))
+}
+
+fn read_sample(path: &Path) -> Result<(), String> {
+    probe_contents(&mut open_firmware(path)?)
+}
+
+fn file_name(selected: &str) -> Result<&Path, String> {
+    let relative = Path::new(selected);
+    let mut components = relative.components();
+    if selected.contains(':')
+        || !matches!(components.next(), Some(std::path::Component::Normal(part)) if part == selected)
+        || components.next().is_some()
+    {
+        return Err("Enter only the file name in the firmware directory.".into());
+    }
+    Ok(relative)
 }
 
 pub async fn select(
@@ -117,14 +167,10 @@ pub async fn select(
     let Some(selected) = selected_name else {
         return pick(app, source, name, extension).await;
     };
-    let relative = Path::new(selected);
-    let mut components = relative.components();
-    if selected.contains(':')
-        || !matches!(components.next(), Some(std::path::Component::Normal(part)) if part == selected)
-        || components.next().is_some()
-        || !relative
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    let relative = file_name(selected)?;
+    if !relative
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
     {
         return Err(format!(
             "Choose a .{extension} file in the firmware directory."

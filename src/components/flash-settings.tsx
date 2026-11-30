@@ -56,6 +56,7 @@ export function FlashSettings({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [sourceFolder, setSourceFolder] = useState("");
+  const [sourceFileName, setSourceFileName] = useState("");
   const [sourceFiles, setSourceFiles] = useState<FirmwareSource>();
   const [firmwareName, setFirmwareName] = useState("");
   const [catalog, setCatalog] = useState<FirmwareCatalog>();
@@ -163,7 +164,16 @@ export function FlashSettings({
     setFirmwareName("");
     const result = await call<FirmwareSource>("check_firmware_source", {
       folder: sourceFolder.trim(),
+      ...(sourceFileName.trim() && { firmwareName: sourceFileName.trim() }),
     });
+    if (sourceFileName.trim()) {
+      const file = result.files[0];
+      if (file && !file.name.toLowerCase().endsWith(".zip")) {
+        setFirmwareName(file.name);
+      }
+      setStatus(t("flash.sourceFileReady", { path: result.path }));
+      return;
+    }
     setSourceFiles(result);
     setStatus(
       t(result.files.length ? "flash.sourceReady" : "flash.sourceEmpty", {
@@ -227,12 +237,31 @@ export function FlashSettings({
               }}
             />
           </label>
+          <label className="grid flex-1 gap-1 text-sm">
+            {t("flash.sourceFileName")}
+            <Input
+              value={sourceFileName}
+              disabled={
+                !sourceFolder.trim() || busy || vendorBusy || collecting
+              }
+              onChange={(event) => {
+                setSourceFileName(event.target.value);
+                setSourceFiles(undefined);
+                setFirmwareName("");
+                setStatus("");
+              }}
+            />
+          </label>
           <Button
             variant="outline"
             disabled={!sourceFolder.trim() || busy || vendorBusy || collecting}
             onClick={() => void run(checkSource)}
           >
-            {t("flash.checkSource")}
+            {t(
+              sourceFileName.trim()
+                ? "flash.checkSourceFile"
+                : "flash.checkSource",
+            )}
           </Button>
         </div>
         {sourceFiles && sourceFiles.files.length > 0 && (
