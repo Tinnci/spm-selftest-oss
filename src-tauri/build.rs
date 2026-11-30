@@ -51,6 +51,7 @@ fn main() {
             "flash_reboot",
             "vendor_flash_engines",
             "vendor_flash_run",
+            "check_firmware_source",
             "self_test_env",
             "self_test_run",
             "self_test_launcher_layout",

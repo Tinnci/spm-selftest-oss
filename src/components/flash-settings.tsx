@@ -45,6 +45,7 @@ export function FlashSettings({
   const [product, setProduct] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  const [sourceFolder, setSourceFolder] = useState("");
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -126,6 +127,7 @@ export function FlashSettings({
       partition,
       product: product.trim(),
       rebootAfter,
+      ...(sourceFolder.trim() && { sourceFolder: sourceFolder.trim() }),
       chinese: language === "zh-CN",
     });
     if (output !== null) {
@@ -138,6 +140,13 @@ export function FlashSettings({
         setProduct("");
       }
     }
+  }
+
+  async function checkSource() {
+    const path = await call<string>("check_firmware_source", {
+      folder: sourceFolder.trim(),
+    });
+    setStatus(t("flash.sourceReady", { path }));
   }
 
   async function openVendor(vendor: "mtk" | "unisoc") {
@@ -171,9 +180,28 @@ export function FlashSettings({
             UNISOC ResearchDownload
           </Button>
         </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className="grid flex-1 gap-1 text-sm">
+            {t("flash.sourceFolder")}
+            <Input
+              value={sourceFolder}
+              placeholder="smb://server/share/firmware"
+              disabled={busy || vendorBusy || collecting}
+              onChange={(event) => setSourceFolder(event.target.value)}
+            />
+          </label>
+          <Button
+            variant="outline"
+            disabled={!sourceFolder.trim() || busy || vendorBusy || collecting}
+            onClick={() => void run(checkSource)}
+          >
+            {t("flash.checkSource")}
+          </Button>
+        </div>
         {engines && Object.values(engines).some(Boolean) && (
           <VendorFlashPanel
             engines={engines}
+            sourceFolder={sourceFolder.trim()}
             language={language}
             blocked={busy || collecting}
             onBusy={setVendorBusy}

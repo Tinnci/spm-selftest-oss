@@ -17,11 +17,13 @@ const formats: Record<Vendor, string> = {
 
 export function VendorFlashPanel({
   engines,
+  sourceFolder,
   language,
   blocked,
   onBusy,
 }: {
   engines: VendorEngines;
+  sourceFolder: string;
   language: Language;
   blocked: boolean;
   onBusy: (busy: boolean) => void;
@@ -52,11 +54,14 @@ export function VendorFlashPanel({
     };
     try {
       const result = await call<Result | null>("vendor_flash_run", {
-        vendor,
-        port: portNumber,
-        useAuth: vendor === "mtk_v5" && useAuth,
-        reset: vendor === "unisoc" && reset,
-        chinese: language === "zh-CN",
+        request: {
+          vendor,
+          port: portNumber,
+          useAuth: vendor === "mtk_v5" && useAuth,
+          reset: vendor === "unisoc" && reset,
+          chinese: language === "zh-CN",
+          ...(sourceFolder && { sourceFolder }),
+        },
         progress,
       });
       setStatus(

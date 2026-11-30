@@ -633,5 +633,8 @@
   "vendorFlash.useAuth": "选择 OEM 鉴权文件",
   "vendorFlash.reset": "下载完成后重启设备",
   "vendorFlash.pickAndFlash": "选择整包并确认刷写",
-  "vendorFlash.log": "厂商刷写日志"
+  "vendorFlash.log": "厂商刷写日志",
+  "flash.sourceFolder": "固件目录或 SMB 共享（可选）",
+  "flash.checkSource": "检查目录",
+  "flash.sourceReady": "固件目录可读取：{{path}}"
 }

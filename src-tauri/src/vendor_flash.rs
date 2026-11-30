@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
+use super::firmware_source;
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Vendor {
@@ -53,37 +55,6 @@ pub fn vendor_flash_engines(app: AppHandle) -> VendorEngines {
         mtk_v6: Vendor::MtkV6.engine(&app).is_some(),
         unisoc: Vendor::Unisoc.engine(&app).is_some(),
     }
-}
-
-fn checked_file(path: PathBuf, extension: &str) -> Result<PathBuf, String> {
-    if path.is_absolute()
-        && path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
-        && path
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
-    {
-        Ok(path)
-    } else {
-        Err(format!("Choose a nonempty local .{extension} file."))
-    }
-}
-
-async fn pick(app: &AppHandle, name: &str, extension: &str) -> Result<Option<PathBuf>, String> {
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .add_filter(name, &[extension])
-        .pick_file(move |file| {
-            let _ = send.send(file.and_then(|path| path.into_path().ok()));
-        });
-    receive
-        .await
-        .ok()
-        .flatten()
-        .map(|path| checked_file(path, extension))
-        .transpose()
 }
 
 fn small_text(path: &Path) -> Result<String, String> {
@@ -191,10 +162,9 @@ fn pac_summary(path: &Path) -> Result<String, String> {
     ))
 }
 
-fn validate_v6(path: &Path, port: &str) -> Result<String, String> {
+fn validate_v6(text: &str, port: &str) -> Result<(), String> {
     use quick_xml::{Reader, events::Event};
-    let text = small_text(path)?;
-    let mut xml = Reader::from_str(&text);
+    let mut xml = Reader::from_str(text);
     let mut stack = Vec::<String>::new();
     let mut port_ok = None;
     let mut writes = 0;
@@ -274,7 +244,181 @@ fn validate_v6(path: &Path, port: &str) -> Result<String, String> {
     if !valid_root || port_ok != Some(true) || writes != 1 || !stack.is_empty() {
         return Err("V6 configuration must contain one WRITE-PARTITIONS command and match the chosen COM port.".into());
     }
-    Ok(text)
+    Ok(())
+}
+
+fn validate_staged_scatter(scatter: &Path, root: &Path) -> Result<(), String> {
+    let parent = scatter
+        .parent()
+        .ok_or("Missing staged scatter directory.")?;
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let text = small_text(scatter)?;
+    for partition in text.split("- partition_index:").skip(1) {
+        let field = |name: &str| {
+            partition.lines().find_map(|line| {
+                let (key, value) = line.trim().split_once(':')?;
+                (key == name).then(|| value.trim().trim_matches(['"', char::from(39)]))
+            })
+        };
+        if field("is_download").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
+            continue;
+        }
+        let Some(value) = field("file_name") else {
+            continue;
+        };
+        if value.is_empty() || value.eq_ignore_ascii_case("NONE") {
+            continue;
+        }
+        let relative = Path::new(value);
+        if relative.is_absolute() {
+            return Err(
+                "A shared scatter package must reference images with relative file names.".into(),
+            );
+        }
+        let image = parent.join(relative);
+        let resolved = image
+            .canonicalize()
+            .map_err(|error| format!("{}: {error}", image.display()))?;
+        if !resolved.starts_with(&root) || !resolved.is_file() {
+            return Err(format!(
+                "Scatter image is outside the staged package: {value}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn package_root(path: &Path, source: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(source) =
+        source.filter(|source| path.starts_with(source) && source.parent().is_some())
+    {
+        return Ok(source.to_path_buf());
+    }
+    path.parent()
+        .map(Path::to_path_buf)
+        .ok_or("The package has no parent folder.".into())
+}
+
+fn v6_paths(text: &str, mapping: Option<(&Path, &Path)>) -> Result<String, String> {
+    use quick_xml::{
+        Reader, Writer, XmlVersion,
+        events::{BytesText, Event},
+    };
+    const PATH_FIELDS: &[&str] = &[
+        "flash-xml",
+        "auth-file",
+        "cert-file",
+        "fmc-file",
+        "fw-file",
+        "per-device-cert-file",
+        "da-file",
+    ];
+    let mut reader = Reader::from_str(text);
+    let mut writer = Writer::new(Vec::with_capacity(text.len()));
+    let mut path_text: Option<String> = None;
+    let map = |original: &str| -> Result<String, String> {
+        let trimmed = original.trim();
+        if trimmed.is_empty() {
+            return Ok(original.into());
+        }
+        let path = Path::new(trimmed);
+        if let Some((from, to)) = mapping
+            && let Some(copied) = firmware_source::rebase(path, from, to)
+        {
+            if !copied.is_file() {
+                return Err(format!("Missing staged firmware file: {}", path.display()));
+            }
+            return Ok(copied.to_string_lossy().into_owned());
+        }
+        if firmware_source::remote(path) || trimmed.starts_with("smb://") {
+            return Err(format!(
+                "Select the SMB firmware folder containing {} before flashing.",
+                path.display()
+            ));
+        }
+        if mapping.is_some() && !path.is_absolute() {
+            return Err(format!(
+                "Use an absolute path in the V6 console XML: {}",
+                path.display()
+            ));
+        }
+        Ok(original.into())
+    };
+
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        let write = match event {
+            Event::Start(mut tag) | Event::Empty(mut tag) => {
+                let name = tag.name();
+                if !empty && PATH_FIELDS.contains(&name.as_ref()) {
+                    path_text = Some(String::new());
+                }
+                if name.as_ref() == "source-file" {
+                    let mut attributes = Vec::new();
+                    for attribute in tag.attributes() {
+                        let attribute = attribute.map_err(|error| error.to_string())?;
+                        let key = attribute.key.as_ref().to_owned();
+                        let original = attribute
+                            .normalized_value(XmlVersion::Implicit1_0)
+                            .map_err(|error| error.to_string())?;
+                        let value = if key == "file_name" {
+                            map(&original)?
+                        } else {
+                            original.into_owned()
+                        };
+                        attributes.push((key, value));
+                    }
+                    tag.clear_attributes();
+                    for (name, value) in &attributes {
+                        tag.push_attribute((name.as_str(), value.as_str()));
+                    }
+                }
+                if empty {
+                    Event::Empty(tag)
+                } else {
+                    Event::Start(tag)
+                }
+            }
+            Event::Text(value) if path_text.is_some() => {
+                if let Some(path) = &mut path_text {
+                    path.push_str(&value.xml_content(XmlVersion::Implicit1_0));
+                }
+                continue;
+            }
+            Event::GeneralRef(reference) if path_text.is_some() => {
+                let raw = format!("&{};", reference.into_inner());
+                if let Some(path) = &mut path_text {
+                    path.push_str(
+                        &quick_xml::escape::unescape(&raw).map_err(|error| error.to_string())?,
+                    );
+                }
+                continue;
+            }
+            Event::CData(value) if path_text.is_some() => {
+                if let Some(path) = &mut path_text {
+                    path.push_str(&value.xml_content(XmlVersion::Implicit1_0));
+                }
+                continue;
+            }
+            Event::End(end) => {
+                if let Some(path) = path_text.take() {
+                    let mapped = map(&path)?;
+                    writer
+                        .write_event(Event::Text(BytesText::new(&mapped)))
+                        .map_err(|error| error.to_string())?;
+                }
+                Event::End(end)
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            other => other,
+        };
+        writer
+            .write_event(write)
+            .map_err(|error| error.to_string())?;
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
 }
 
 fn v5_config(
@@ -425,16 +569,31 @@ fn run_vendor(
     }
 }
 
-#[tauri::command]
-pub async fn vendor_flash_run(
-    app: AppHandle,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorFlashRequest {
     vendor: Vendor,
     port: u16,
     reset: bool,
     use_auth: bool,
     chinese: bool,
+    source_folder: Option<String>,
+}
+
+#[tauri::command]
+pub async fn vendor_flash_run(
+    app: AppHandle,
+    request: VendorFlashRequest,
     progress: Channel<String>,
 ) -> Result<Option<VendorResult>, String> {
+    let VendorFlashRequest {
+        vendor,
+        port,
+        reset,
+        use_auth,
+        chinese,
+        source_folder,
+    } = request;
     let guard = super::flashing::FLASH
         .try_lock()
         .map_err(|_| "A device operation is already running.")?;
@@ -444,24 +603,72 @@ pub async fn vendor_flash_run(
     if port == 0 {
         return Err("Enter the exact COM port for the test device.".into());
     }
+    let source = firmware_source::directory(source_folder.as_deref())?;
     let (name, extension) = vendor.firmware();
-    let Some(firmware) = pick(&app, name, extension).await? else {
+    let Some(selected_firmware) =
+        firmware_source::pick(&app, source.as_deref(), name, extension).await?
+    else {
         return Ok(None);
     };
     let port_name = format!("COM{port}");
+    let mut staging = None;
+    let mut firmware = selected_firmware.clone();
+    if firmware_source::needs_staging(&firmware, source.as_deref())
+        || (matches!(vendor, Vendor::MtkV6) && source.is_some())
+    {
+        let label = if chinese {
+            "正在把共享固件暂存到本机…"
+        } else {
+            "Staging firmware from the share…"
+        };
+        let _ = progress.send(label.into());
+    }
     let (operation, summary) = match vendor {
         Vendor::MtkV5 => {
-            let (chip, storage) = scatter_info(&firmware)?;
-            let Some(da) = pick(&app, "OEM Download Agent", "bin").await? else {
+            let Some(da) =
+                firmware_source::pick(&app, source.as_deref(), "OEM Download Agent", "bin").await?
+            else {
                 return Ok(None);
             };
             let auth = if use_auth {
-                let Some(path) = pick(&app, "OEM authorization file", "auth").await? else {
+                let Some(path) = firmware_source::pick(
+                    &app,
+                    source.as_deref(),
+                    "OEM authorization file",
+                    "auth",
+                )
+                .await?
+                else {
                     return Ok(None);
                 };
                 Some(path)
             } else {
                 None
+            };
+            if firmware_source::needs_staging(&firmware, source.as_deref()) {
+                let root = package_root(&firmware, source.as_deref())?;
+                let staged =
+                    firmware_source::stage_package(&app, &mut staging, root.clone()).await?;
+                firmware = firmware_source::rebase(&firmware, &root, &staged)
+                    .ok_or("Could not locate the staged scatter file.")?;
+                validate_staged_scatter(&firmware, &staged)?;
+            }
+            let (chip, storage) = scatter_info(&firmware)?;
+            let da =
+                firmware_source::stage_file(&app, &mut staging, da, source.as_deref(), "agent")
+                    .await?;
+            let auth = match auth {
+                Some(auth) => Some(
+                    firmware_source::stage_file(
+                        &app,
+                        &mut staging,
+                        auth,
+                        source.as_deref(),
+                        "auth",
+                    )
+                    .await?,
+                ),
+                None => None,
             };
             (
                 Some(v5_config(
@@ -475,11 +682,27 @@ pub async fn vendor_flash_run(
                 format!("{chip} · {storage} · Download Only"),
             )
         }
-        Vendor::MtkV6 => (
-            Some(validate_v6(&firmware, &port_name)?),
-            "MTK V6 · WRITE-PARTITIONS".into(),
-        ),
+        Vendor::MtkV6 => {
+            let config = small_text(&firmware)?;
+            let root = if firmware_source::needs_staging(&firmware, source.as_deref()) {
+                Some(package_root(&firmware, source.as_deref())?)
+            } else {
+                source.clone()
+            };
+            let config = if let Some(root) = root {
+                let staged =
+                    firmware_source::stage_package(&app, &mut staging, root.clone()).await?;
+                v6_paths(&config, Some((&root, &staged)))?
+            } else {
+                v6_paths(&config, None)?
+            };
+            validate_v6(&config, &port_name)?;
+            (Some(config), "MTK V6 · WRITE-PARTITIONS".into())
+        }
         Vendor::Unisoc => {
+            firmware =
+                firmware_source::stage_file(&app, &mut staging, firmware, source.as_deref(), "pac")
+                    .await?;
             let path = firmware.clone();
             let _ = progress.send(
                 if chinese {
@@ -507,7 +730,7 @@ pub async fn vendor_flash_run(
     };
     let message = format!(
         "{heading}\n{port_name}\n{summary}\n{}{restart}",
-        firmware.display()
+        selected_firmware.display()
     );
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -551,6 +774,7 @@ pub async fn vendor_flash_run(
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        let _staging = staging;
         if matches!(vendor, Vendor::Unisoc) {
             let runtime = session.join("research-tool");
             let result = stage_research_tool(&exe, &runtime, reset).and_then(|staged| {
@@ -583,6 +807,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn v6_rebases_only_paths_and_preserves_relative_payload_layout() {
+        let base = std::env::temp_dir().join(format!("spm-v6-source-{}", std::process::id()));
+        let source = base.join("share");
+        let target = base.join("cache");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir(&target).unwrap();
+        let file = "OEM & Co.xml";
+        fs::write(target.join(file), "fixture").unwrap();
+        let original = quick_xml::escape::escape(source.join(file).to_string_lossy()).into_owned();
+        let config = format!(
+            r#"<cflashtool-config><general><connect-args com_port_name="COM5"><flash-xml>{original}</flash-xml></connect-args></general><commands><WRITE-PARTITIONS><source-file file_type="LOCAL_FILE" file_name="{original}"/><flash_list><pt name="boot"/></flash_list></WRITE-PARTITIONS></commands></cflashtool-config>"#
+        );
+        let rewritten = v6_paths(&config, Some((&source, &target))).unwrap();
+        assert!(validate_v6(&rewritten, "COM5").is_ok());
+        assert_eq!(rewritten.matches("OEM &amp; Co.xml").count(), 2);
+        assert!(!rewritten.contains(&original));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn v6_accepts_only_the_selected_port_and_write_commands() {
         let path = std::env::temp_dir().join(format!("spm-v6-{}.xml", std::process::id()));
         let source = quick_xml::escape::escape(path.to_string_lossy()).into_owned();
@@ -590,12 +834,12 @@ mod tests {
             r#"<cflashtool-config><general><connect-args com_port_name="COM5"/></general><commands><WRITE-PARTITIONS><source-file file_type="LOCAL_FILE" file_name="{source}"/><flash_list><pt name="boot"/></flash_list></WRITE-PARTITIONS><REBOOT/></commands></cflashtool-config>"#
         );
         fs::write(&path, &config).unwrap();
-        assert!(validate_v6(&path, "COM5").is_ok());
-        assert!(validate_v6(&path, "COM7").is_err());
+        assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_ok());
+        assert!(validate_v6(&small_text(&path).unwrap(), "COM7").is_err());
         fs::write(&path, config.replace("<REBOOT/>", "<ERASE-FLASH/>")).unwrap();
-        assert!(validate_v6(&path, "COM5").is_err());
+        assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_err());
         fs::write(&path, config.replace("LOCAL_FILE", "REMOTE_FILE")).unwrap();
-        assert!(validate_v6(&path, "COM5").is_err());
+        assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_err());
         fs::remove_file(path).unwrap();
     }
 

@@ -7,6 +7,8 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::{process::Command, sync::Mutex};
 
+use super::firmware_source;
+
 const PARTITIONS: &[&str] = &[
     "boot",
     "init_boot",
@@ -250,8 +252,9 @@ pub async fn flash_image(
     partition: String,
     reboot_after: bool,
     chinese: bool,
+    source_folder: Option<String>,
 ) -> Result<Option<String>, String> {
-    let _guard = FLASH
+    let guard = FLASH
         .try_lock()
         .map_err(|_| "A flash operation is already open.")?;
     if !is_token(&product) || !PARTITIONS.contains(&partition.as_str()) {
@@ -259,38 +262,30 @@ pub async fn flash_image(
     }
     let path = fastboot()?;
     validate_target(&probe(&path, &serial).await?, &product, &partition)?;
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .add_filter("Android image", &["img"])
-        .pick_file(move |file| {
-            let _ = send.send(file);
-        });
-    let Some(image) = receive
-        .await
-        .ok()
-        .flatten()
-        .and_then(|file| file.into_path().ok())
+    let source = firmware_source::directory(source_folder.as_deref())?;
+    let Some(selected_image) =
+        firmware_source::pick(&app, source.as_deref(), "Android image", "img").await?
     else {
         return Ok(None);
     };
-    if !image.is_absolute()
-        || !image.is_file()
-        || !image
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("img"))
-    {
-        return Err("Choose a local .img file.".into());
-    }
+    let mut staging = None;
+    let image = firmware_source::stage_file(
+        &app,
+        &mut staging,
+        selected_image.clone(),
+        source.as_deref(),
+        "image",
+    )
+    .await?;
     let mut message = if chinese {
         format!(
             "确认将镜像写入设备 {serial} 的 {partition} 分区？\n产品：{product}\n镜像：{}",
-            image.display()
+            selected_image.display()
         )
     } else {
         format!(
             "Write this image to the {partition} partition on {serial}?\nProduct: {product}\nImage: {}",
-            image.display()
+            selected_image.display()
         )
     };
     if reboot_after {
@@ -317,23 +312,29 @@ pub async fn flash_image(
         return Ok(None);
     }
     validate_target(&probe(&path, &serial).await?, &product, &partition)?;
-    let mut args: Vec<_> = ["-s", &serial, "flash", &partition]
-        .into_iter()
-        .map(std::ffi::OsStr::new)
-        .collect();
-    args.push(image.as_os_str());
-    let output = run_fastboot(&path, &args, false).await?;
-    if !reboot_after {
-        return Ok(Some(output));
-    }
-    match read_fastboot(&path, &["-s", &serial, "reboot"]).await {
-        Ok(reboot_output) => Ok(Some(format!("{output}\n{reboot_output}").trim().to_owned())),
-        Err(error) => Err(if chinese {
-            format!("{output}\n刷写成功，但重启失败：{error}")
-        } else {
-            format!("{output}\nFlash completed, but reboot failed: {error}")
-        }),
-    }
+    tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        let _staging = staging;
+        let mut args: Vec<_> = ["-s", &serial, "flash", &partition]
+            .into_iter()
+            .map(std::ffi::OsStr::new)
+            .collect();
+        args.push(image.as_os_str());
+        let output = run_fastboot(&path, &args, false).await?;
+        if !reboot_after {
+            return Ok(Some(output));
+        }
+        match read_fastboot(&path, &["-s", &serial, "reboot"]).await {
+            Ok(reboot_output) => Ok(Some(format!("{output}\n{reboot_output}").trim().to_owned())),
+            Err(error) => Err(if chinese {
+                format!("{output}\n刷写成功，但重启失败：{error}")
+            } else {
+                format!("{output}\nFlash completed, but reboot failed: {error}")
+            }),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[derive(Deserialize, PartialEq)]

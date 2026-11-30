@@ -24,6 +24,7 @@
     "allow-flash-reboot",
     "allow-vendor-flash-engines",
     "allow-vendor-flash-run",
+    "allow-check-firmware-source",
     "allow-self-test-run",
     "allow-self-test-launcher-layout",
     "allow-self-test-list",

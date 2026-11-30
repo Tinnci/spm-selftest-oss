@@ -36,6 +36,9 @@ quick-xml = "0.42"
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+
 [profile.release]
 panic = "abort"
 debug = 0

@@ -633,5 +633,8 @@
   "vendorFlash.useAuth": "Select an OEM authentication file",
   "vendorFlash.reset": "Restart the device after download",
   "vendorFlash.pickAndFlash": "Select package and confirm flashing",
-  "vendorFlash.log": "Vendor flashing log"
+  "vendorFlash.log": "Vendor flashing log",
+  "flash.sourceFolder": "Firmware folder or SMB share (optional)",
+  "flash.checkSource": "Check folder",
+  "flash.sourceReady": "Firmware folder is readable: {{path}}"
 }

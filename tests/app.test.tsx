@@ -82,6 +82,7 @@ describe("App shell", () => {
         partitions: ["boot"],
       },
       vendor_flash_engines: { mtk_v5: true, mtk_v6: true, unisoc: true },
+      check_firmware_source: "smb://server/share/fw",
       flash_devices: ["DEMO001"],
       flash_adb_devices: [{ serial: "TEST002", model: "Unisoc test" }],
       flash_adb_vendor: "Unisoc",
@@ -103,6 +104,15 @@ describe("App shell", () => {
       await user.click(
         dialog.getByRole("button", { name: "Detect tools and devices" }),
       );
+      await user.type(
+        dialog.getByLabelText("Firmware folder or SMB share (optional)"),
+        "smb://server/share/fw",
+      );
+      await user.click(dialog.getByRole("button", { name: "Check folder" }));
+      await dialog.findByText(/Firmware folder is readable/);
+      expect(invoke).toHaveBeenCalledWith("check_firmware_source", {
+        folder: "smb://server/share/fw",
+      });
       await user.selectOptions(
         await dialog.findByLabelText("Vendor package engine"),
         "unisoc",
@@ -135,6 +145,7 @@ describe("App shell", () => {
         product: "demo",
         rebootAfter: false,
         chinese: false,
+        sourceFolder: "smb://server/share/fw",
       });
       const rebootDevice = dialog.getByLabelText("Device to reboot");
       await user.selectOptions(rebootDevice, "fastboot:DEMO001");
