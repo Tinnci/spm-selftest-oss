@@ -14,6 +14,12 @@ pub struct DownloadedFirmware {
     path: PathBuf,
     bytes: u64,
     sha256: String,
+    #[serde(default)]
+    cached: bool,
+    #[serde(default)]
+    mtime_high: u32,
+    #[serde(default)]
+    mtime_low: u32,
 }
 
 #[cfg(windows)]
@@ -43,14 +49,18 @@ pub async fn download_firmware(
     folder: Option<String>,
     firmware_name: Option<String>,
     path: Option<String>,
+    use_cache: Option<bool>,
     progress: Channel<DownloadProgress>,
 ) -> Result<Option<DownloadedFirmware>, String> {
     #[cfg(windows)]
     {
+        use spm_selftest::flash_core::cache::{self, CacheEntry, CacheLogEvent};
+        use std::time::Instant;
         use tauri_plugin_dialog::DialogExt;
 
         let python =
             interpreter().ok_or("The configured Windows Python runtime is unavailable.")?;
+        let auto_cache = use_cache.unwrap_or(path.is_some());
         let (folder, firmware_name) = match (path, folder, firmware_name) {
             (Some(path), None, None) => {
                 let path = spm_selftest::flash_core::resolve::normalize_path(&path)?;
@@ -84,6 +94,90 @@ pub async fn download_firmware(
         {
             return Err("Choose a PAC, image, ZIP, XML, or scatter file.".into());
         }
+        let source = folder.join(name);
+        let source_str = source.to_string_lossy().into_owned();
+        if auto_cache && cache::load_cache_config().enabled {
+            let stat_started = Instant::now();
+            let stat = stat_remote(python.clone(), source.clone()).await?;
+            let stat_ms = stat_started.elapsed().as_millis() as u64;
+            cache::log_event(CacheLogEvent {
+                timestamp: cache::now_iso(),
+                event: "stat_ok".into(),
+                key: None,
+                source_path: Some(source_str.clone()),
+                bytes: Some(stat.bytes),
+                duration_ms: Some(stat_ms),
+                sha256: None,
+                detail: Some("python_download --stat-only".into()),
+            });
+            let key = cache::compute_cache_key(
+                "download",
+                &source_str,
+                stat.bytes,
+                stat.mtime_high,
+                stat.mtime_low,
+            );
+            if let Some(hit) = cache::lookup_entry(&key) {
+                let _ = progress.send(DownloadProgress {
+                    bytes: hit.source_size,
+                    total: hit.source_size,
+                });
+                return Ok(Some(DownloadedFirmware {
+                    path: hit.payload_path,
+                    bytes: hit.source_size,
+                    sha256: hit.sha256.unwrap_or_default(),
+                    cached: true,
+                    mtime_high: hit.source_mtime_high,
+                    mtime_low: hit.source_mtime_low,
+                }));
+            }
+            cache::log_event(CacheLogEvent {
+                timestamp: cache::now_iso(),
+                event: "cache_miss".into(),
+                key: Some(key.clone()),
+                source_path: Some(source_str.clone()),
+                bytes: Some(stat.bytes),
+                duration_ms: None,
+                sha256: None,
+                detail: Some("download".into()),
+            });
+            let (root, partial_dir) = cache::prepare_partial_dir(&key, stat.bytes)?;
+            let target = partial_dir.join("payload").join(name);
+            let dl_started = Instant::now();
+            let result = copy(python, source, target, progress).await?;
+            let dl_ms = dl_started.elapsed().as_millis() as u64;
+            let now = cache::now_iso();
+            let committed = cache::commit_entry(
+                &root,
+                &partial_dir,
+                CacheEntry {
+                    key,
+                    kind: "download".into(),
+                    source_path: source_str,
+                    file_name: name.to_string_lossy().into_owned(),
+                    payload_path: result.path.clone(),
+                    source_size: result.bytes,
+                    source_mtime_high: result.mtime_high,
+                    source_mtime_low: result.mtime_low,
+                    cached_bytes: result.bytes,
+                    sha256: Some(result.sha256.clone()),
+                    verified: true,
+                    pinned: false,
+                    created_at: now.clone(),
+                    last_used_at: now,
+                    hits: 0,
+                },
+                dl_ms,
+            )?;
+            return Ok(Some(DownloadedFirmware {
+                path: committed.payload_path,
+                bytes: committed.source_size,
+                sha256: committed.sha256.unwrap_or_default(),
+                cached: false,
+                mtime_high: committed.source_mtime_high,
+                mtime_low: committed.source_mtime_low,
+            }));
+        }
         let (send, receive) = tokio::sync::oneshot::channel();
         app.dialog()
             .file()
@@ -101,13 +195,11 @@ pub async fn download_firmware(
         if target.exists() {
             return Err("A file with this name already exists in the download folder.".into());
         }
-        copy(python, folder.join(name), target, progress)
-            .await
-            .map(Some)
+        copy(python, source, target, progress).await.map(Some)
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, folder, firmware_name, path, progress);
+        let _ = (app, folder, firmware_name, path, use_cache, progress);
         Err("The integrated Windows firmware downloader is unavailable on this platform.".into())
     }
 }
@@ -153,6 +245,71 @@ fn accepts_firmware_subfolders_but_rejects_siblings_and_parent_traversal() {
         root,
         Path::new(r"\\other\share\Publish\V06")
     ));
+}
+
+#[cfg(windows)]
+#[derive(Deserialize)]
+struct RemoteStat {
+    bytes: u64,
+    mtime_high: u32,
+    mtime_low: u32,
+}
+
+#[cfg(windows)]
+async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, String> {
+    use std::{os::windows::process::CommandExt, process::Stdio};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum StatEvent {
+        Stat(RemoteStat),
+        Error { message: String },
+    }
+
+    let mut command = std::process::Command::new(python);
+    command
+        .creation_flags(0x0800_0000)
+        .args([
+            "-I",
+            "-S",
+            "-X",
+            "utf8",
+            "-c",
+            include_str!("python_download.py"),
+            "--stat-only",
+        ])
+        .arg(source)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("Could not start the firmware stat helper: {error}"))?;
+    let output = child
+        .stdout
+        .take()
+        .ok_or("Downloader stat output is unavailable.")?;
+    let mut lines = BufReader::new(output).lines();
+    let mut stat = None;
+    let mut failure = None;
+    while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
+        match serde_json::from_str::<StatEvent>(&line).map_err(|error| error.to_string())? {
+            StatEvent::Stat(info) => stat = Some(info),
+            StatEvent::Error { message } => failure = Some(message),
+        }
+    }
+    if child
+        .wait()
+        .await
+        .map_err(|error| error.to_string())?
+        .success()
+        && let Some(stat) = stat
+    {
+        return Ok(stat);
+    }
+    Err(failure.unwrap_or_else(|| "Firmware stat helper exited without metadata.".into()))
 }
 
 #[cfg(windows)]

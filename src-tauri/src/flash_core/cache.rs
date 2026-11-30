@@ -1,0 +1,595 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::self_test;
+
+const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+const DEFAULT_MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FirmwareCacheConfig {
+    pub enabled: bool,
+    pub cache_dir: Option<PathBuf>,
+    pub max_bytes: u64,
+    pub min_free_bytes: u64,
+}
+
+impl Default for FirmwareCacheConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            cache_dir: None,
+            max_bytes: DEFAULT_MAX_BYTES,
+            min_free_bytes: DEFAULT_MIN_FREE_BYTES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheEntry {
+    pub key: String,
+    pub kind: String,
+    pub source_path: String,
+    pub file_name: String,
+    pub payload_path: PathBuf,
+    pub source_size: u64,
+    pub source_mtime_high: u32,
+    pub source_mtime_low: u32,
+    pub cached_bytes: u64,
+    pub sha256: Option<String>,
+    pub verified: bool,
+    pub pinned: bool,
+    pub created_at: String,
+    pub last_used_at: String,
+    pub hits: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheLogEvent {
+    pub timestamp: String,
+    pub event: String,
+    pub key: Option<String>,
+    pub source_path: Option<String>,
+    pub bytes: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub sha256: Option<String>,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FirmwareCacheOverview {
+    pub config: FirmwareCacheConfig,
+    pub resolved_dir: PathBuf,
+    pub used_bytes: u64,
+    pub entry_count: usize,
+    pub entries: Vec<CacheEntry>,
+    pub log_path: PathBuf,
+    pub recent_logs: Vec<CacheLogEvent>,
+}
+
+pub fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+pub fn config_file_path() -> Result<PathBuf, String> {
+    let dir = self_test::data_dir().map_err(|error| {
+        error
+            .message
+            .unwrap_or_else(|| format!("Storage error: {}", error.code))
+    })?;
+    Ok(dir.join("flash-cache-config.json"))
+}
+
+pub fn load_cache_config_from(path: &Path) -> FirmwareCacheConfig {
+    let Ok(bytes) = fs::read(path) else {
+        return FirmwareCacheConfig::default();
+    };
+    if bytes.is_empty() {
+        return FirmwareCacheConfig::default();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_cache_config_to(path: &Path, config: &FirmwareCacheConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
+    fs::write(&tmp, json).map_err(|error| error.to_string())?;
+    fs::rename(&tmp, path).map_err(|error| error.to_string())
+}
+
+pub fn load_cache_config() -> FirmwareCacheConfig {
+    config_file_path()
+        .map(|path| load_cache_config_from(&path))
+        .unwrap_or_default()
+}
+
+pub fn save_cache_config(config: &FirmwareCacheConfig) -> Result<(), String> {
+    let path = config_file_path()?;
+    save_cache_config_to(&path, config)
+}
+
+pub fn resolve_cache_dir(config: &FirmwareCacheConfig) -> Result<PathBuf, String> {
+    if let Some(custom) = config.cache_dir.as_ref()
+        && custom.is_absolute()
+        && !custom.as_os_str().is_empty()
+    {
+        return Ok(custom.clone());
+    }
+    let dir = self_test::data_dir().map_err(|error| {
+        error
+            .message
+            .unwrap_or_else(|| format!("Storage error: {}", error.code))
+    })?;
+    Ok(dir.join("firmware-cache"))
+}
+
+pub fn log_file_path(root: &Path) -> PathBuf {
+    root.join("firmware-cache.jsonl")
+}
+
+pub fn append_log(root: &Path, event: CacheLogEvent) {
+    if fs::create_dir_all(root).is_err() {
+        return;
+    }
+    let path = log_file_path(root);
+    if let Ok(meta) = fs::metadata(&path)
+        && meta.len() >= MAX_LOG_BYTES
+    {
+        let prev = root.join("firmware-cache.prev.jsonl");
+        let _ = fs::remove_file(&prev);
+        let _ = fs::rename(&path, &prev);
+    }
+    let Ok(line) = serde_json::to_string(&event) else {
+        return;
+    };
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+pub fn read_recent_logs(root: &Path, limit: usize) -> Vec<CacheLogEvent> {
+    let path = log_file_path(root);
+    let Ok(file) = File::open(&path) else {
+        return Vec::new();
+    };
+    let reader = BufReader::new(file);
+    let mut events = Vec::new();
+    for line in reader.lines().map_while(Result::ok) {
+        if let Ok(parsed) = serde_json::from_str::<CacheLogEvent>(&line) {
+            events.push(parsed);
+        }
+    }
+    events.reverse();
+    events.truncate(limit);
+    events
+}
+
+pub fn compute_cache_key(
+    kind: &str,
+    source: &str,
+    size: u64,
+    mtime_high: u32,
+    mtime_low: u32,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!(
+        "{kind}|{}|{size}|{mtime_high}|{mtime_low}",
+        source.to_ascii_lowercase()
+    ));
+    let digest = hasher.finalize();
+    digest[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub fn dir_size_bytes(path: &Path) -> u64 {
+    if path.is_file() {
+        return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    }
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0_u64;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let entry_path = entry.path();
+        if kind.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&entry_path));
+        } else if kind.is_file() {
+            total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+        }
+    }
+    total
+}
+
+#[cfg(windows)]
+pub fn available_disk_bytes(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    let probe = path.ancestors().find(|ancestor| ancestor.exists())?;
+    let wide: Vec<u16> = probe.as_os_str().encode_wide().chain([0]).collect();
+    let mut free_for_caller = 0_u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_for_caller,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then_some(free_for_caller)
+}
+
+#[cfg(not(windows))]
+pub fn available_disk_bytes(_path: &Path) -> Option<u64> {
+    None
+}
+
+fn entries_dir(root: &Path) -> PathBuf {
+    root.join("entries")
+}
+
+fn index_file_path(root: &Path) -> PathBuf {
+    root.join("index.json")
+}
+
+pub fn load_index_from(root: &Path) -> Vec<CacheEntry> {
+    let path = index_file_path(root);
+    let Ok(bytes) = fs::read(&path) else {
+        return Vec::new();
+    };
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_index_to(root: &Path, entries: &[CacheEntry]) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let path = index_file_path(root);
+    let tmp = root.join("index.json.tmp");
+    let json = serde_json::to_vec_pretty(entries).map_err(|error| error.to_string())?;
+    fs::write(&tmp, json).map_err(|error| error.to_string())?;
+    fs::rename(&tmp, &path).map_err(|error| error.to_string())
+}
+
+pub fn sweep_stale_entries_in(root: &Path) -> usize {
+    let dir = entries_dir(root);
+    let Ok(items) = fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut removed = 0_usize;
+    for item in items.flatten() {
+        let Ok(kind) = item.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        let path = item.path();
+        let name = item.file_name().to_string_lossy().into_owned();
+        if (name.ends_with(".partial") || !path.join(".ready").is_file())
+            && fs::remove_dir_all(&path).is_ok()
+        {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        append_log(
+            root,
+            CacheLogEvent {
+                timestamp: now_iso(),
+                event: "sweep".into(),
+                key: None,
+                source_path: None,
+                bytes: None,
+                duration_ms: None,
+                sha256: None,
+                detail: Some(format!("Removed {removed} incomplete cache directories")),
+            },
+        );
+    }
+    removed
+}
+
+fn live_entries(root: &Path, raw: Vec<CacheEntry>) -> Vec<CacheEntry> {
+    let dir = entries_dir(root);
+    raw.into_iter()
+        .filter(|entry| {
+            dir.join(&entry.key).join(".ready").is_file() && entry.payload_path.exists()
+        })
+        .collect()
+}
+
+pub fn evict_to_budget_in(
+    root: &Path,
+    incoming_bytes: u64,
+    config: &FirmwareCacheConfig,
+) -> Result<Vec<String>, String> {
+    let mut entries = live_entries(root, load_index_from(root));
+    let mut used: u64 = entries.iter().map(|entry| entry.cached_bytes).sum();
+    let mut evicted = Vec::new();
+    let dir = entries_dir(root);
+
+    loop {
+        let over_quota =
+            config.max_bytes > 0 && used.saturating_add(incoming_bytes) > config.max_bytes;
+        let low_disk = available_disk_bytes(root)
+            .is_some_and(|free| free < incoming_bytes.saturating_add(config.min_free_bytes));
+        if !over_quota && !low_disk {
+            break;
+        }
+        let candidate_idx = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.pinned)
+            .min_by(|(_, left), (_, right)| left.last_used_at.cmp(&right.last_used_at))
+            .map(|(idx, _)| idx);
+        let Some(idx) = candidate_idx else {
+            if low_disk {
+                return Err("Insufficient free disk space for firmware cache.".into());
+            }
+            break;
+        };
+        let removed = entries.remove(idx);
+        used = used.saturating_sub(removed.cached_bytes);
+        let _ = fs::remove_dir_all(dir.join(&removed.key));
+        evicted.push(removed.key.clone());
+        append_log(
+            root,
+            CacheLogEvent {
+                timestamp: now_iso(),
+                event: "evict".into(),
+                key: Some(removed.key),
+                source_path: Some(removed.source_path),
+                bytes: Some(removed.cached_bytes),
+                duration_ms: None,
+                sha256: removed.sha256,
+                detail: Some(if low_disk {
+                    "Evicted for low disk space".into()
+                } else {
+                    "Evicted by LRU quota".into()
+                }),
+            },
+        );
+    }
+
+    save_index_to(root, &entries)?;
+    Ok(evicted)
+}
+
+pub fn lookup_entry_in(root: &Path, key: &str) -> Option<CacheEntry> {
+    let mut entries = live_entries(root, load_index_from(root));
+    let idx = entries.iter().position(|entry| entry.key == key)?;
+    entries[idx].hits = entries[idx].hits.saturating_add(1);
+    entries[idx].last_used_at = now_iso();
+    let hit = entries[idx].clone();
+    let _ = save_index_to(root, &entries);
+    append_log(
+        root,
+        CacheLogEvent {
+            timestamp: now_iso(),
+            event: "cache_hit".into(),
+            key: Some(hit.key.clone()),
+            source_path: Some(hit.source_path.clone()),
+            bytes: Some(hit.cached_bytes),
+            duration_ms: None,
+            sha256: hit.sha256.clone(),
+            detail: Some(hit.kind.clone()),
+        },
+    );
+    Some(hit)
+}
+
+pub fn prepare_partial_dir_in(
+    root: &Path,
+    key: &str,
+    incoming_bytes: u64,
+    config: &FirmwareCacheConfig,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(entries_dir(root)).map_err(|error| error.to_string())?;
+    let _ = sweep_stale_entries_in(root);
+    let _ = evict_to_budget_in(root, incoming_bytes, config)?;
+    let partial = entries_dir(root).join(format!("{key}.partial"));
+    if partial.exists() {
+        fs::remove_dir_all(&partial).map_err(|error| error.to_string())?;
+    }
+    fs::create_dir_all(partial.join("payload")).map_err(|error| error.to_string())?;
+    Ok(partial)
+}
+
+pub fn commit_entry_in(
+    root: &Path,
+    partial_dir: &Path,
+    mut entry: CacheEntry,
+    duration_ms: u64,
+) -> Result<CacheEntry, String> {
+    let final_dir = entries_dir(root).join(&entry.key);
+    if final_dir.exists() {
+        fs::remove_dir_all(&final_dir).map_err(|error| error.to_string())?;
+    }
+    fs::rename(partial_dir, &final_dir).map_err(|error| error.to_string())?;
+    fs::write(final_dir.join(".ready"), b"ok").map_err(|error| error.to_string())?;
+    if let Ok(rel) = entry.payload_path.strip_prefix(partial_dir) {
+        entry.payload_path = final_dir.join(rel);
+    } else {
+        entry.payload_path = final_dir.join("payload");
+    }
+    let mut entries = live_entries(root, load_index_from(root));
+    entries.retain(|existing| existing.key != entry.key);
+    entries.insert(0, entry.clone());
+    save_index_to(root, &entries)?;
+    append_log(
+        root,
+        CacheLogEvent {
+            timestamp: now_iso(),
+            event: "cache_commit".into(),
+            key: Some(entry.key.clone()),
+            source_path: Some(entry.source_path.clone()),
+            bytes: Some(entry.cached_bytes),
+            duration_ms: Some(duration_ms),
+            sha256: entry.sha256.clone(),
+            detail: Some(entry.kind.clone()),
+        },
+    );
+    Ok(entry)
+}
+
+pub fn lookup_entry(key: &str) -> Option<CacheEntry> {
+    let config = load_cache_config();
+    if !config.enabled {
+        return None;
+    }
+    let root = resolve_cache_dir(&config).ok()?;
+    lookup_entry_in(&root, key)
+}
+
+pub fn prepare_partial_dir(key: &str, incoming_bytes: u64) -> Result<(PathBuf, PathBuf), String> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config)?;
+    let partial = prepare_partial_dir_in(&root, key, incoming_bytes, &config)?;
+    Ok((root, partial))
+}
+
+pub fn commit_entry(
+    root: &Path,
+    partial_dir: &Path,
+    entry: CacheEntry,
+    duration_ms: u64,
+) -> Result<CacheEntry, String> {
+    commit_entry_in(root, partial_dir, entry, duration_ms)
+}
+
+pub fn log_event(event: CacheLogEvent) {
+    let config = load_cache_config();
+    if let Ok(root) = resolve_cache_dir(&config) {
+        append_log(&root, event);
+    }
+}
+
+pub fn cache_overview() -> Result<FirmwareCacheOverview, String> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config)?;
+    let _ = sweep_stale_entries_in(&root);
+    let mut entries = live_entries(&root, load_index_from(&root));
+    entries.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
+    let _ = save_index_to(&root, &entries);
+    let used_bytes = entries.iter().map(|entry| entry.cached_bytes).sum();
+    let entry_count = entries.len();
+    let log_path = log_file_path(&root);
+    let recent_logs = read_recent_logs(&root, 40);
+    Ok(FirmwareCacheOverview {
+        config,
+        resolved_dir: root,
+        used_bytes,
+        entry_count,
+        entries,
+        log_path,
+        recent_logs,
+    })
+}
+
+pub fn update_cache_config(
+    enabled: bool,
+    cache_dir: Option<String>,
+    max_gb: u64,
+) -> Result<FirmwareCacheOverview, String> {
+    let mut config = load_cache_config();
+    config.enabled = enabled;
+    config.cache_dir = cache_dir
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    if let Some(dir) = config.cache_dir.as_ref()
+        && !dir.is_absolute()
+    {
+        return Err("Choose an absolute cache directory path.".into());
+    }
+    config.max_bytes = max_gb.max(1).saturating_mul(1024 * 1024 * 1024);
+    save_cache_config(&config)?;
+    let root = resolve_cache_dir(&config)?;
+    let _ = evict_to_budget_in(&root, 0, &config);
+    cache_overview()
+}
+
+pub fn set_entry_pinned(key: &str, pinned: bool) -> Result<FirmwareCacheOverview, String> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config)?;
+    let mut entries = live_entries(&root, load_index_from(&root));
+    let Some(entry) = entries.iter_mut().find(|item| item.key == key) else {
+        return Err("Cache entry not found.".into());
+    };
+    entry.pinned = pinned;
+    save_index_to(&root, &entries)?;
+    cache_overview()
+}
+
+pub fn delete_entry(key: &str) -> Result<FirmwareCacheOverview, String> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config)?;
+    let mut entries = live_entries(&root, load_index_from(&root));
+    entries.retain(|item| item.key != key);
+    let _ = fs::remove_dir_all(entries_dir(&root).join(key));
+    save_index_to(&root, &entries)?;
+    append_log(
+        &root,
+        CacheLogEvent {
+            timestamp: now_iso(),
+            event: "delete".into(),
+            key: Some(key.to_owned()),
+            source_path: None,
+            bytes: None,
+            duration_ms: None,
+            sha256: None,
+            detail: Some("Deleted manually".into()),
+        },
+    );
+    cache_overview()
+}
+
+pub fn clear_cache(include_pinned: bool) -> Result<FirmwareCacheOverview, String> {
+    let config = load_cache_config();
+    let root = resolve_cache_dir(&config)?;
+    let entries = live_entries(&root, load_index_from(&root));
+    let mut kept = Vec::new();
+    let mut cleared = 0_usize;
+    for entry in entries {
+        if entry.pinned && !include_pinned {
+            kept.push(entry);
+        } else {
+            let _ = fs::remove_dir_all(entries_dir(&root).join(&entry.key));
+            cleared += 1;
+        }
+    }
+    save_index_to(&root, &kept)?;
+    append_log(
+        &root,
+        CacheLogEvent {
+            timestamp: now_iso(),
+            event: "clear".into(),
+            key: None,
+            source_path: None,
+            bytes: None,
+            duration_ms: None,
+            sha256: None,
+            detail: Some(format!("Cleared {cleared} cache entries")),
+        },
+    );
+    cache_overview()
+}

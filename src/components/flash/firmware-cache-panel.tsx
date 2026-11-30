@@ -1,0 +1,354 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  FileText,
+  FolderOpen,
+  HardDrive,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Trash2,
+  Zap,
+} from "lucide-react";
+import {
+  clearFirmwareCache,
+  deleteFirmwareCacheEntry,
+  getFirmwareCacheOverview,
+  pickFlashPath,
+  pinFirmwareCacheEntry,
+  updateFirmwareCacheConfig,
+  type FirmwareCacheOverview,
+} from "@/api/flash";
+import { revealPath } from "@/api/shell";
+import { t } from "@/i18n";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
+
+const GIB = 1024 * 1024 * 1024;
+const SIZE_OPTIONS_GB = [10, 20, 50, 100];
+const selectClass =
+  "h-8 rounded-md border border-input bg-background px-2 text-xs";
+
+function formatBytes(bytes: number): string {
+  if (bytes >= GIB) return `${(bytes / GIB).toFixed(2)} GB`;
+  const mib = 1024 * 1024;
+  if (bytes >= mib) return `${(bytes / mib).toFixed(1)} MB`;
+  const kib = 1024;
+  if (bytes >= kib) return `${(bytes / kib).toFixed(0)} KB`;
+  return `${bytes} B`;
+}
+
+function formatDuration(ms: number): string {
+  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${ms}ms`;
+}
+
+export function FirmwareCachePanel({
+  disabled = false,
+  onUsePath,
+}: {
+  disabled?: boolean;
+  onUsePath?: (path: string) => void;
+}) {
+  const [overview, setOverview] = useState<FirmwareCacheOverview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
+  const [status, setStatus] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setOverview(await getFirmwareCacheOverview());
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  if (!overview) {
+    return null;
+  }
+
+  const maxGb = Math.max(1, Math.round(overview.config.maxBytes / GIB));
+  const usedPercent = Math.min(
+    100,
+    Math.round(
+      (overview.usedBytes / Math.max(1, overview.config.maxBytes)) * 100,
+    ),
+  );
+  const effectiveBusy = disabled || busy;
+
+  async function runAction(action: () => Promise<FirmwareCacheOverview>) {
+    setBusy(true);
+    setStatus("");
+    try {
+      setOverview(await action());
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBrowseDir() {
+    const picked = await pickFlashPath("folder");
+    if (!picked) return;
+    await runAction(() =>
+      updateFirmwareCacheConfig(overview!.config.enabled, picked, maxGb),
+    );
+  }
+
+  return (
+    <div className="grid gap-2.5 rounded-md border p-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 font-medium">
+          <HardDrive aria-hidden="true" size={14} />
+          <span>{t("flashCache.title")}</span>
+          <Badge variant="outline">
+            {formatBytes(overview.usedBytes)} / {maxGb} GB · {usedPercent}%
+          </Badge>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-xs">
+            <input
+              type="checkbox"
+              checked={overview.config.enabled}
+              disabled={effectiveBusy}
+              onChange={(event) =>
+                void runAction(() =>
+                  updateFirmwareCacheConfig(
+                    event.target.checked,
+                    overview.config.cacheDir,
+                    maxGb,
+                  ),
+                )
+              }
+            />
+            {t("flashCache.enabled")}
+          </label>
+          <select
+            className={selectClass}
+            aria-label={t("flashCache.maxSize")}
+            value={maxGb}
+            disabled={effectiveBusy}
+            onChange={(event) =>
+              void runAction(() =>
+                updateFirmwareCacheConfig(
+                  overview.config.enabled,
+                  overview.config.cacheDir,
+                  Number(event.target.value),
+                ),
+              )
+            }
+          >
+            {SIZE_OPTIONS_GB.map((gb) => (
+              <option key={gb} value={gb}>
+                {gb} GB
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      <Progress value={usedPercent} className="h-1.5" />
+
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <span
+          className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1 font-mono"
+          title={overview.resolvedDir}
+        >
+          {overview.resolvedDir}
+        </span>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={effectiveBusy}
+          onClick={() => void handleBrowseDir()}
+        >
+          <FolderOpen aria-hidden="true" size={13} />
+          {t("flashCache.browseDir")}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={effectiveBusy}
+          onClick={() => void revealPath(overview.resolvedDir).catch(() => {})}
+        >
+          {t("flashCache.openDir")}
+        </Button>
+        {overview.config.cacheDir && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={effectiveBusy}
+            onClick={() =>
+              void runAction(() =>
+                updateFirmwareCacheConfig(overview.config.enabled, null, maxGb),
+              )
+            }
+          >
+            <RotateCcw aria-hidden="true" size={13} />
+            {t("flashCache.resetDir")}
+          </Button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={effectiveBusy}
+            onClick={() => setLogsOpen((current) => !current)}
+          >
+            <FileText aria-hidden="true" size={13} />
+            {t("flashCache.logs")} ({overview.recentLogs.length})
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={effectiveBusy}
+            onClick={() => void revealPath(overview.logPath).catch(() => {})}
+          >
+            {t("flashCache.openLog")}
+          </Button>
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={effectiveBusy || overview.entryCount === 0}
+          onClick={() => void runAction(() => clearFirmwareCache(false))}
+        >
+          <Trash2 aria-hidden="true" size={13} />
+          {t("flashCache.clear")}
+        </Button>
+      </div>
+
+      {overview.entries.length === 0 ? (
+        <p className="text-xs text-muted-foreground">{t("flashCache.empty")}</p>
+      ) : (
+        <ul className="max-h-44 space-y-1 overflow-auto">
+          {overview.entries.map((entry) => {
+            const tooltip = entry.sha256
+              ? `${entry.sourcePath} · SHA-256: ${entry.sha256.slice(0, 12)}`
+              : entry.sourcePath;
+            return (
+              <li
+                key={entry.key}
+                className="flex items-center justify-between gap-2 rounded border px-2 py-1 text-xs"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="outline">
+                      {t(
+                        entry.kind === "extracted"
+                          ? "flashCache.kind.extracted"
+                          : "flashCache.kind.download",
+                      )}
+                    </Badge>
+                    {entry.pinned && (
+                      <Badge variant="secondary">
+                        {t("flashCache.pinned")}
+                      </Badge>
+                    )}
+                    <span className="truncate font-medium" title={tooltip}>
+                      {entry.fileName}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground">
+                      {formatBytes(entry.cachedBytes)} · {entry.hits}{" "}
+                      {t("flashCache.hits")}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  {onUsePath && entry.kind === "download" && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={effectiveBusy}
+                      title={t("flashCache.useCached")}
+                      onClick={() => onUsePath(entry.payloadPath)}
+                    >
+                      <Zap aria-hidden="true" size={13} />
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={effectiveBusy}
+                    title={
+                      entry.pinned ? t("flashCache.unpin") : t("flashCache.pin")
+                    }
+                    onClick={() =>
+                      void runAction(() =>
+                        pinFirmwareCacheEntry(entry.key, !entry.pinned),
+                      )
+                    }
+                  >
+                    {entry.pinned ? (
+                      <PinOff aria-hidden="true" size={13} />
+                    ) : (
+                      <Pin aria-hidden="true" size={13} />
+                    )}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={effectiveBusy}
+                    title={t("flashCache.delete")}
+                    onClick={() =>
+                      void runAction(() => deleteFirmwareCacheEntry(entry.key))
+                    }
+                  >
+                    <Trash2 aria-hidden="true" size={13} />
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {logsOpen && (
+        <div className="max-h-40 space-y-1 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px]">
+          {overview.recentLogs.length === 0 ? (
+            <p className="text-muted-foreground">{t("flashCache.logsEmpty")}</p>
+          ) : (
+            overview.recentLogs.map((log, index) => (
+              <div
+                key={`${log.timestamp}-${index}`}
+                className="flex items-center gap-1.5 truncate"
+              >
+                <span className="shrink-0 text-muted-foreground">
+                  {log.timestamp.slice(11, 19)}
+                </span>
+                <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                  {log.event}
+                </Badge>
+                {log.bytes !== null && (
+                  <span className="shrink-0">{formatBytes(log.bytes)}</span>
+                )}
+                {log.durationMs !== null && (
+                  <span className="shrink-0 text-muted-foreground">
+                    {formatDuration(log.durationMs)}
+                  </span>
+                )}
+                <span className="min-w-0 truncate text-muted-foreground">
+                  {log.detail ?? log.sourcePath ?? log.key ?? ""}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {status && (
+        <p role="status" className="text-xs text-destructive">
+          {status}
+        </p>
+      )}
+    </div>
+  );
+}

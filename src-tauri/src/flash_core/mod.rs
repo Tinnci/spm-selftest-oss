@@ -1,3 +1,4 @@
+pub mod cache;
 pub mod execute;
 pub mod history;
 pub mod ports;
@@ -6,6 +7,7 @@ pub mod targets;
 pub mod tools;
 pub mod types;
 
+pub use cache::{CacheEntry, CacheLogEvent, FirmwareCacheConfig, FirmwareCacheOverview};
 pub use execute::{execute_batch, execute_version};
 pub use ports::{list_com_ports, parse_dos_com_ports, parse_pnputil_ports};
 pub use resolve::{
@@ -552,6 +554,103 @@ Class Name:                 Ports
                 (FlashToolKind::Fastboot, fb_path),
             ]
         );
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn firmware_cache_commits_hits_evicts_lru_and_logs_jsonl() {
+        use crate::flash_core::cache::{
+            CacheEntry, FirmwareCacheConfig, commit_entry_in, compute_cache_key, lookup_entry_in,
+            prepare_partial_dir_in, read_recent_logs, sweep_stale_entries_in,
+        };
+
+        let base = std::env::temp_dir().join(format!("spm-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let key1 = compute_cache_key("download", r"\\nas\Share\build1.zip", 100, 1, 2);
+        let key2 = compute_cache_key("download", r"\\nas\Share\build2.zip", 100, 1, 3);
+        assert_ne!(key1, key2);
+        assert_eq!(
+            key1,
+            compute_cache_key("download", r"\\NAS\share\build1.zip", 100, 1, 2)
+        );
+
+        let config = FirmwareCacheConfig {
+            enabled: true,
+            cache_dir: Some(base.clone()),
+            max_bytes: 150,
+            min_free_bytes: 0,
+        };
+
+        let partial1 = prepare_partial_dir_in(&base, &key1, 100, &config).unwrap();
+        let file1 = partial1.join("payload").join("build1.zip");
+        fs::write(&file1, vec![1_u8; 100]).unwrap();
+        let committed1 = commit_entry_in(
+            &base,
+            &partial1,
+            CacheEntry {
+                key: key1.clone(),
+                kind: "download".into(),
+                source_path: r"\\nas\Share\build1.zip".into(),
+                file_name: "build1.zip".into(),
+                payload_path: file1,
+                source_size: 100,
+                source_mtime_high: 1,
+                source_mtime_low: 2,
+                cached_bytes: 100,
+                sha256: Some("abc".into()),
+                verified: true,
+                pinned: false,
+                created_at: "2026-11-30T00:00:00Z".into(),
+                last_used_at: "2026-11-30T00:00:00Z".into(),
+                hits: 0,
+            },
+            42,
+        )
+        .unwrap();
+        assert!(committed1.payload_path.is_file());
+
+        let hit1 = lookup_entry_in(&base, &key1).unwrap();
+        assert_eq!(hit1.hits, 1);
+
+        fs::create_dir_all(base.join("entries").join("stale.partial")).unwrap();
+        assert_eq!(sweep_stale_entries_in(&base), 1);
+
+        let partial2 = prepare_partial_dir_in(&base, &key2, 100, &config).unwrap();
+        assert!(lookup_entry_in(&base, &key1).is_none());
+        let file2 = partial2.join("payload").join("build2.zip");
+        fs::write(&file2, vec![2_u8; 100]).unwrap();
+        let _ = commit_entry_in(
+            &base,
+            &partial2,
+            CacheEntry {
+                key: key2.clone(),
+                kind: "download".into(),
+                source_path: r"\\nas\Share\build2.zip".into(),
+                file_name: "build2.zip".into(),
+                payload_path: file2,
+                source_size: 100,
+                source_mtime_high: 1,
+                source_mtime_low: 3,
+                cached_bytes: 100,
+                sha256: Some("def".into()),
+                verified: true,
+                pinned: true,
+                created_at: "2026-11-30T00:01:00Z".into(),
+                last_used_at: "2026-11-30T00:01:00Z".into(),
+                hits: 0,
+            },
+            15,
+        )
+        .unwrap();
+
+        let logs = read_recent_logs(&base, 10);
+        assert!(logs.iter().any(|item| item.event == "cache_commit"));
+        assert!(logs.iter().any(|item| item.event == "cache_hit"));
+        assert!(logs.iter().any(|item| item.event == "evict"));
+        assert!(logs.iter().any(|item| item.event == "sweep"));
 
         fs::remove_dir_all(base).unwrap();
     }

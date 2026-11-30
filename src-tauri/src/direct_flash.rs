@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use spm_selftest::flash_core::{
     self, BatchTargetSpec, ComPortInfo, DirectFlashBatchOptions, DirectFlashBatchResult,
-    DirectFlashOptions, DirectFlashResult, FlashEngine, FlashHistoryEntry, FlashProgressEvent,
-    FlashToolKind, FlashToolsOverview, ResolvedFirmware, TargetDiscovery, ToolConfigureResult,
-    ToolScanResult,
+    DirectFlashOptions, DirectFlashResult, FirmwareCacheOverview, FlashEngine, FlashHistoryEntry,
+    FlashProgressEvent, FlashToolKind, FlashToolsOverview, ResolvedFirmware, TargetDiscovery,
+    ToolConfigureResult, ToolScanResult,
 };
 use tauri::{AppHandle, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -205,6 +205,50 @@ pub async fn flash_tools_reset(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_cache_overview() -> Result<FirmwareCacheOverview, String> {
+    tauri::async_runtime::spawn_blocking(flash_core::cache::cache_overview)
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_cache_update_config(
+    enabled: bool,
+    cache_dir: Option<String>,
+    max_gb: u64,
+) -> Result<FirmwareCacheOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        flash_core::cache::update_cache_config(enabled, cache_dir, max_gb)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_cache_pin_entry(
+    key: String,
+    pinned: bool,
+) -> Result<FirmwareCacheOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || flash_core::cache::set_entry_pinned(&key, pinned))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_cache_delete_entry(key: String) -> Result<FirmwareCacheOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || flash_core::cache::delete_entry(&key))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_cache_clear(include_pinned: bool) -> Result<FirmwareCacheOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || flash_core::cache::clear_cache(include_pinned))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

@@ -52,6 +52,7 @@ export function FirmwareSummaryCard({
   onBrowseToolFile,
   onBrowseToolFolder,
   scanningTools = false,
+  cachedHit = false,
   busy,
 }: {
   resolved: ResolvedFirmware;
@@ -71,6 +72,7 @@ export function FirmwareSummaryCard({
   onBrowseToolFile?: () => void;
   onBrowseToolFolder?: () => void;
   scanningTools?: boolean;
+  cachedHit?: boolean;
   busy: boolean;
 }) {
   return (
@@ -80,6 +82,9 @@ export function FirmwareSummaryCard({
           <Badge variant="secondary">{flashEngineLabel(resolved.engine)}</Badge>
         ) : (
           <Badge variant="outline">{t("directFlash.chooseCandidate")}</Badge>
+        )}
+        {cachedHit && (
+          <Badge variant="secondary">{t("directFlash.cachedBadge")}</Badge>
         )}
         {resolved.isRemote && (
           <Badge variant="outline">{t("directFlash.remoteStaging")}</Badge>

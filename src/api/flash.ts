@@ -2,7 +2,12 @@ import { Channel } from "@tauri-apps/api/core";
 import { call } from "./transport";
 
 export type FirmwareDownloadProgress = { bytes: number; total: number };
-type DownloadedFirmware = { path: string; bytes: number; sha256: string };
+export type DownloadedFirmware = {
+  path: string;
+  bytes: number;
+  sha256: string;
+  cached?: boolean;
+};
 
 export async function firmwareDownloadEnabled(): Promise<boolean> {
   const tools = await call<{ firmware_download?: boolean }>("flash_tools");
@@ -10,7 +15,9 @@ export async function firmwareDownloadEnabled(): Promise<boolean> {
 }
 
 export function downloadFirmware(
-  source: { path: string } | { folder: string; firmwareName: string },
+  source:
+    | { path: string; useCache?: boolean }
+    | { folder: string; firmwareName: string; useCache?: boolean },
   onProgress: (progress: FirmwareDownloadProgress) => void,
 ): Promise<DownloadedFirmware | null> {
   const progress = new Channel<FirmwareDownloadProgress>();
@@ -349,4 +356,85 @@ export function enterDownloadMode(
     ...(mode ? { mode } : {}),
     chinese,
   });
+}
+
+export type FirmwareCacheConfig = {
+  enabled: boolean;
+  cacheDir: string | null;
+  maxBytes: number;
+  minFreeBytes: number;
+};
+
+export type CacheEntry = {
+  key: string;
+  kind: string;
+  sourcePath: string;
+  fileName: string;
+  payloadPath: string;
+  sourceSize: number;
+  sourceMtimeHigh: number;
+  sourceMtimeLow: number;
+  cachedBytes: number;
+  sha256: string | null;
+  verified: boolean;
+  pinned: boolean;
+  createdAt: string;
+  lastUsedAt: string;
+  hits: number;
+};
+
+export type CacheLogEvent = {
+  timestamp: string;
+  event: string;
+  key: string | null;
+  sourcePath: string | null;
+  bytes: number | null;
+  durationMs: number | null;
+  sha256: string | null;
+  detail: string | null;
+};
+
+export type FirmwareCacheOverview = {
+  config: FirmwareCacheConfig;
+  resolvedDir: string;
+  usedBytes: number;
+  entryCount: number;
+  entries: CacheEntry[];
+  logPath: string;
+  recentLogs: CacheLogEvent[];
+};
+
+export function getFirmwareCacheOverview(): Promise<FirmwareCacheOverview> {
+  return call<FirmwareCacheOverview>("flash_cache_overview");
+}
+
+export function updateFirmwareCacheConfig(
+  enabled: boolean,
+  cacheDir: string | null,
+  maxGb: number,
+): Promise<FirmwareCacheOverview> {
+  return call<FirmwareCacheOverview>("flash_cache_update_config", {
+    enabled,
+    cacheDir,
+    maxGb,
+  });
+}
+
+export function pinFirmwareCacheEntry(
+  key: string,
+  pinned: boolean,
+): Promise<FirmwareCacheOverview> {
+  return call<FirmwareCacheOverview>("flash_cache_pin_entry", { key, pinned });
+}
+
+export function deleteFirmwareCacheEntry(
+  key: string,
+): Promise<FirmwareCacheOverview> {
+  return call<FirmwareCacheOverview>("flash_cache_delete_entry", { key });
+}
+
+export function clearFirmwareCache(
+  includePinned: boolean,
+): Promise<FirmwareCacheOverview> {
+  return call<FirmwareCacheOverview>("flash_cache_clear", { includePinned });
 }

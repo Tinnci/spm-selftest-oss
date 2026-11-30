@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{self_test, soc};
 
+use super::cache::{self, CacheEntry, CacheLogEvent};
 use super::ports::{list_com_ports, wait_for_com_port};
 use super::resolve::{
     DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, extract_zip_safely, find_mtk_companion_files,
@@ -472,6 +473,87 @@ fn prepare_local_payload(
     }
 
     if resolved.is_archive {
+        if cache::load_cache_config().enabled
+            && let Ok(meta) = fs::metadata(&local_root)
+        {
+            let size = meta.len();
+            let nanos = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0);
+            let mtime_high = (nanos >> 32) as u32;
+            let mtime_low = nanos as u32;
+            let source_str = local_root.to_string_lossy().into_owned();
+            let key =
+                cache::compute_cache_key("extracted", &source_str, size, mtime_high, mtime_low);
+            if let Some(hit) = cache::lookup_entry(&key)
+                && hit.payload_path.is_dir()
+            {
+                emit_event(
+                    on_progress,
+                    FlashStage::Extracting,
+                    "Using cached extracted firmware…".into(),
+                    None,
+                    None,
+                    None,
+                );
+                return Ok(hit.payload_path);
+            }
+            cache::log_event(CacheLogEvent {
+                timestamp: cache::now_iso(),
+                event: "cache_miss".into(),
+                key: Some(key.clone()),
+                source_path: Some(source_str.clone()),
+                bytes: Some(size),
+                duration_ms: None,
+                sha256: None,
+                detail: Some("extracted".into()),
+            });
+            emit_event(
+                on_progress,
+                FlashStage::Extracting,
+                "Extracting firmware archive…".into(),
+                None,
+                None,
+                None,
+            );
+            let started = Instant::now();
+            let (root, partial_dir) = cache::prepare_partial_dir(&key, size.saturating_mul(2))?;
+            let payload_dir = partial_dir.join("payload");
+            extract_zip_safely(&local_root, &payload_dir)?;
+            let cached_bytes = cache::dir_size_bytes(&payload_dir);
+            let file_name = local_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("archive.zip")
+                .to_owned();
+            let now = cache::now_iso();
+            let committed = cache::commit_entry(
+                &root,
+                &partial_dir,
+                CacheEntry {
+                    key,
+                    kind: "extracted".into(),
+                    source_path: source_str,
+                    file_name,
+                    payload_path: payload_dir,
+                    source_size: size,
+                    source_mtime_high: mtime_high,
+                    source_mtime_low: mtime_low,
+                    cached_bytes,
+                    sha256: None,
+                    verified: true,
+                    pinned: false,
+                    created_at: now.clone(),
+                    last_used_at: now,
+                    hits: 0,
+                },
+                started.elapsed().as_millis() as u64,
+            )?;
+            return Ok(committed.payload_path);
+        }
         emit_event(
             on_progress,
             FlashStage::Extracting,

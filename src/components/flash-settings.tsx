@@ -10,6 +10,7 @@ import {
   type VendorEngines,
 } from "@/components/vendor-flash-panel";
 import { FlashToolsPanel } from "@/components/flash/flash-tools-panel";
+import { FirmwareCachePanel } from "@/components/flash/firmware-cache-panel";
 import { Input } from "@/components/ui/input";
 
 type Tools = {
@@ -258,6 +259,14 @@ export function FlashSettings({
           toolsRevision={toolsRevision}
           disabled={busy || vendorBusy || collecting}
           onChanged={() => void run(detect)}
+        />
+        <FirmwareCachePanel
+          disabled={busy || vendorBusy || collecting}
+          onUsePath={
+            onOpenDirectFlash
+              ? (cachedPath) => onOpenDirectFlash(cachedPath)
+              : undefined
+          }
         />
         <div className="flex flex-wrap items-center gap-2">
           {onOpenDirectFlash && (

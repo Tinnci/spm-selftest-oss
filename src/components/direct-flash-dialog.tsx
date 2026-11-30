@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ClipboardPaste,
+  Download,
   FileArchive,
   FolderOpen,
   History,
@@ -105,6 +106,7 @@ export function DirectFlashDialog({
   const [resolving, setResolving] = useState(false);
   const [canDownload, setCanDownload] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [cachedHit, setCachedHit] = useState(false);
   const [downloadProgress, setDownloadProgress] =
     useState<FirmwareDownloadProgress>();
   const [resolved, setResolved] = useState<ResolvedFirmware | null>(null);
@@ -245,16 +247,25 @@ export function DirectFlashDialog({
 
   async function downloadAndInspect() {
     setDownloading(true);
+    setCachedHit(false);
     setStatus("");
     try {
       const downloaded = await downloadFirmware(
-        { path: path.trim() },
+        { path: path.trim(), useCache: true },
         setDownloadProgress,
       );
       if (!downloaded) return;
       setPath(downloaded.path);
       setCandidate("");
+      setCachedHit(Boolean(downloaded.cached));
       await inspect(downloaded.path);
+      if (downloaded.cached) {
+        setStatus(
+          t("directFlash.cacheHit", {
+            file: downloaded.path.split(/[\\/]/).pop() ?? downloaded.path,
+          }),
+        );
+      }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error));
     } finally {
@@ -595,7 +606,14 @@ export function DirectFlashDialog({
                     setPath(event.target.value);
                     setResolved(null);
                     setCandidate("");
+                    setCachedHit(false);
                     setStatus("");
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !busy && path.trim()) {
+                      event.preventDefault();
+                      void inspect(path);
+                    }
                   }}
                 />
                 <Button
@@ -635,25 +653,49 @@ export function DirectFlashDialog({
               {t("directFlash.dropZoneHint")}
             </p>
             {showDownload && (
-              <Button
-                variant="outline"
-                className="justify-self-start"
-                disabled={busy}
-                onClick={() => void downloadAndInspect()}
-              >
-                {t("directFlash.downloadAndInspect")}
-              </Button>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+                <span className="text-muted-foreground">
+                  {t("directFlash.downloadCacheHint")}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void downloadAndInspect()}
+                >
+                  <Download aria-hidden="true" size={14} />
+                  {t("directFlash.downloadAndInspect")}
+                </Button>
+              </div>
             )}
             {downloadProgress && (
-              <p role="status" className="text-sm">
-                {downloadProgress.bytes === downloadProgress.total
-                  ? t("flash.verifyingDownloaded")
-                  : t("flash.downloading", {
-                      percent: Math.floor(
-                        (downloadProgress.bytes / downloadProgress.total) * 100,
-                      ),
-                    })}
-              </p>
+              <div className="grid gap-1.5 rounded-md border p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span role="status" className="font-medium">
+                    {downloadProgress.bytes === downloadProgress.total
+                      ? t("flash.verifyingDownloaded")
+                      : t("flash.downloading", {
+                          percent: Math.floor(
+                            (downloadProgress.bytes /
+                              Math.max(1, downloadProgress.total)) *
+                              100,
+                          ),
+                        })}
+                  </span>
+                  <span className="font-mono text-muted-foreground">
+                    {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
+                    {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
+                  </span>
+                </div>
+                <Progress
+                  value={Math.floor(
+                    (downloadProgress.bytes /
+                      Math.max(1, downloadProgress.total)) *
+                      100,
+                  )}
+                  className="h-1.5"
+                />
+              </div>
             )}
             {recentPaths.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -702,6 +744,7 @@ export function DirectFlashDialog({
               onBrowseToolFile={() => void handleBrowseTool("tool")}
               onBrowseToolFolder={() => void handleBrowseTool("folder")}
               scanningTools={scanningTools}
+              cachedHit={cachedHit}
               busy={busy}
             />
           )}

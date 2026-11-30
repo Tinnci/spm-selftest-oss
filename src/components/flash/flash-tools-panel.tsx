@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderOpen, RotateCcw, Search, Wrench } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  CircleDashed,
+  FolderOpen,
+  RotateCcw,
+  Search,
+  Wrench,
+} from "lucide-react";
 import {
   configureFlashToolPath,
   getFlashToolsOverview,
@@ -9,6 +17,7 @@ import {
   type FlashToolKind,
   type FlashToolsOverview,
 } from "@/api/flash";
+import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -102,6 +111,10 @@ export function FlashToolsPanel({
   }
 
   const effectiveBusy = disabled || busy;
+  const readyCount = overview?.tools.filter((item) => item.valid).length ?? 0;
+  const totalCount = overview?.tools.length ?? 0;
+  const hasCustom =
+    overview?.tools.some((item) => item.source === "custom") ?? false;
 
   return (
     <div className="grid gap-2 rounded-md border p-3 text-sm">
@@ -109,6 +122,14 @@ export function FlashToolsPanel({
         <div className="flex items-center gap-2 font-medium">
           <Wrench aria-hidden="true" size={14} />
           <span>{t("flashTools.title")}</span>
+          {overview && (
+            <Badge variant="outline">
+              {t("flashTools.readyCount", {
+                ready: readyCount,
+                total: totalCount,
+              })}
+            </Badge>
+          )}
           {overview?.everythingAvailable && (
             <Badge variant="outline">{t("flashTools.everythingReady")}</Badge>
           )}
@@ -135,7 +156,7 @@ export function FlashToolsPanel({
           <Button
             variant="ghost"
             size="sm"
-            disabled={effectiveBusy}
+            disabled={effectiveBusy || !hasCustom}
             onClick={() => void handleReset()}
           >
             <RotateCcw aria-hidden="true" size={13} />
@@ -152,7 +173,26 @@ export function FlashToolsPanel({
               className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5"
             >
               <div className="flex min-w-0 flex-1 items-center gap-2">
-                <span className="w-24 shrink-0 font-medium">
+                {item.warning ? (
+                  <AlertTriangle
+                    aria-hidden="true"
+                    size={14}
+                    className="shrink-0 text-amber-500"
+                  />
+                ) : item.valid ? (
+                  <CheckCircle2
+                    aria-hidden="true"
+                    size={14}
+                    className="shrink-0 text-emerald-500"
+                  />
+                ) : (
+                  <CircleDashed
+                    aria-hidden="true"
+                    size={14}
+                    className="shrink-0 text-muted-foreground"
+                  />
+                )}
+                <span className="w-20 shrink-0 font-medium">
                   {toolLabel(item.kind)}
                 </span>
                 <Badge variant={item.valid ? "secondary" : "outline"}>
@@ -166,6 +206,17 @@ export function FlashToolsPanel({
                 </span>
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {item.path && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={effectiveBusy}
+                    title={t("flashTools.openPath")}
+                    onClick={() => void revealPath(item.path!).catch(() => {})}
+                  >
+                    <FolderOpen aria-hidden="true" size={13} />
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   size="sm"

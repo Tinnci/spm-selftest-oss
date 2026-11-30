@@ -84,6 +84,20 @@ describe("App shell", () => {
         configPath: null,
         everythingAvailable: false,
       },
+      flash_cache_overview: {
+        config: {
+          enabled: true,
+          cacheDir: null,
+          maxBytes: 21474836480,
+          minFreeBytes: 5368709120,
+        },
+        resolvedDir: "C:\\cache",
+        usedBytes: 0,
+        entryCount: 0,
+        entries: [],
+        logPath: "C:\\cache\\firmware-cache.jsonl",
+        recentLogs: [],
+      },
       flash_tools: {
         fastboot: "fastboot",
         adb: true,

@@ -38,6 +38,20 @@ def source_state(handle):
     return size.value, modified.dwHighDateTime, modified.dwLowDateTime
 
 
+def stat_only(source):
+    generic_read, share_all, open_existing, normal_file = 0x80000000, 7, 3, 128
+    handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, normal_file, None)
+    if handle == c.c_void_p(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        size, high, low = source_state(handle)
+        if size <= 0:
+            raise ValueError("The firmware file is empty.")
+        emit("stat", bytes=size, mtime_high=high, mtime_low=low)
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def download(source, target):
     generic_read, share_all, open_existing, normal_file = 0x80000000, 7, 3, 128
     handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, normal_file, None)
@@ -82,13 +96,23 @@ def download(source, target):
             if part.stat().st_size != total or disk_digest != expected:
                 raise ValueError("The saved file differs from the SMB data stream.")
             os.rename(part, target)
-        emit("result", path=str(target), bytes=written, sha256=expected)
+        emit(
+            "result",
+            path=str(target),
+            bytes=written,
+            sha256=expected,
+            mtime_high=initial[1],
+            mtime_low=initial[2],
+        )
     finally:
         kernel.CloseHandle(handle)
 
 
 try:
-    download(sys.argv[1], Path(sys.argv[2]))
+    if len(sys.argv) >= 3 and sys.argv[1] == "--stat-only":
+        stat_only(sys.argv[2])
+    else:
+        download(sys.argv[1], Path(sys.argv[2]))
 except (OSError, ValueError) as error:
     emit("error", message=str(error))
     sys.exit(1)
