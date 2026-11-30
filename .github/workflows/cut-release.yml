@@ -18,6 +18,11 @@ on:
         required: false
         default: ""
         type: string
+      skip_ci_check:
+        description: "Skip verifying CI passed on HEAD (emergency only)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: cut-release-main
@@ -42,6 +47,37 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+
+      - if: ${{ !inputs.skip_ci_check }}
+        name: Verify CI passed on HEAD
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          HEAD_SHA="$(git rev-parse HEAD)"
+          for attempt in $(seq 1 30); do
+            read -r status conclusion url < <(
+              gh run list --workflow ci.yml --commit "$HEAD_SHA" --limit 1 --json status,conclusion,url \
+                | node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8"))[0]; console.log(r ? `${r.status ?? ""} ${r.conclusion ?? ""} ${r.url ?? ""}` : "missing none -")'
+            )
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                echo "CI passed on $HEAD_SHA ($url)"
+                exit 0
+              fi
+              echo "::error::CI on $HEAD_SHA finished with conclusion=$conclusion ($url)"
+              exit 1
+            fi
+            if [ "$status" = "missing" ]; then
+              if [ "$attempt" -ge 3 ]; then
+                echo "::error::No CI run found for $HEAD_SHA."
+                exit 1
+              fi
+            fi
+            echo "Waiting for CI on $HEAD_SHA (status=$status, attempt=$attempt/30)..."
+            sleep 10
+          done
+          echo "::error::Timed out waiting for CI on $HEAD_SHA ($url)"
+          exit 1
 
       - name: Bump version, commit, tag & trigger release
         env:

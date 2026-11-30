@@ -331,4 +331,11 @@ test("release workflow embeds pinned CPython 3.13.17 on Windows", () => {
   );
   assert.equal(badArch.status, 1);
   assert.match(badArch.stderr, /Usage:/);
+
+  const cutRelease = readFileSync(
+    new URL("../.github/workflows/cut-release.yml", import.meta.url),
+    "utf8",
+  );
+  assert.match(cutRelease, /skip_ci_check/);
+  assert.match(cutRelease, /--workflow ci\.yml/);
 });
