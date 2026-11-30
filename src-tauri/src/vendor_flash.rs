@@ -29,15 +29,13 @@ impl Vendor {
     }
 
     fn engine(self, app: &AppHandle) -> Option<PathBuf> {
-        let desktop = app.path().desktop_dir().ok()?;
-        let path = match self {
-            Self::MtkV5 => super::flashing::mtk_tool(&desktop, "SP_Flash_Tool_V5/flash_tool.exe")?,
-            Self::MtkV6 => {
-                super::flashing::mtk_tool(&desktop, "SP_Flash_Tool_V6/SPFlashToolV6.exe")?
-            }
-            Self::Unisoc => desktop.join("UNISOC download tools/Bin/CmdDloader.exe"),
+        let desktop = app.path().desktop_dir().ok();
+        let kind = match self {
+            Self::MtkV5 => spm_selftest::flash_core::tools::FlashToolKind::MtkV5,
+            Self::MtkV6 => spm_selftest::flash_core::tools::FlashToolKind::MtkV6,
+            Self::Unisoc => spm_selftest::flash_core::tools::FlashToolKind::Unisoc,
         };
-        (cfg!(windows) && path.is_file()).then_some(path)
+        spm_selftest::flash_core::tools::resolve_tool(kind, desktop.as_deref()).path
     }
 }
 

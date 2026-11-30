@@ -1,0 +1,106 @@
+---
+name: spm-selftest-cli
+description: Operate spm-selftest-cli for Android device diagnostics, SPM compliance self-tests, build diffs, gated exports, and safe direct firmware flashing (Fastboot, MTK V5/V6, UNISOC) with structured JSON output and deterministic exit codes.
+---
+
+# spm-selftest-cli
+
+Use this skill when automating Android device inspection, IR/MR/SMR/LR self-test captures, build comparisons, SPM compliance reviews/exports, direct firmware flashing (local, UNC, SMB, or `.zip`), or flash audit history via `spm-selftest-cli`.
+
+## Binary Discovery
+
+Locate the CLI binary in this order:
+1. `spm-selftest-cli` on `PATH` (or inside an extracted portable release folder).
+2. `src-tauri/target/release/spm-selftest-cli.exe` (or `spm-selftest-cli` on Linux/macOS).
+3. `src-tauri/target/debug/spm-selftest-cli.exe` (or `spm-selftest-cli` on Linux/macOS).
+4. If missing in a source checkout, build it with:
+
+```bash
+npm run cli:build
+```
+
+## Agent Safety & Execution Rules
+
+1. **Always pass `--json`** so output is structured and machine-parseable.
+2. **Always run `doctor --json` first** to confirm `adb` availability and connected device serials.
+3. **Always run `flash "<PATH>" --dry-run --json` before flashing** to inspect `engine_available`, `candidates`, `targets`, and `mode_plan`.
+4. **Never pass `--yes` to `flash` without explicit user approval.** Whenever multiple compatible targets exist, pass an explicit `--serial`, `--fastboot-serial`, or `--port`.
+5. **Never pass `--force` to `export`** unless the user explicitly asks to bypass the SPM review gate.
+6. **Parse exit codes strictly:**
+   - `0` — Success
+   - `2` — Environment failure (`adb` missing or unreachable)
+   - `3` — Device capture or flash execution failure
+   - `4` — Capture succeeded with compliance `ERROR`, or export blocked by incomplete SPM review
+   - `5` — Invalid arguments, missing record, multiple ambiguous targets, or missing `--yes` confirmation
+
+## Core Workflows
+
+### 1. Preflight
+
+```bash
+spm-selftest-cli doctor --json
+```
+
+### 2. Safe Direct Flash
+
+```bash
+# Step 1: Resolve firmware, engine availability, and target mode plan
+spm-selftest-cli flash "<PATH>" --dry-run --json
+
+# Step 2: Execute only after explicit user confirmation
+spm-selftest-cli flash "<PATH>" --serial <ADB_SERIAL> \
+  [--candidate <NAME>] \
+  [--fastboot-serial <FB_SERIAL>] \
+  [--port <COM_NUMBER>] \
+  [--mtk-reboot-mode preloader|download|manual] \
+  [--da <PATH>] [--auth <PATH>] \
+  [--product <NAME>] [--partition <NAME>] \
+  [--no-reset] [--wait-adb] \
+  --yes --json
+
+# Step 3: Inspect flash audit log
+spm-selftest-cli flash-history --limit 20 --json
+```
+
+### 3. Self-Test Capture, List, Diff & Launcher
+
+```bash
+spm-selftest-cli capture --serial <SN> --type ir|mr|smr|lr \
+  [--name "MODEL_IR_V1_20261130"] [--note "..."] \
+  [--model-code <CODE>] [--ota-version <VER>] \
+  [--patch-reference YYYY-MM-DD] [--patch-valid-days 90] \
+  [--adb <PATH>] [--no-pause] --json
+
+spm-selftest-cli list [--type ir|mr|smr|lr] [--result pass|warn|error] [--model <NAME>] --json
+spm-selftest-cli diff <LEFT_ID> <RIGHT_ID> --json
+spm-selftest-cli launcher --serial <SN> [--adb <PATH>] --json
+```
+
+### 4. Review, Export & Backup
+
+```bash
+spm-selftest-cli review <ID> [--baseline <BASELINE_ID>] --json
+
+spm-selftest-cli export <ID> --format md|json|csv|xlsx|txt4 \
+  [--out <PATH>] [--encoding bom|utf8|gbk] [--locale en|zh-CN] --json
+
+spm-selftest-cli backup --out <FILE.zip> --json
+spm-selftest-cli import <FILE.zip> [--overwrite] --json
+```
+
+## Flashing Tool Discovery & Troubleshooting
+
+When `flash --dry-run --json` reports `engine_available: false`, check the current tool lookup locations:
+
+- **`adb` / `fastboot`**: `<exe_dir>/tools/fastboot/`, `PATH`, `ANDROID_SDK_ROOT` / `ANDROID_HOME` (`platform-tools/`), or `%LOCALAPPDATA%\Android\Sdk\platform-tools\`.
+- **MTK SP Flash Tool V5 / V6 (Windows)**: `%USERPROFILE%\Desktop\SP_Flash_Tool_Selector_*\SP_Flash_Tool_V5\flash_tool.exe` and `SP_Flash_Tool_V6\SPFlashToolV6.exe`.
+- **UNISOC CmdDloader (Windows)**: `%USERPROFILE%\Desktop\UNISOC download tools\Bin\CmdDloader.exe`.
+
+## Agent Reporting Format
+
+Return a concise summary containing:
+- Command executed and exit code
+- Target device serial or COM port
+- Record ID or flash result (`resolved_file`, `engine`, `verified`, `port`)
+- Any blocking compliance checks, warnings, or missing-engine hints
+- Output artifact or flash log path

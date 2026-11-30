@@ -51,6 +51,7 @@ export function SettingsDialog({
   version,
   update,
   collecting,
+  toolsRevision = 0,
   recordTags,
   xlsx,
   onPreferencesChange,
@@ -66,6 +67,7 @@ export function SettingsDialog({
   version: string;
   update: ReturnType<typeof useDesktopUpdate>;
   collecting: boolean;
+  toolsRevision?: number;
   recordTags: RecordTagVisibility;
   xlsx: XlsxPreferences;
   onPreferencesChange: typeof savePreferences;
@@ -350,6 +352,7 @@ export function SettingsDialog({
               <FlashSettings
                 language={language}
                 collecting={collecting}
+                toolsRevision={toolsRevision}
                 onOpenDirectFlash={onOpenDirectFlash}
               />
             )}

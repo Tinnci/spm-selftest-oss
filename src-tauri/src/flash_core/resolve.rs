@@ -161,101 +161,44 @@ pub fn is_remote_path(_path: &Path) -> bool {
     false
 }
 
-fn bundled_tool(exe: &str) -> Option<PathBuf> {
-    let path = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("tools/fastboot")
-        .join(exe);
-    path.is_file().then_some(path)
-}
-
 pub fn resolve_fastboot() -> Result<PathBuf, String> {
-    let exe = if cfg!(windows) {
-        "fastboot.exe"
-    } else {
-        "fastboot"
-    };
-    if let Some(path) = bundled_tool(exe) {
-        return Ok(path);
-    }
-    let sdk = ["ANDROID_SDK_ROOT", "ANDROID_HOME"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .map(|root| PathBuf::from(root).join("platform-tools"));
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(|root| PathBuf::from(root).join("Android/Sdk/platform-tools"));
-    let paths = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&paths)
-        .chain(sdk)
-        .chain(local)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(exe))
-        .find(|path| path.is_file())
+    super::tools::resolve_tool(super::tools::FlashToolKind::Fastboot, None)
+        .path
         .ok_or_else(|| {
-            "Fastboot was not found. Install Android Platform-Tools or add it to PATH.".into()
+            "Fastboot was not found. Use Auto-scan PC, drop platform-tools/fastboot.exe, or add it to PATH.".into()
         })
 }
 
 pub fn resolve_adb() -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
-    bundled_tool(exe).or_else(|| self_test::resolve_adb_path(None))
-}
-
-pub fn mtk_selector_tool(desktop: &Path, relative: &str) -> Option<PathBuf> {
-    fs::read_dir(desktop)
-        .ok()?
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("SP_Flash_Tool_Selector_")
-        })
-        .map(|entry| entry.path().join(relative))
-        .filter(|path| path.is_file())
-        .max()
+    super::tools::resolve_tool(super::tools::FlashToolKind::Adb, None)
+        .path
+        .or_else(|| self_test::resolve_adb_path(None))
 }
 
 pub fn resolve_vendor_engine(engine: FlashEngine, desktop_dir: Option<&Path>) -> Option<PathBuf> {
-    match engine {
-        FlashEngine::Fastboot => resolve_fastboot().ok(),
-        FlashEngine::MtkV5 => {
-            if !cfg!(windows) {
-                return None;
-            }
-            let path = mtk_selector_tool(desktop_dir?, "SP_Flash_Tool_V5/flash_tool.exe")?;
-            path.is_file().then_some(path)
-        }
-        FlashEngine::MtkV6 => {
-            if !cfg!(windows) {
-                return None;
-            }
-            let path = mtk_selector_tool(desktop_dir?, "SP_Flash_Tool_V6/SPFlashToolV6.exe")?;
-            path.is_file().then_some(path)
-        }
-        FlashEngine::Unisoc => {
-            if !cfg!(windows) {
-                return None;
-            }
-            let path = desktop_dir?.join("UNISOC download tools/Bin/CmdDloader.exe");
-            path.is_file().then_some(path)
-        }
-    }
+    let kind = match engine {
+        FlashEngine::Fastboot => super::tools::FlashToolKind::Fastboot,
+        FlashEngine::MtkV5 => super::tools::FlashToolKind::MtkV5,
+        FlashEngine::MtkV6 => super::tools::FlashToolKind::MtkV6,
+        FlashEngine::Unisoc => super::tools::FlashToolKind::Unisoc,
+    };
+    super::tools::resolve_tool(kind, desktop_dir).path
 }
 
 fn engine_hint(engine: FlashEngine) -> &'static str {
     match engine {
         FlashEngine::Unisoc => {
-            "Install UNISOC download tools/Bin/CmdDloader.exe on Windows Desktop."
+            "UNISOC CmdDloader.exe was not found. Click Auto-scan PC or drop UNISOC download tools / ResearchDownload.exe / CmdDloader.exe."
         }
         FlashEngine::MtkV5 => {
-            "Install SP_Flash_Tool_Selector_*/SP_Flash_Tool_V5/flash_tool.exe on Windows Desktop."
+            "MTK V5 flash_tool.exe was not found. Click Auto-scan PC or drop SP_Flash_Tool_Selector / FlashToolSelector.exe / flash_tool.exe."
         }
         FlashEngine::MtkV6 => {
-            "Install SP_Flash_Tool_Selector_*/SP_Flash_Tool_V6/SPFlashToolV6.exe on Windows Desktop."
+            "MTK V6 SPFlashToolV6.exe was not found. Click Auto-scan PC or drop SP_Flash_Tool_Selector / FlashToolSelector.exe / SPFlashToolV6.exe."
         }
-        FlashEngine::Fastboot => "Install Android Platform-Tools (fastboot) or add it to PATH.",
+        FlashEngine::Fastboot => {
+            "Fastboot was not found. Click Auto-scan PC, drop platform-tools / fastboot.exe, or add it to PATH."
+        }
     }
 }
 
@@ -456,8 +399,7 @@ pub fn find_mtk_companion_files(
         }
     }
     if da_path.is_none()
-        && let Some(desktop) = desktop_dir
-        && let Some(v5_exe) = mtk_selector_tool(desktop, "SP_Flash_Tool_V5/flash_tool.exe")
+        && let Some(v5_exe) = resolve_vendor_engine(FlashEngine::MtkV5, desktop_dir)
         && let Some(v5_dir) = v5_exe.parent()
     {
         for candidate in ["MTK_AllInOne_DA.bin", "DA_PL.bin"] {

@@ -11,6 +11,7 @@ import { readClipboardText } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import {
   clearFlashHistory,
+  configureFlashToolPath,
   discoverFlashTargets,
   enterDownloadMode,
   executeDirectFlash,
@@ -18,6 +19,7 @@ import {
   listFlashHistory,
   pickFlashPath,
   resolveFirmwareVersion,
+  scanFlashTools,
   type BatchTargetOutcome,
   type BatchTargetSpec,
   type FlashHistoryEntry,
@@ -75,6 +77,8 @@ export function DirectFlashDialog({
   collecting,
   initialPath,
   initialPathSeq = 0,
+  toolsRevision = 0,
+  onEngineMissingChange,
   onFlashBusyChange,
   onFlashed,
   onCaptureDevice,
@@ -85,6 +89,8 @@ export function DirectFlashDialog({
   collecting: boolean;
   initialPath?: string;
   initialPathSeq?: number;
+  toolsRevision?: number;
+  onEngineMissingChange?: (missing: boolean) => void;
   onFlashBusyChange?: (busy: boolean) => void;
   onFlashed?: () => void;
   onCaptureDevice?: (serial: string, note?: string) => void;
@@ -117,10 +123,17 @@ export function DirectFlashDialog({
   const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<FlashHistoryEntry[]>([]);
+  const [scanningTools, setScanningTools] = useState(false);
 
   useEffect(() => {
     onFlashBusyChange?.(flashing);
   }, [flashing, onFlashBusyChange]);
+
+  useEffect(() => {
+    onEngineMissingChange?.(
+      Boolean(resolved?.engine && !resolved.engineAvailable),
+    );
+  }, [resolved, onEngineMissingChange]);
 
   const loadHistoryList = useCallback(async () => {
     if (!desktop()) return;
@@ -203,6 +216,58 @@ export function DirectFlashDialog({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialPath, initialPathSeq]);
+
+  useEffect(() => {
+    if (!open || toolsRevision === 0 || !path.trim()) return;
+    void inspect(path, candidate || undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toolsRevision]);
+
+  async function handleScanTools() {
+    setScanningTools(true);
+    setStatus("");
+    try {
+      const result = await scanFlashTools();
+      setStatus(
+        t("flashTools.scanDone", {
+          count: result.found.length,
+          saved: result.saved.length,
+          method: result.method,
+        }),
+      );
+      if (path.trim()) {
+        await inspect(path, candidate || undefined);
+      }
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setScanningTools(false);
+    }
+  }
+
+  async function handleBrowseTool(pickType: "tool" | "folder") {
+    const picked = await pickFlashPath(pickType);
+    if (!picked) return;
+    setScanningTools(true);
+    setStatus("");
+    try {
+      const result = await configureFlashToolPath(picked);
+      setStatus(
+        t("flashTools.configured", {
+          tools: result.matched
+            .map((kind) => t(`flashTools.kind.${kind}`))
+            .join(", "),
+        }),
+      );
+      if (path.trim()) {
+        await inspect(path, candidate || undefined);
+      }
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setScanningTools(false);
+    }
+  }
 
   async function handlePasteLink() {
     try {
@@ -539,6 +604,10 @@ export function DirectFlashDialog({
               onPartitionChange={setPartition}
               onBrowseDa={() => void handleBrowse("da")}
               onBrowseAuth={() => void handleBrowse("auth")}
+              onScanTools={() => void handleScanTools()}
+              onBrowseToolFile={() => void handleBrowseTool("tool")}
+              onBrowseToolFolder={() => void handleBrowseTool("folder")}
+              scanningTools={scanningTools}
               busy={busy}
             />
           )}

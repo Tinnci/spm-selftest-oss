@@ -3,6 +3,7 @@ pub mod history;
 pub mod ports;
 pub mod resolve;
 pub mod targets;
+pub mod tools;
 pub mod types;
 
 pub use execute::{execute_batch, execute_version};
@@ -12,6 +13,7 @@ pub use resolve::{
     validate_scatter_images,
 };
 pub use targets::{discover_targets, score_and_rank_targets};
+pub use tools::{FlashToolKind, FlashToolsOverview, ToolConfigureResult, ToolScanResult};
 pub use types::*;
 
 #[cfg(test)]
@@ -433,5 +435,120 @@ Class Name:                 Ports
             "New build ready: file:///tmp/ModelX/build.pac"
         };
         assert!(normalize_path(chat).is_ok());
+    }
+
+    #[test]
+    fn flash_tools_config_round_trip_and_lnk_parser() {
+        use crate::flash_core::tools::{
+            FlashToolConfig, FlashToolKind, load_config_from, parse_lnk_bytes, save_config_to,
+        };
+
+        let base = std::env::temp_dir().join(format!("spm-tools-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let cfg_path = base.join("flash-tools.json");
+
+        let mut cfg = FlashToolConfig::default();
+        cfg.set(
+            FlashToolKind::Unisoc,
+            Some(PathBuf::from("D:/Tools/CmdDloader.exe")),
+        );
+        cfg.set(
+            FlashToolKind::MtkV5,
+            Some(PathBuf::from("D:/Tools/flash_tool.exe")),
+        );
+        save_config_to(&cfg_path, &cfg).unwrap();
+
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded, cfg);
+
+        let mut lnk = vec![0_u8; 76];
+        lnk[0..4].copy_from_slice(&0x0000_004C_u32.to_le_bytes());
+        lnk[20..24].copy_from_slice(&0x0000_0002_u32.to_le_bytes());
+
+        let base_str = b"D:\\Tools\\UNISOC\0";
+        let suffix_str = b"Bin\\CmdDloader.exe\0";
+        let info_header = 28_u32;
+        let local_off = info_header;
+        let suffix_off = local_off + base_str.len() as u32;
+        let info_size = suffix_off + suffix_str.len() as u32;
+
+        let mut info = vec![0_u8; info_header as usize];
+        info[0..4].copy_from_slice(&info_size.to_le_bytes());
+        info[4..8].copy_from_slice(&info_header.to_le_bytes());
+        info[8..12].copy_from_slice(&0x0000_0001_u32.to_le_bytes());
+        info[16..20].copy_from_slice(&local_off.to_le_bytes());
+        info[24..28].copy_from_slice(&suffix_off.to_le_bytes());
+        lnk.extend_from_slice(&info);
+        lnk.extend_from_slice(base_str);
+        lnk.extend_from_slice(suffix_str);
+
+        let parsed = parse_lnk_bytes(&lnk).unwrap();
+        assert_eq!(
+            parsed,
+            PathBuf::from("D:\\Tools\\UNISOC").join("Bin\\CmdDloader.exe")
+        );
+
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn normalizes_gui_binaries_and_tool_folders() {
+        use crate::flash_core::tools::{FlashToolKind, detect_tools_from_path};
+
+        let base = std::env::temp_dir().join(format!("spm-tools-norm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        let unisoc_bin = base.join("UNISOC download tools").join("Bin");
+        fs::create_dir_all(&unisoc_bin).unwrap();
+        let gui_unisoc = unisoc_bin.join("ResearchDownload.exe");
+        let cli_unisoc = unisoc_bin.join("CmdDloader.exe");
+        fs::write(&gui_unisoc, b"gui").unwrap();
+        fs::write(&cli_unisoc, b"cli").unwrap();
+
+        let (_, found_gui) = detect_tools_from_path(&gui_unisoc).unwrap();
+        assert_eq!(found_gui, vec![(FlashToolKind::Unisoc, cli_unisoc.clone())]);
+
+        let (_, found_dir) = detect_tools_from_path(&base.join("UNISOC download tools")).unwrap();
+        assert_eq!(found_dir, vec![(FlashToolKind::Unisoc, cli_unisoc)]);
+
+        let mtk_root = base.join("SP_Flash_Tool_Selector_v1");
+        fs::create_dir_all(mtk_root.join("SP_Flash_Tool_V5")).unwrap();
+        fs::create_dir_all(mtk_root.join("SP_Flash_Tool_V6")).unwrap();
+        let selector = mtk_root.join("FlashToolSelector.exe");
+        let v5 = mtk_root.join("SP_Flash_Tool_V5").join("flash_tool.exe");
+        let v6 = mtk_root.join("SP_Flash_Tool_V6").join("SPFlashToolV6.exe");
+        fs::write(&selector, b"sel").unwrap();
+        fs::write(&v5, b"v5").unwrap();
+        fs::write(&v6, b"v6").unwrap();
+
+        let (_, found_mtk) = detect_tools_from_path(&selector).unwrap();
+        assert_eq!(
+            found_mtk,
+            vec![(FlashToolKind::MtkV5, v5), (FlashToolKind::MtkV6, v6)]
+        );
+
+        let pt = base.join("platform-tools");
+        fs::create_dir_all(&pt).unwrap();
+        let adb_name = if cfg!(windows) { "adb.exe" } else { "adb" };
+        let fb_name = if cfg!(windows) {
+            "fastboot.exe"
+        } else {
+            "fastboot"
+        };
+        let adb_path = pt.join(adb_name);
+        let fb_path = pt.join(fb_name);
+        fs::write(&adb_path, b"adb").unwrap();
+        fs::write(&fb_path, b"fb").unwrap();
+
+        let (_, found_pt) = detect_tools_from_path(&pt).unwrap();
+        assert_eq!(
+            found_pt,
+            vec![
+                (FlashToolKind::Adb, adb_path),
+                (FlashToolKind::Fastboot, fb_path),
+            ]
+        );
+
+        fs::remove_dir_all(base).unwrap();
     }
 }

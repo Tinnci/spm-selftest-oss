@@ -42,74 +42,16 @@ pub struct Bootloader {
 }
 
 fn fastboot() -> Result<PathBuf, String> {
-    let exe = if cfg!(windows) {
-        "fastboot.exe"
-    } else {
-        "fastboot"
-    };
-    let sdk = ["ANDROID_SDK_ROOT", "ANDROID_HOME"]
-        .into_iter()
-        .filter_map(std::env::var_os)
-        .map(|root| PathBuf::from(root).join("platform-tools"));
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(|root| PathBuf::from(root).join("Android/Sdk/platform-tools"));
-    if let Some(path) = bundled_tool(exe) {
-        return Ok(path);
-    }
-    let paths = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&paths)
-        .chain(sdk)
-        .chain(local)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(exe))
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            "Fastboot was not found. Install Android Platform-Tools or add it to PATH.".into()
-        })
-}
-
-fn bundled_tool(exe: &str) -> Option<PathBuf> {
-    let path = std::env::current_exe()
-        .ok()?
-        .parent()?
-        .join("tools/fastboot")
-        .join(exe);
-    path.is_file().then_some(path)
+    spm_selftest::flash_core::resolve::resolve_fastboot()
 }
 
 fn adb() -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "adb.exe" } else { "adb" };
-    bundled_tool(exe).or_else(|| self_test::resolve_adb_path(None))
-}
-
-pub(super) fn mtk_tool(desktop: &Path, relative: &str) -> Option<PathBuf> {
-    std::fs::read_dir(desktop)
-        .ok()?
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("SP_Flash_Tool_Selector_")
-        })
-        .map(|entry| entry.path().join(relative))
-        .filter(|path| path.is_file())
-        .max()
+    spm_selftest::flash_core::resolve::resolve_adb()
 }
 
 fn vendor_tool(app: &AppHandle, vendor: &str) -> Option<PathBuf> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let desktop = app.path().desktop_dir().ok()?;
-    match vendor {
-        "mtk" => mtk_tool(&desktop, "FlashToolSelector.exe"),
-        "unisoc" => {
-            let path = desktop.join("UNISOC download tools/Bin/ResearchDownload.exe");
-            path.is_file().then_some(path)
-        }
-        _ => None,
-    }
+    let desktop = app.path().desktop_dir().ok();
+    spm_selftest::flash_core::tools::resolve_vendor_gui(vendor, desktop.as_deref())
 }
 
 #[tauri::command]

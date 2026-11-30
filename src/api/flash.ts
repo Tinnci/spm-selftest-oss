@@ -218,10 +218,74 @@ export function listFlashComPorts(): Promise<ComPortInfo[]> {
   return call<ComPortInfo[]>("flash_com_ports");
 }
 
+export type FlashToolKind = "adb" | "fastboot" | "mtk_v5" | "mtk_v6" | "unisoc";
+
+export type ToolSource =
+  "env" | "custom" | "bundled" | "shortcut" | "auto" | "missing";
+
+export type FlashToolStatus = {
+  kind: FlashToolKind;
+  path: string | null;
+  source: ToolSource;
+  valid: boolean;
+  warning: string | null;
+};
+
+export type FlashToolsOverview = {
+  tools: FlashToolStatus[];
+  configPath: string | null;
+  everythingAvailable: boolean;
+};
+
+export type ToolScanCandidate = {
+  kind: FlashToolKind;
+  path: string;
+  via: string;
+};
+
+export type ToolScanResult = {
+  method: string;
+  found: ToolScanCandidate[];
+  saved: FlashToolKind[];
+  overview: FlashToolsOverview;
+};
+
+export type ToolConfigureResult = {
+  matched: FlashToolKind[];
+  resolvedFrom: string;
+  overview: FlashToolsOverview;
+};
+
 export function pickFlashPath(
-  kind: "file" | "folder" | "da" | "auth",
+  kind: "file" | "folder" | "da" | "auth" | "tool",
 ): Promise<string | null> {
   return call<string | null>("flash_pick_path", { kind });
+}
+
+export function getFlashToolsOverview(): Promise<FlashToolsOverview> {
+  return call<FlashToolsOverview>("flash_tools_overview");
+}
+
+export function scanFlashTools(): Promise<ToolScanResult> {
+  return call<ToolScanResult>("flash_tools_scan");
+}
+
+export function configureFlashToolPath(
+  path: string,
+  kind?: FlashToolKind,
+): Promise<ToolConfigureResult> {
+  return call<ToolConfigureResult>("flash_tools_configure_path", {
+    path,
+    ...(kind ? { kind } : {}),
+  });
+}
+
+export function resetFlashTools(
+  kind?: FlashToolKind,
+): Promise<FlashToolsOverview> {
+  return call<FlashToolsOverview>("flash_tools_reset", {
+    ...(kind ? { kind } : {}),
+  });
 }
 
 export function executeDirectFlash(

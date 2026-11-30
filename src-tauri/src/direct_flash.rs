@@ -2,7 +2,8 @@ use serde::Deserialize;
 use spm_selftest::flash_core::{
     self, BatchTargetSpec, ComPortInfo, DirectFlashBatchOptions, DirectFlashBatchResult,
     DirectFlashOptions, DirectFlashResult, FlashEngine, FlashHistoryEntry, FlashProgressEvent,
-    ResolvedFirmware, TargetDiscovery,
+    FlashToolKind, FlashToolsOverview, ResolvedFirmware, TargetDiscovery, ToolConfigureResult,
+    ToolScanResult,
 };
 use tauri::{AppHandle, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -119,6 +120,17 @@ pub async fn flash_pick_path(app: AppHandle, kind: String) -> Result<Option<Stri
                     );
                 });
         }
+        "tool" => {
+            app.dialog()
+                .file()
+                .add_filter("Flashing tool", &["exe", "lnk"])
+                .pick_file(move |file| {
+                    let _ = send.send(
+                        file.and_then(|path| path.into_path().ok())
+                            .map(|path| path.to_string_lossy().into_owned()),
+                    );
+                });
+        }
         _ => {
             app.dialog()
                 .file()
@@ -146,6 +158,53 @@ pub async fn flash_history_clear() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(flash_core::history::clear_history)
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_tools_overview(app: AppHandle) -> Result<FlashToolsOverview, String> {
+    let desktop = app.path().desktop_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        flash_core::tools::tools_overview(desktop.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn flash_tools_scan(app: AppHandle) -> Result<ToolScanResult, String> {
+    let desktop = app.path().desktop_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        flash_core::tools::scan_for_tools(desktop.as_deref(), true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_tools_configure_path(
+    app: AppHandle,
+    path: String,
+    kind: Option<FlashToolKind>,
+) -> Result<ToolConfigureResult, String> {
+    let desktop = app.path().desktop_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        flash_core::tools::configure_from_path(&path, kind, desktop.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_tools_reset(
+    app: AppHandle,
+    kind: Option<FlashToolKind>,
+) -> Result<FlashToolsOverview, String> {
+    let desktop = app.path().desktop_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        flash_core::tools::reset_tools(kind, desktop.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

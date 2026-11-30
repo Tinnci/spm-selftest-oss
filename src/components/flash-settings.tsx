@@ -9,6 +9,7 @@ import {
   VendorFlashPanel,
   type VendorEngines,
 } from "@/components/vendor-flash-panel";
+import { FlashToolsPanel } from "@/components/flash/flash-tools-panel";
 import { Input } from "@/components/ui/input";
 
 type Tools = {
@@ -39,10 +40,12 @@ const selectClass =
 export function FlashSettings({
   language,
   collecting,
+  toolsRevision = 0,
   onOpenDirectFlash,
 }: {
   language: Language;
   collecting: boolean;
+  toolsRevision?: number;
   onOpenDirectFlash?: (initialPath?: string) => void;
 }) {
   const [tools, setTools] = useState<Tools>();
@@ -251,6 +254,11 @@ export function FlashSettings({
   return (
     <SettingsGroup title={t("flash.title")}>
       <div className="grid gap-3">
+        <FlashToolsPanel
+          toolsRevision={toolsRevision}
+          disabled={busy || vendorBusy || collecting}
+          onChanged={() => void run(detect)}
+        />
         <div className="flex flex-wrap items-center gap-2">
           {onOpenDirectFlash && (
             <Button

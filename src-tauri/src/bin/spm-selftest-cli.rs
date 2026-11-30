@@ -4,7 +4,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 use spm_selftest::flash_core::{
     DirectFlashOptions, FlashHistoryEntry, FlashProgressEvent, discover_targets, execute_version,
-    history, resolve_version,
+    history, resolve_version, tools,
 };
 use spm_selftest::self_test::{
     SelfTestError, SelfTestRecord, XlsxOptions, compute_diff, data_dir, encode_text,
@@ -162,6 +162,16 @@ enum Commands {
     FlashHistory {
         #[arg(long)]
         limit: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
+    Tools {
+        #[arg(long)]
+        scan: bool,
+        #[arg(long)]
+        set: Option<String>,
+        #[arg(long)]
+        reset: bool,
         #[arg(long)]
         json: bool,
     },
@@ -842,6 +852,102 @@ fn run() -> ExitCode {
                 EXIT_CAPTURE,
             ),
         },
+        Commands::Tools {
+            scan,
+            set,
+            reset,
+            json,
+        } => {
+            let desktop = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|home| PathBuf::from(home).join("Desktop"));
+            if reset {
+                match tools::reset_tools(None, desktop.as_deref()) {
+                    Ok(overview) => {
+                        if json {
+                            return print_json(&overview);
+                        }
+                        for tool in overview.tools {
+                            println!("{:?}: {:?} {:?}", tool.kind, tool.source, tool.path);
+                        }
+                        return ExitCode::from(EXIT_OK);
+                    }
+                    Err(error) => {
+                        return fail(
+                            SelfTestError::with_message("tools_reset", error),
+                            EXIT_USAGE,
+                        );
+                    }
+                }
+            }
+            if let Some(target_path) = set {
+                match tools::configure_from_path(&target_path, None, desktop.as_deref()) {
+                    Ok(result) => {
+                        if json {
+                            return print_json(&result);
+                        }
+                        println!(
+                            "configured={:?} from={}",
+                            result.matched,
+                            result.resolved_from.display()
+                        );
+                        return ExitCode::from(EXIT_OK);
+                    }
+                    Err(error) => {
+                        return fail(
+                            SelfTestError::with_message("tools_configure", error),
+                            EXIT_USAGE,
+                        );
+                    }
+                }
+            }
+            if scan {
+                match tools::scan_for_tools(desktop.as_deref(), true) {
+                    Ok(result) => {
+                        if json {
+                            return print_json(&result);
+                        }
+                        println!("method={} saved={:?}", result.method, result.saved);
+                        for tool in result.overview.tools {
+                            println!("{:?}: {:?} {:?}", tool.kind, tool.source, tool.path);
+                        }
+                        return ExitCode::from(EXIT_OK);
+                    }
+                    Err(error) => {
+                        return fail(
+                            SelfTestError::with_message("tools_scan", error),
+                            EXIT_CAPTURE,
+                        );
+                    }
+                }
+            }
+            let overview = tools::tools_overview(desktop.as_deref());
+            if json {
+                print_json(&overview)
+            } else {
+                println!(
+                    "everything={} config={}",
+                    overview.everything_available,
+                    overview
+                        .config_path
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "-".into())
+                );
+                for tool in overview.tools {
+                    println!(
+                        "{:?}: {:?} {}",
+                        tool.kind,
+                        tool.source,
+                        tool.path
+                            .as_deref()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "-".into())
+                    );
+                }
+                ExitCode::from(EXIT_OK)
+            }
+        }
     }
 }
 

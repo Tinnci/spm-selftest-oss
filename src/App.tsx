@@ -22,6 +22,7 @@ import { SettingsDialog } from "./SettingsDialog";
 import { DirectFlashDialog } from "./components/direct-flash-dialog";
 import { WelcomeGuide } from "./components/welcome-guide";
 import { importSelfTestBackup } from "./api/self_test";
+import { configureFlashToolPath } from "./api/flash";
 import { desktop } from "./api/transport";
 import { useDesktopUpdate } from "./hooks/useDesktopUpdate";
 import { appVersion } from "./api/shell";
@@ -49,7 +50,11 @@ function AppShell() {
   const [version, setVersion] = useState("");
   const [busy, setBusy] = useState(false);
   const [recordsRevision, setRecordsRevision] = useState(0);
-  const [dropKind, setDropKind] = useState<"backup" | "firmware" | null>(null);
+  const [toolsRevision, setToolsRevision] = useState(0);
+  const [directFlashMissingTool, setDirectFlashMissingTool] = useState(false);
+  const [dropKind, setDropKind] = useState<
+    "backup" | "firmware" | "tool" | null
+  >(null);
   const update = useDesktopUpdate();
 
   const updatePreferences = useCallback(
@@ -107,10 +112,35 @@ function AppShell() {
     [language, toast],
   );
 
+  const handleToolDrop = useCallback(
+    async (droppedPath: string): Promise<boolean> => {
+      try {
+        const result = await configureFlashToolPath(droppedPath);
+        setToolsRevision((n) => n + 1);
+        toast.success(
+          t("flashTools.configured", {
+            tools: result.matched
+              .map((kind) => t(`flashTools.kind.${kind}`))
+              .join(", "),
+          }),
+        );
+        return true;
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : String(error));
+        return false;
+      }
+    },
+    [toast],
+  );
+
   useEffect(() => {
     if (!desktop()) return;
     let unlisten: (() => void) | undefined;
     let active = true;
+    const isToolDrop = (path: string) => {
+      const lower = path.toLowerCase();
+      return lower.endsWith(".exe") || lower.endsWith(".lnk");
+    };
     const isFirmwareDrop = (path: string) => {
       const lower = path.toLowerCase();
       if (
@@ -130,7 +160,9 @@ function AppShell() {
         getCurrentWebview().onDragDropEvent((event) => {
           if (event.payload.type === "enter") {
             const paths = event.payload.paths;
-            if (paths.some(isFirmwareDrop)) {
+            if (settings || paths.some(isToolDrop)) {
+              setDropKind("tool");
+            } else if (paths.some(isFirmwareDrop)) {
               setDropKind("firmware");
             } else if (paths.some((p) => p.toLowerCase().endsWith(".zip"))) {
               setDropKind("backup");
@@ -140,6 +172,35 @@ function AppShell() {
           } else if (event.payload.type === "drop") {
             setDropKind(null);
             const paths = event.payload.paths;
+            const first = paths[0];
+            if (!first) return;
+            if (settings) {
+              void handleToolDrop(first);
+              return;
+            }
+            const toolFile = paths.find(isToolDrop);
+            if (toolFile) {
+              void handleToolDrop(toolFile);
+              return;
+            }
+            if (directFlashOpen && directFlashMissingTool) {
+              void configureFlashToolPath(first)
+                .then((result) => {
+                  setToolsRevision((n) => n + 1);
+                  toast.success(
+                    t("flashTools.configured", {
+                      tools: result.matched
+                        .map((kind) => t(`flashTools.kind.${kind}`))
+                        .join(", "),
+                    }),
+                  );
+                })
+                .catch(() => {
+                  setDirectFlashPath(first);
+                  setDirectFlashSeq((n) => n + 1);
+                });
+              return;
+            }
             const firmwarePath = paths.find(isFirmwareDrop);
             if (firmwarePath) {
               setDirectFlashPath(firmwarePath);
@@ -161,7 +222,14 @@ function AppShell() {
       active = false;
       unlisten?.();
     };
-  }, [handleImportPath, directFlashOpen]);
+  }, [
+    handleImportPath,
+    handleToolDrop,
+    directFlashOpen,
+    directFlashMissingTool,
+    settings,
+    toast,
+  ]);
 
   return (
     <div className="app-shell">
@@ -175,6 +243,7 @@ function AppShell() {
         version={version}
         update={update}
         collecting={busy || flashingBusy}
+        toolsRevision={toolsRevision}
         recordTags={preferences.recordTags}
         xlsx={preferences.xlsx}
         onPreferencesChange={updatePreferences}
@@ -197,6 +266,8 @@ function AppShell() {
           collecting={busy}
           initialPath={directFlashPath}
           initialPathSeq={directFlashSeq}
+          toolsRevision={toolsRevision}
+          onEngineMissingChange={setDirectFlashMissingTool}
           onFlashBusyChange={setFlashingBusy}
           onCaptureDevice={(serial, note) => {
             setDirectFlashOpen(false);
@@ -368,16 +439,20 @@ function AppShell() {
             <Upload size={24} aria-hidden="true" />
             <strong>
               {t(
-                dropKind === "firmware"
-                  ? "directFlash.dropTitle"
-                  : "settings.backupDropTitle",
+                dropKind === "tool"
+                  ? "flashTools.dropTitle"
+                  : dropKind === "firmware"
+                    ? "directFlash.dropTitle"
+                    : "settings.backupDropTitle",
               )}
             </strong>
             <span className="quiet">
               {t(
-                dropKind === "firmware"
-                  ? "directFlash.dropHint"
-                  : "settings.backupDropHint",
+                dropKind === "tool"
+                  ? "flashTools.dropHint"
+                  : dropKind === "firmware"
+                    ? "directFlash.dropHint"
+                    : "settings.backupDropHint",
               )}
             </span>
           </div>

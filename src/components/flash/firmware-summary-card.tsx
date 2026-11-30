@@ -1,3 +1,4 @@
+import { FolderOpen, Search } from "lucide-react";
 import type { FlashEngine, ResolvedFirmware } from "@/api/flash";
 import { t } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
@@ -47,6 +48,10 @@ export function FirmwareSummaryCard({
   onPartitionChange,
   onBrowseDa,
   onBrowseAuth,
+  onScanTools,
+  onBrowseToolFile,
+  onBrowseToolFolder,
+  scanningTools = false,
   busy,
 }: {
   resolved: ResolvedFirmware;
@@ -62,6 +67,10 @@ export function FirmwareSummaryCard({
   onPartitionChange: (value: string) => void;
   onBrowseDa: () => void;
   onBrowseAuth: () => void;
+  onScanTools?: () => void;
+  onBrowseToolFile?: () => void;
+  onBrowseToolFolder?: () => void;
+  scanningTools?: boolean;
   busy: boolean;
 }) {
   return (
@@ -86,7 +95,50 @@ export function FirmwareSummaryCard({
         <p className="text-muted-foreground">{resolved.summary}</p>
       )}
       {!resolved.engineAvailable && resolved.engineHint && (
-        <p className="text-destructive">{resolved.engineHint}</p>
+        <div className="grid gap-2 rounded border border-destructive/40 bg-destructive/5 p-2.5">
+          <p className="text-destructive">{resolved.engineHint}</p>
+          {resolved.engine && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onScanTools && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || scanningTools}
+                  onClick={onScanTools}
+                >
+                  <Search aria-hidden="true" size={13} />
+                  {scanningTools
+                    ? t("flashTools.scanning")
+                    : t("flashTools.scanPc")}
+                </Button>
+              )}
+              {onBrowseToolFile && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || scanningTools}
+                  onClick={onBrowseToolFile}
+                >
+                  {t("flashTools.browseFile")}
+                </Button>
+              )}
+              {onBrowseToolFolder && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy || scanningTools}
+                  onClick={onBrowseToolFolder}
+                >
+                  <FolderOpen aria-hidden="true" size={13} />
+                  {t("flashTools.browseFolder")}
+                </Button>
+              )}
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">
+            {t("flashTools.inlineDropHint")}
+          </p>
+        </div>
       )}
       {resolved.candidates.length > 1 && (
         <label className="grid gap-1">
