@@ -536,6 +536,10 @@ fn execute_target_with_payload(
                 params.ctx,
             );
             let _ = verify_pac_full(&pac_path)?;
+            let exe = resolve_vendor_engine(FlashEngine::Unisoc, desktop_dir)
+                .ok_or("CmdDloader.exe was not found.")?;
+            let runtime = staging.path().join(format!("research-tool{}", suffix));
+            let staged_exe = stage_research_tool(&exe, &runtime, params.reset)?;
 
             let port = match params.port {
                 Some(port) if port > 0 => port,
@@ -584,10 +588,6 @@ fn execute_target_with_payload(
             };
             used_port = Some(port);
 
-            let exe = resolve_vendor_engine(FlashEngine::Unisoc, desktop_dir)
-                .ok_or("CmdDloader.exe was not found.")?;
-            let runtime = staging.path().join(format!("research-tool{}", suffix));
-            let staged_exe = stage_research_tool(&exe, &runtime, params.reset)?;
             let mut args = vec![
                 OsString::from("-Pac"),
                 pac_path.into_os_string(),
@@ -652,6 +652,8 @@ fn execute_target_with_payload(
                 .transpose()?
                 .or(auto_auth)
                 .or_else(|| resolved.auth_path.clone());
+            let exe = resolve_vendor_engine(FlashEngine::MtkV5, desktop_dir)
+                .ok_or("SP Flash Tool V5 was not found.")?;
             let port = match params.port {
                 Some(port) if port > 0 => port,
                 _ => {
@@ -690,8 +692,6 @@ fn execute_target_with_payload(
             );
             let config_path = staging.path().join(format!("v5-console{suffix}.xml"));
             fs::write(&config_path, xml).map_err(|error| error.to_string())?;
-            let exe = resolve_vendor_engine(FlashEngine::MtkV5, desktop_dir)
-                .ok_or("SP Flash Tool V5 was not found.")?;
             emit_event(
                 on_progress,
                 FlashStage::Flashing,
@@ -713,6 +713,15 @@ fn execute_target_with_payload(
                     .ok_or("Missing MTK V6 XML path.")?;
                 local_root.join(rel)
             };
+            let exe = resolve_vendor_engine(FlashEngine::MtkV6, desktop_dir)
+                .ok_or("SP Flash Tool V6 was not found.")?;
+            let raw_xml = small_text_file(&xml_path)?;
+            let mapping = if resolved.needs_staging && resolved.normalized_path.is_dir() {
+                Some((resolved.normalized_path.as_path(), local_root))
+            } else {
+                None
+            };
+            let rebased = v6_rebase_paths(&raw_xml, mapping)?;
             let port = match params.port {
                 Some(port) if port > 0 => port,
                 _ => {
@@ -741,20 +750,11 @@ fn execute_target_with_payload(
             };
             used_port = Some(port);
             let port_name = format!("COM{port}");
-            let raw_xml = small_text_file(&xml_path)?;
-            let mapping = if resolved.needs_staging && resolved.normalized_path.is_dir() {
-                Some((resolved.normalized_path.as_path(), local_root))
-            } else {
-                None
-            };
-            let rebased = v6_rebase_paths(&raw_xml, mapping)?;
             let with_port = rewrite_v6_port(&rebased, &port_name)?;
             validate_v6(&with_port, &port_name)?;
             let final_xml = v6_reboot(&with_port, params.reset)?;
             let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
             fs::write(&config_path, final_xml).map_err(|error| error.to_string())?;
-            let exe = resolve_vendor_engine(FlashEngine::MtkV6, desktop_dir)
-                .ok_or("SP Flash Tool V6 was not found.")?;
             emit_event(
                 on_progress,
                 FlashStage::Flashing,

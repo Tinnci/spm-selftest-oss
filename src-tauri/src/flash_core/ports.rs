@@ -91,6 +91,50 @@ pub fn list_com_ports() -> Vec<ComPortInfo> {
     Vec::new()
 }
 
+pub fn parse_dos_com_ports(raw: &str) -> Vec<u16> {
+    let mut ports = Vec::new();
+    for entry in raw.split('\0') {
+        let trimmed = entry.trim();
+        if trimmed.len() >= 4
+            && trimmed[..3].eq_ignore_ascii_case("COM")
+            && let Ok(port) = trimmed[3..].parse::<u16>()
+            && port > 0
+            && !ports.contains(&port)
+        {
+            ports.push(port);
+        }
+    }
+    ports.sort_unstable();
+    ports
+}
+
+#[cfg(windows)]
+pub fn list_com_port_numbers() -> Vec<u16> {
+    use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+
+    let mut capacity = 64 * 1024_usize;
+    for _ in 0..2 {
+        let mut buf = vec![0_u16; capacity];
+        let written =
+            unsafe { QueryDosDeviceW(std::ptr::null(), buf.as_mut_ptr(), capacity as u32) };
+        if written > 0 {
+            let text = String::from_utf16_lossy(&buf[..written as usize]);
+            return parse_dos_com_ports(&text);
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(122) {
+            capacity *= 4;
+            continue;
+        }
+        break;
+    }
+    Vec::new()
+}
+
+#[cfg(not(windows))]
+pub fn list_com_port_numbers() -> Vec<u16> {
+    Vec::new()
+}
+
 pub fn matches_engine_port(port: &ComPortInfo, engine: FlashEngine) -> bool {
     match engine {
         FlashEngine::Unisoc => port.vendor_hint.as_deref() == Some("unisoc"),
@@ -106,20 +150,40 @@ pub fn wait_for_com_port(
     prefer_new: bool,
 ) -> Result<ComPortInfo, String> {
     let deadline = Instant::now() + timeout;
-    loop {
-        let current = list_com_ports();
-        if let Some(found) = current.iter().find(|port| {
-            matches_engine_port(port, engine)
-                && (!prefer_new || !baseline.iter().any(|old| old.port == port.port))
-        }) {
-            return Ok(found.clone());
+    let initial_nums = {
+        let fast = list_com_port_numbers();
+        if fast.is_empty() {
+            baseline.iter().map(|item| item.port).collect::<Vec<_>>()
+        } else {
+            fast
         }
-        if !prefer_new
-            && let Some(found) = current
-                .iter()
-                .find(|port| matches_engine_port(port, engine))
-        {
-            return Ok(found.clone());
+    };
+    let mut last_nums = initial_nums;
+    let mut last_pnp = Instant::now() - Duration::from_secs(1);
+
+    loop {
+        let now_nums = list_com_port_numbers();
+        let should_query_pnp = now_nums != last_nums
+            || now_nums.is_empty()
+            || last_pnp.elapsed() >= Duration::from_millis(800);
+
+        if should_query_pnp {
+            let current = list_com_ports();
+            last_nums = now_nums;
+            last_pnp = Instant::now();
+            if let Some(found) = current.iter().find(|port| {
+                matches_engine_port(port, engine)
+                    && (!prefer_new || !baseline.iter().any(|old| old.port == port.port))
+            }) {
+                return Ok(found.clone());
+            }
+            if !prefer_new
+                && let Some(found) = current
+                    .iter()
+                    .find(|port| matches_engine_port(port, engine))
+            {
+                return Ok(found.clone());
+            }
         }
         if Instant::now() >= deadline {
             return Err(format!(
@@ -127,6 +191,6 @@ pub fn wait_for_com_port(
                 timeout.as_secs()
             ));
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(80));
     }
 }

@@ -72,7 +72,7 @@ export function SettingsDialog({
   xlsx: XlsxPreferences;
   onPreferencesChange: typeof savePreferences;
   onBackupImported?: () => void;
-  onOpenDirectFlash?: (initialPath?: string) => void;
+  onOpenDirectFlash?: (initialPath?: string, autoStart?: boolean) => void;
 }) {
   const toast = useToast();
   const [storage, setStorage] = useState("");

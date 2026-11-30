@@ -44,7 +44,7 @@ export function FlashSettings({
   language: Language;
   collecting: boolean;
   toolsRevision?: number;
-  onOpenDirectFlash?: (initialPath?: string) => void;
+  onOpenDirectFlash?: (initialPath?: string, autoStart?: boolean) => void;
 }) {
   const [tools, setTools] = useState<Tools>();
   const [engines, setEngines] = useState<VendorEngines>();
@@ -71,6 +71,7 @@ export function FlashSettings({
   const [downloadProgress, setDownloadProgress] =
     useState<FirmwareDownloadProgress>();
   const [downloadedPath, setDownloadedPath] = useState("");
+  const [autoFlashDownloaded, setAutoFlashDownloaded] = useState(false);
   const downloadName = sourceFileName.trim() || firmwareName;
 
   function combinedSourcePath(): string | undefined {
@@ -236,6 +237,9 @@ export function FlashSettings({
       if (result) {
         setDownloadedPath(result.path);
         setStatus(t("flash.downloaded", result));
+        if (autoFlashDownloaded && onOpenDirectFlash) {
+          onOpenDirectFlash(result.path, true);
+        }
       }
     } finally {
       setDownloadProgress(undefined);
@@ -393,6 +397,19 @@ export function FlashSettings({
             >
               {t("flash.downloadFirmware")}
             </Button>
+            {onOpenDirectFlash && (
+              <label className="flex items-center gap-1.5 text-sm">
+                <input
+                  type="checkbox"
+                  checked={autoFlashDownloaded}
+                  disabled={busy || vendorBusy || collecting}
+                  onChange={(event) =>
+                    setAutoFlashDownloaded(event.target.checked)
+                  }
+                />
+                {t("flash.autoFlashDownloaded")}
+              </label>
+            )}
             {downloadedPath && onOpenDirectFlash && (
               <Button
                 variant="outline"

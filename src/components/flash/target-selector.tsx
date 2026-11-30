@@ -59,6 +59,8 @@ export function TargetSelector({
   mtkRebootMode,
   onMtkRebootModeChange,
   onEnterDownloadMode,
+  autoEnterMode = true,
+  onAutoEnterModeChange,
   reset,
   onResetChange,
   waitAdb,
@@ -85,6 +87,8 @@ export function TargetSelector({
   mtkRebootMode: MtkRebootMode;
   onMtkRebootModeChange: (mode: MtkRebootMode) => void;
   onEnterDownloadMode?: (serial: string, vendor: string) => void;
+  autoEnterMode?: boolean;
+  onAutoEnterModeChange?: (value: boolean) => void;
   reset: boolean;
   onResetChange: (value: boolean) => void;
   waitAdb: boolean;
@@ -305,6 +309,20 @@ export function TargetSelector({
       </div>
 
       <div className="flex flex-wrap gap-4 pt-1">
+        {!batchMode &&
+          selectedTargetId.startsWith("adb:") &&
+          onAutoEnterModeChange && (
+            <label className="flex items-center gap-2">
+              <Checkbox
+                checked={autoEnterMode}
+                disabled={busy}
+                onCheckedChange={(checked) =>
+                  onAutoEnterModeChange(checked === true)
+                }
+              />
+              <span>{t("directFlash.autoEnterMode")}</span>
+            </label>
+          )}
         <label className="flex items-center gap-2">
           <Checkbox
             checked={reset}

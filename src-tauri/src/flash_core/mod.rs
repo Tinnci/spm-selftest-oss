@@ -7,7 +7,7 @@ pub mod tools;
 pub mod types;
 
 pub use execute::{execute_batch, execute_version};
-pub use ports::{list_com_ports, parse_pnputil_ports};
+pub use ports::{list_com_ports, parse_dos_com_ports, parse_pnputil_ports};
 pub use resolve::{
     extract_zip_safely, resolve_version, rewrite_v6_port, validate_fastboot_images,
     validate_scatter_images,
@@ -214,6 +214,10 @@ Class Name:                 Ports
         assert_eq!(ports[0].vendor_hint.as_deref(), Some("unisoc"));
         assert_eq!(ports[1].port, 7);
         assert_eq!(ports[1].vendor_hint.as_deref(), Some("mtk"));
+        assert_eq!(
+            parse_dos_com_ports("COM3\0COM12\0COM0\0USB#1\0com3\0"),
+            vec![3, 12]
+        );
     }
 
     #[test]

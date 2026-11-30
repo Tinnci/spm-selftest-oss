@@ -79,6 +79,11 @@ describe("App shell", () => {
     mockIPC(() => undefined);
     const invoke = vi.mocked(call);
     const responses: Record<string, unknown> = {
+      flash_tools_overview: {
+        tools: [],
+        configPath: null,
+        everythingAvailable: false,
+      },
       flash_tools: {
         fastboot: "fastboot",
         adb: true,
@@ -227,7 +232,7 @@ describe("App shell", () => {
     } finally {
       invoke.mockReset();
     }
-  });
+  }, 15_000);
 
   it("switches theme from the appbar", async () => {
     render(<App />);

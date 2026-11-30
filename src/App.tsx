@@ -37,6 +37,7 @@ function AppShell() {
   const [directFlashOpen, setDirectFlashOpen] = useState(false);
   const [directFlashPath, setDirectFlashPath] = useState<string>();
   const [directFlashSeq, setDirectFlashSeq] = useState(0);
+  const [directFlashAutoStart, setDirectFlashAutoStart] = useState(false);
   const [flashingBusy, setFlashingBusy] = useState(false);
   const [pendingCapture, setPendingCapture] = useState<{
     serial: string;
@@ -248,9 +249,11 @@ function AppShell() {
         xlsx={preferences.xlsx}
         onPreferencesChange={updatePreferences}
         onBackupImported={() => setRecordsRevision((n) => n + 1)}
-        onOpenDirectFlash={(initialPath) => {
+        onOpenDirectFlash={(initialPath, autoStart) => {
           setSettings(false);
           setDirectFlashPath(initialPath);
+          setDirectFlashAutoStart(Boolean(autoStart));
+          setDirectFlashSeq((n) => n + 1);
           setDirectFlashOpen(true);
         }}
       />
@@ -260,12 +263,16 @@ function AppShell() {
           open={directFlashOpen}
           onOpenChange={(next) => {
             setDirectFlashOpen(next);
-            if (!next) setDirectFlashPath(undefined);
+            if (!next) {
+              setDirectFlashPath(undefined);
+              setDirectFlashAutoStart(false);
+            }
           }}
           language={language}
           collecting={busy}
           initialPath={directFlashPath}
           initialPathSeq={directFlashSeq}
+          autoStart={directFlashAutoStart}
           toolsRevision={toolsRevision}
           onEngineMissingChange={setDirectFlashMissingTool}
           onFlashBusyChange={setFlashingBusy}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ClipboardPaste,
   FileArchive,
@@ -80,6 +80,7 @@ export function DirectFlashDialog({
   collecting,
   initialPath,
   initialPathSeq = 0,
+  autoStart = false,
   toolsRevision = 0,
   onEngineMissingChange,
   onFlashBusyChange,
@@ -92,6 +93,7 @@ export function DirectFlashDialog({
   collecting: boolean;
   initialPath?: string;
   initialPathSeq?: number;
+  autoStart?: boolean;
   toolsRevision?: number;
   onEngineMissingChange?: (missing: boolean) => void;
   onFlashBusyChange?: (busy: boolean) => void;
@@ -121,6 +123,7 @@ export function DirectFlashDialog({
   const [mtkRebootMode, setMtkRebootMode] =
     useState<MtkRebootMode>("preloader");
   const [reset, setReset] = useState(true);
+  const [autoEnterMode, setAutoEnterMode] = useState(true);
   const [waitAdb, setWaitAdb] = useState(false);
   const [autoCapture, setAutoCapture] = useState(false);
   const [flashing, setFlashing] = useState(false);
@@ -131,6 +134,7 @@ export function DirectFlashDialog({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<FlashHistoryEntry[]>([]);
   const [scanningTools, setScanningTools] = useState(false);
+  const autoStartedSeqRef = useRef(-1);
 
   useEffect(() => {
     onFlashBusyChange?.(flashing);
@@ -434,7 +438,9 @@ export function DirectFlashDialog({
       let fastbootSerial: string | undefined;
       let port = parsedManualPort;
       if (selectedTargetId.startsWith("adb:")) {
-        adbSerial = selectedTargetId.slice(4);
+        if (autoEnterMode) {
+          adbSerial = selectedTargetId.slice(4);
+        }
       } else if (selectedTargetId.startsWith("fastboot:")) {
         fastbootSerial = selectedTargetId.slice(9);
       } else if (selectedTargetId.startsWith("com:") && !port) {
@@ -507,6 +513,29 @@ export function DirectFlashDialog({
     Boolean(resolved?.engineAvailable) &&
     targetReady &&
     !busy;
+
+  useEffect(() => {
+    if (
+      !open ||
+      !autoStart ||
+      !canFlash ||
+      batchMode ||
+      discovery?.multipleMatches ||
+      autoStartedSeqRef.current === initialPathSeq
+    ) {
+      return;
+    }
+    autoStartedSeqRef.current = initialPathSeq;
+    void handleFlash();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    open,
+    autoStart,
+    canFlash,
+    batchMode,
+    discovery?.multipleMatches,
+    initialPathSeq,
+  ]);
 
   return (
     <Dialog
@@ -702,6 +731,8 @@ export function DirectFlashDialog({
             onEnterDownloadMode={(serial, vendor) =>
               void handleEnterDownloadMode(serial, vendor)
             }
+            autoEnterMode={autoEnterMode}
+            onAutoEnterModeChange={setAutoEnterMode}
             reset={reset}
             onResetChange={setReset}
             waitAdb={waitAdb}
