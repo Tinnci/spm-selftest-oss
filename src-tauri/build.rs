@@ -49,6 +49,8 @@ fn main() {
             "flash_adb_devices",
             "flash_adb_vendor",
             "flash_reboot",
+            "vendor_flash_engines",
+            "vendor_flash_run",
             "self_test_env",
             "self_test_run",
             "self_test_launcher_layout",

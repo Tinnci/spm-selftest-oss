@@ -22,6 +22,8 @@
     "allow-flash-adb-devices",
     "allow-flash-adb-vendor",
     "allow-flash-reboot",
+    "allow-vendor-flash-engines",
+    "allow-vendor-flash-run",
     "allow-self-test-run",
     "allow-self-test-launcher-layout",
     "allow-self-test-list",

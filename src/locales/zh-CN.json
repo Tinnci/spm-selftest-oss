@@ -620,5 +620,18 @@
   "flash.reboot.autodloader": "UNISOC 下载模式（autodloader）",
   "flash.mtkDownload": "SP Flash Tool 的下载模式进入方式由 MTK 板卡和固件决定，请按该机型说明操作。",
   "flash.unisocDownload": "需要当前固件支持 autodloader。ADB 断开后可在 ResearchDownload 检查设备。",
-  "flash.rebootAfter": "刷写成功后重启到 Android"
+  "flash.rebootAfter": "刷写成功后重启到 Android",
+  "vendorFlash.engine": "整包刷写引擎",
+  "vendorFlash.port": "COM 端口号",
+  "vendorFlash.waiting": "请选择固件文件，再确认刷写。",
+  "vendorFlash.verified": "工具已确认下载成功。日志：{{path}}",
+  "vendorFlash.finished": "工具进程已退出。请查看厂商状态和日志确认结果。日志：{{path}}",
+  "vendorFlash.cancelled": "已取消整包刷写。",
+  "vendorFlash.mtk_v5": "使用 Download Only。请选择该机型的 Scatter 文件和 OEM Download Agent。",
+  "vendorFlash.mtk_v6": "选择含 WRITE-PARTITIONS 的厂商控制台 XML，使用绝对路径并填写相同 COM 口。",
+  "vendorFlash.unisoc": "选择原始 PAC 包。请关闭占用该 COM 口的其他下载工具。",
+  "vendorFlash.useAuth": "选择 OEM 鉴权文件",
+  "vendorFlash.reset": "下载完成后重启设备",
+  "vendorFlash.pickAndFlash": "选择整包并确认刷写",
+  "vendorFlash.log": "厂商刷写日志"
 }

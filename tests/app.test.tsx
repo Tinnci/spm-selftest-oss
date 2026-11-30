@@ -81,6 +81,7 @@ describe("App shell", () => {
         unisoc: true,
         partitions: ["boot"],
       },
+      vendor_flash_engines: { mtk_v5: true, mtk_v6: true, unisoc: true },
       flash_devices: ["DEMO001"],
       flash_adb_devices: [{ serial: "TEST002", model: "Unisoc test" }],
       flash_adb_vendor: "Unisoc",
@@ -102,6 +103,16 @@ describe("App shell", () => {
       await user.click(
         dialog.getByRole("button", { name: "Detect tools and devices" }),
       );
+      await user.selectOptions(
+        await dialog.findByLabelText("Vendor package engine"),
+        "unisoc",
+      );
+      const vendorFlash = dialog.getByRole("button", {
+        name: "Select package and confirm flashing",
+      });
+      expect(vendorFlash).toHaveProperty("disabled", true);
+      await user.type(dialog.getByLabelText("COM port number"), "5");
+      expect(vendorFlash).toHaveProperty("disabled", false);
       await user.selectOptions(
         await dialog.findByLabelText("Device serial"),
         "DEMO001",

@@ -148,6 +148,13 @@ Fastbootd 与 Recovery。对识别为 UNISOC 的 ADB 设备会同时提供固件
 MediaTek 的厂商下载模式按机型操作。
 
 
+Windows 上同一面板的厂商整包入口会调用桌面已安装的控制台引擎。选择对应的测试机 COM 口，
+然后选择 PAC 或 MTK 配置。UNISOC PAC 先进行头部和数据 CRC 校验，可选择刷后重启。
+MTK V5 使用 Scatter 和设备匹配的 OEM DA，可另选鉴权文件，运行 Download Only。
+V6 接受厂商的 `cflashtool-config` 控制台 XML，其中应使用绝对本机路径、指定相同 COM 口，
+包含 `WRITE-PARTITIONS`，并可包含 `REBOOT`。普通 Download-XML 可继续在 SP Flash Tool 界面使用。
+程序回显控制台日志并保存原始日志。PAC 格式参照 [pactool](https://github.com/sdtown-kr/pactool)。
+
 ## CLI
 
     BIN=./src-tauri/target/debug/spm-selftest-cli

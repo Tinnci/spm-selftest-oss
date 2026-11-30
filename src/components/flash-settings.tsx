@@ -3,6 +3,10 @@ import { call } from "@/api/transport";
 import { t, type Language } from "@/i18n";
 import { SettingsGroup } from "@/components/settings-group";
 import { Button } from "@/components/ui/button";
+import {
+  VendorFlashPanel,
+  type VendorEngines,
+} from "@/components/vendor-flash-panel";
 import { Input } from "@/components/ui/input";
 
 type Tools = {
@@ -26,6 +30,8 @@ export function FlashSettings({
   collecting: boolean;
 }) {
   const [tools, setTools] = useState<Tools>();
+  const [engines, setEngines] = useState<VendorEngines>();
+  const [vendorBusy, setVendorBusy] = useState(false);
   const [devices, setDevices] = useState<string[]>([]);
   const [adbDevices, setAdbDevices] = useState<AdbDevice[]>([]);
   const [rebootDevice, setRebootDevice] = useState("");
@@ -60,7 +66,11 @@ export function FlashSettings({
     setRebootDevice("");
     setRebootTarget("system");
     setRebootVendor("");
-    const found = await call<Tools>("flash_tools");
+    const [found, detected] = await Promise.all([
+      call<Tools>("flash_tools"),
+      call<VendorEngines>("vendor_flash_engines"),
+    ]);
+    setEngines(detected);
     setTools(found);
     const [fastboot, adb] = await Promise.allSettled([
       found.fastboot ? call<string[]>("flash_devices") : Promise.resolve([]),
@@ -141,26 +151,34 @@ export function FlashSettings({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="outline"
-            disabled={busy || collecting}
+            disabled={busy || vendorBusy || collecting}
             onClick={() => void run(detect)}
           >
             {t("flash.detect")}
           </Button>
           <Button
             variant="outline"
-            disabled={busy || collecting || !tools?.mtk}
+            disabled={busy || vendorBusy || collecting || !tools?.mtk}
             onClick={() => void run(() => openVendor("mtk"))}
           >
             MTK SP Flash Tool
           </Button>
           <Button
             variant="outline"
-            disabled={busy || collecting || !tools?.unisoc}
+            disabled={busy || vendorBusy || collecting || !tools?.unisoc}
             onClick={() => void run(() => openVendor("unisoc"))}
           >
             UNISOC ResearchDownload
           </Button>
         </div>
+        {engines && Object.values(engines).some(Boolean) && (
+          <VendorFlashPanel
+            engines={engines}
+            language={language}
+            blocked={busy || collecting}
+            onBusy={setVendorBusy}
+          />
+        )}
         {tools && (
           <div className="grid gap-2 border-b pb-3">
             <div className="flex flex-wrap items-end gap-2">
@@ -169,7 +187,7 @@ export function FlashSettings({
                 <select
                   className={selectClass}
                   value={rebootDevice}
-                  disabled={busy || collecting}
+                  disabled={busy || vendorBusy || collecting}
                   onChange={(event) => selectRebootDevice(event.target.value)}
                 >
                   <option value="">{t("flash.chooseDevice")}</option>
@@ -191,7 +209,7 @@ export function FlashSettings({
                 <select
                   className={selectClass}
                   value={rebootTarget}
-                  disabled={!rebootSerial || busy || collecting}
+                  disabled={!rebootSerial || busy || vendorBusy || collecting}
                   onChange={(event) => setRebootTarget(event.target.value)}
                 >
                   {commonRebootTargets.map((target) => (
@@ -208,7 +226,7 @@ export function FlashSettings({
               </label>
               <Button
                 variant="outline"
-                disabled={!rebootSerial || busy || collecting}
+                disabled={!rebootSerial || busy || vendorBusy || collecting}
                 onClick={() => void run(reboot)}
               >
                 {t("flash.rebootAction")}
@@ -246,7 +264,7 @@ export function FlashSettings({
                     <select
                       className={selectClass}
                       value={serial}
-                      disabled={busy || collecting}
+                      disabled={busy || vendorBusy || collecting}
                       onChange={(event) => {
                         setSerial(event.target.value);
                         setDevice(undefined);
@@ -263,7 +281,7 @@ export function FlashSettings({
                   </label>
                   <Button
                     variant="outline"
-                    disabled={!serial || busy || collecting}
+                    disabled={!serial || busy || vendorBusy || collecting}
                     onClick={() =>
                       void run(async () => {
                         setDevice(undefined);
@@ -289,7 +307,7 @@ export function FlashSettings({
                       {t("flash.expectedProduct")}
                       <Input
                         value={product}
-                        disabled={busy || collecting}
+                        disabled={busy || vendorBusy || collecting}
                         onChange={(event) => setProduct(event.target.value)}
                       />
                     </label>
@@ -298,7 +316,7 @@ export function FlashSettings({
                       <select
                         className={selectClass}
                         value={partition}
-                        disabled={busy || collecting}
+                        disabled={busy || vendorBusy || collecting}
                         onChange={(event) => setPartition(event.target.value)}
                       >
                         {tools.partitions.map((name) => (
@@ -310,7 +328,7 @@ export function FlashSettings({
                       <input
                         type="checkbox"
                         checked={rebootAfter}
-                        disabled={busy || collecting}
+                        disabled={busy || vendorBusy || collecting}
                         onChange={(event) =>
                           setRebootAfter(event.target.checked)
                         }
@@ -321,7 +339,10 @@ export function FlashSettings({
                       variant="outline"
                       className="justify-self-start"
                       disabled={
-                        product.trim() !== device.product || busy || collecting
+                        product.trim() !== device.product ||
+                        busy ||
+                        vendorBusy ||
+                        collecting
                       }
                       onClick={() => void run(flash)}
                     >

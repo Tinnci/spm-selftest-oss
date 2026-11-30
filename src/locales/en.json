@@ -620,5 +620,18 @@
   "flash.reboot.autodloader": "UNISOC download mode (autodloader)",
   "flash.mtkDownload": "The SP Flash Tool download-mode procedure depends on the MediaTek board and firmware. Follow the device instructions.",
   "flash.unisocDownload": "The firmware must support autodloader. Check for the device in ResearchDownload after ADB disconnects.",
-  "flash.rebootAfter": "Reboot into Android after a successful flash"
+  "flash.rebootAfter": "Reboot into Android after a successful flash",
+  "vendorFlash.engine": "Vendor package engine",
+  "vendorFlash.port": "COM port number",
+  "vendorFlash.waiting": "Choose the firmware files, then confirm the operation.",
+  "vendorFlash.verified": "The tool confirmed a successful download. Log: {{path}}",
+  "vendorFlash.finished": "The tool exited. Check its own status and log for the result. Log: {{path}}",
+  "vendorFlash.cancelled": "Package flashing canceled.",
+  "vendorFlash.mtk_v5": "Download Only. Select the Scatter file and the OEM Download Agent for this device.",
+  "vendorFlash.mtk_v6": "Select an OEM console XML with WRITE-PARTITIONS and an explicit COM port. Use absolute paths.",
+  "vendorFlash.unisoc": "Select an original PAC. Close other download tools using this COM port.",
+  "vendorFlash.useAuth": "Select an OEM authentication file",
+  "vendorFlash.reset": "Restart the device after download",
+  "vendorFlash.pickAndFlash": "Select package and confirm flashing",
+  "vendorFlash.log": "Vendor flashing log"
 }

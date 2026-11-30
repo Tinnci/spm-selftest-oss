@@ -2,6 +2,7 @@
 
 mod desktop_update;
 mod flashing;
+mod vendor_flash;
 
 use spm_selftest::self_test;
 
@@ -30,6 +31,8 @@ fn main() {
             flashing::flash_adb_devices,
             flashing::flash_adb_vendor,
             flashing::flash_reboot,
+            vendor_flash::vendor_flash_engines,
+            vendor_flash::vendor_flash_run,
             self_test::self_test_env,
             self_test::self_test_run,
             self_test::self_test_launcher_layout,

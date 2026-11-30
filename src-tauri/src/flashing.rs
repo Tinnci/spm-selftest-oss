@@ -19,7 +19,7 @@ const PARTITIONS: &[&str] = &[
     "product",
     "odm",
 ];
-static FLASH: Mutex<()> = Mutex::const_new(());
+pub(super) static FLASH: Mutex<()> = Mutex::const_new(());
 
 #[derive(Serialize)]
 pub struct FlashTools {
@@ -78,24 +78,28 @@ fn adb() -> Option<PathBuf> {
     bundled_tool(exe).or_else(|| self_test::resolve_adb_path(None))
 }
 
+pub(super) fn mtk_tool(desktop: &Path, relative: &str) -> Option<PathBuf> {
+    std::fs::read_dir(desktop)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("SP_Flash_Tool_Selector_")
+        })
+        .map(|entry| entry.path().join(relative))
+        .filter(|path| path.is_file())
+        .max()
+}
+
 fn vendor_tool(app: &AppHandle, vendor: &str) -> Option<PathBuf> {
     if !cfg!(windows) {
         return None;
     }
     let desktop = app.path().desktop_dir().ok()?;
     match vendor {
-        "mtk" => std::fs::read_dir(desktop)
-            .ok()?
-            .flatten()
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("SP_Flash_Tool_Selector_")
-            })
-            .map(|entry| entry.path().join("FlashToolSelector.exe"))
-            .filter(|path| path.is_file())
-            .max(),
+        "mtk" => mtk_tool(&desktop, "FlashToolSelector.exe"),
         "unisoc" => {
             let path = desktop.join("UNISOC download tools/Bin/ResearchDownload.exe");
             path.is_file().then_some(path)
