@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+#[cfg(any(windows, test))]
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, ipc::Channel};
 
