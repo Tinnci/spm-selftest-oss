@@ -22,6 +22,7 @@ import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
 
 const GIB = 1024 * 1024 * 1024;
@@ -53,6 +54,7 @@ export function FirmwareCachePanel({
   const [overview, setOverview] = useState<FirmwareCacheOverview | null>(null);
   const [busy, setBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [status, setStatus] = useState("");
 
   const load = useCallback(async () => {
@@ -67,8 +69,18 @@ export function FirmwareCachePanel({
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!confirmDeleteKey) return;
+    const timer = window.setTimeout(() => setConfirmDeleteKey(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteKey]);
+
   if (!overview) {
-    return null;
+    return (
+      <div className="rounded-md border p-3 text-xs text-muted-foreground">
+        {t("flashCache.loading")}
+      </div>
+    );
   }
 
   const maxGb = Math.max(1, Math.round(overview.config.maxBytes / GIB));
@@ -112,21 +124,20 @@ export function FirmwareCachePanel({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-1.5 text-xs">
-            <input
-              type="checkbox"
+            <Checkbox
               checked={overview.config.enabled}
               disabled={effectiveBusy}
-              onChange={(event) =>
+              onCheckedChange={(checked) =>
                 void runAction(() =>
                   updateFirmwareCacheConfig(
-                    event.target.checked,
+                    checked === true,
                     overview.config.cacheDir,
                     maxGb,
                   ),
                 )
               }
             />
-            {t("flashCache.enabled")}
+            <span>{t("flashCache.enabled")}</span>
           </label>
           <select
             className={selectClass}
@@ -293,17 +304,33 @@ export function FirmwareCachePanel({
                       <Pin aria-hidden="true" size={13} />
                     )}
                   </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={effectiveBusy}
-                    title={t("flashCache.delete")}
-                    onClick={() =>
-                      void runAction(() => deleteFirmwareCacheEntry(entry.key))
-                    }
-                  >
-                    <Trash2 aria-hidden="true" size={13} />
-                  </Button>
+                  <div className="ml-1 border-l pl-1">
+                    {confirmDeleteKey === entry.key ? (
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={effectiveBusy}
+                        onClick={() => {
+                          setConfirmDeleteKey(null);
+                          void runAction(() =>
+                            deleteFirmwareCacheEntry(entry.key),
+                          );
+                        }}
+                      >
+                        {t("flashCache.confirmDelete")}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={effectiveBusy}
+                        title={t("flashCache.delete")}
+                        onClick={() => setConfirmDeleteKey(entry.key)}
+                      >
+                        <Trash2 aria-hidden="true" size={13} />
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </li>
             );

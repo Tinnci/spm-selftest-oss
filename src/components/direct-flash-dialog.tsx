@@ -131,6 +131,7 @@ export function DirectFlashDialog({
   const [flashing, setFlashing] = useState(false);
   const [stageEvent, setStageEvent] = useState<FlashProgressEvent | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [inspectError, setInspectError] = useState("");
   const [status, setStatus] = useState("");
   const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -194,6 +195,7 @@ export function DirectFlashDialog({
       const trimmed = targetPath.trim();
       if (!trimmed) return;
       setResolving(true);
+      setInspectError("");
       setStatus("");
       setCapturedSerial(null);
       try {
@@ -210,7 +212,7 @@ export function DirectFlashDialog({
         await refreshTargets(trimmed, nextCandidate);
       } catch (error) {
         setResolved(null);
-        setStatus(error instanceof Error ? error.message : String(error));
+        setInspectError(error instanceof Error ? error.message : String(error));
       } finally {
         setResolving(false);
       }
@@ -248,6 +250,7 @@ export function DirectFlashDialog({
   async function downloadAndInspect() {
     setDownloading(true);
     setCachedHit(false);
+    setInspectError("");
     setStatus("");
     try {
       const downloaded = await downloadFirmware(
@@ -565,6 +568,7 @@ export function DirectFlashDialog({
             <Button
               variant={historyOpen ? "secondary" : "ghost"}
               size="sm"
+              aria-pressed={historyOpen}
               disabled={busy}
               onClick={() => setHistoryOpen((current) => !current)}
             >
@@ -576,7 +580,7 @@ export function DirectFlashDialog({
         </DialogHeader>
 
         <div className="grid gap-4">
-          {historyOpen && (
+          {historyOpen ? (
             <FlashHistoryPanel
               entries={history}
               busy={busy}
@@ -591,248 +595,269 @@ export function DirectFlashDialog({
                   .catch(() => {})
               }
             />
-          )}
-
-          <div className="grid gap-2">
-            <label className="grid gap-1 text-sm">
-              {t("directFlash.pathLabel")}
-              <div className="flex flex-wrap gap-2">
-                <Input
-                  className="min-w-[220px] flex-1"
-                  value={path}
-                  placeholder={t("directFlash.pathPlaceholder")}
-                  disabled={busy}
-                  onChange={(event) => {
-                    setPath(event.target.value);
-                    setResolved(null);
-                    setCandidate("");
-                    setCachedHit(false);
-                    setStatus("");
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !busy && path.trim()) {
-                      event.preventDefault();
-                      void inspect(path);
-                    }
-                  }}
-                />
-                <Button
-                  variant="outline"
-                  disabled={busy || !path.trim()}
-                  onClick={() => void inspect(path)}
-                >
-                  {t("directFlash.inspect")}
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void handlePasteLink()}
-                >
-                  <ClipboardPaste aria-hidden="true" size={14} />
-                  {t("directFlash.pasteLink")}
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void handleBrowse("file")}
-                >
-                  <FileArchive aria-hidden="true" size={14} />
-                  {t("directFlash.browseFile")}
-                </Button>
-                <Button
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void handleBrowse("folder")}
-                >
-                  <FolderOpen aria-hidden="true" size={14} />
-                  {t("directFlash.browseFolder")}
-                </Button>
-              </div>
-            </label>
-            <p className="rounded border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
-              {t("directFlash.dropZoneHint")}
-            </p>
-            {showDownload && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-                <span className="text-muted-foreground">
-                  {t("directFlash.downloadCacheHint")}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void downloadAndInspect()}
-                >
-                  <Download aria-hidden="true" size={14} />
-                  {t("directFlash.downloadAndInspect")}
-                </Button>
-              </div>
-            )}
-            {downloadProgress && (
-              <div className="grid gap-1.5 rounded-md border p-2.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span role="status" className="font-medium">
-                    {downloadProgress.bytes === downloadProgress.total
-                      ? t("flash.verifyingDownloaded")
-                      : t("flash.downloading", {
-                          percent: Math.floor(
-                            (downloadProgress.bytes /
-                              Math.max(1, downloadProgress.total)) *
-                              100,
-                          ),
-                        })}
-                  </span>
-                  <span className="font-mono text-muted-foreground">
-                    {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
-                    {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
-                  </span>
+          ) : (
+            <>
+              <div className="grid gap-2">
+                <label className="grid gap-1 text-sm">
+                  {t("directFlash.pathLabel")}
+                  <div className="flex flex-wrap gap-2">
+                    <Input
+                      className="min-w-[220px] flex-1"
+                      value={path}
+                      placeholder={t("directFlash.pathPlaceholder")}
+                      disabled={busy}
+                      onChange={(event) => {
+                        setPath(event.target.value);
+                        setResolved(null);
+                        setCandidate("");
+                        setCachedHit(false);
+                        setInspectError("");
+                        setStatus("");
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !busy && path.trim()) {
+                          event.preventDefault();
+                          void inspect(path);
+                        }
+                      }}
+                    />
+                    <Button
+                      variant="outline"
+                      disabled={busy || !path.trim()}
+                      onClick={() => void inspect(path)}
+                    >
+                      {t("directFlash.inspect")}
+                    </Button>
+                  </div>
+                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
+                  <span>{t("directFlash.dropZoneHint")}</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      disabled={busy}
+                      onClick={() => void handlePasteLink()}
+                    >
+                      <ClipboardPaste aria-hidden="true" size={13} />
+                      {t("directFlash.pasteLink")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      disabled={busy}
+                      onClick={() => void handleBrowse("file")}
+                    >
+                      <FileArchive aria-hidden="true" size={13} />
+                      {t("directFlash.browseFile")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs"
+                      disabled={busy}
+                      onClick={() => void handleBrowse("folder")}
+                    >
+                      <FolderOpen aria-hidden="true" size={13} />
+                      {t("directFlash.browseFolder")}
+                    </Button>
+                  </div>
                 </div>
-                <Progress
-                  value={Math.floor(
-                    (downloadProgress.bytes /
-                      Math.max(1, downloadProgress.total)) *
-                      100,
-                  )}
-                  className="h-1.5"
-                />
-              </div>
-            )}
-            {recentPaths.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-muted-foreground">
-                  {t("directFlash.recent")}:
-                </span>
-                {recentPaths.map((recent) => (
-                  <Button
-                    key={recent}
-                    variant="ghost"
-                    size="sm"
-                    className="h-6 max-w-64 truncate px-2 text-xs"
-                    disabled={busy}
-                    title={recent}
-                    onClick={() => {
-                      setPath(recent);
-                      void inspect(recent);
-                    }}
+                {inspectError && (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
                   >
-                    {recent}
-                  </Button>
-                ))}
+                    {inspectError}
+                  </p>
+                )}
+                {showDownload && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+                    <span className="text-muted-foreground">
+                      {t("directFlash.downloadCacheHint")}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void downloadAndInspect()}
+                    >
+                      <Download aria-hidden="true" size={14} />
+                      {t("directFlash.downloadAndInspect")}
+                    </Button>
+                  </div>
+                )}
+                {downloadProgress && (
+                  <div className="grid gap-1.5 rounded-md border p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span role="status" className="font-medium">
+                        {downloadProgress.bytes === downloadProgress.total
+                          ? t("flash.verifyingDownloaded")
+                          : t("flash.downloading", {
+                              percent: Math.floor(
+                                (downloadProgress.bytes /
+                                  Math.max(1, downloadProgress.total)) *
+                                  100,
+                              ),
+                            })}
+                      </span>
+                      <span className="font-mono text-muted-foreground">
+                        {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
+                        {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
+                      </span>
+                    </div>
+                    <Progress
+                      value={Math.floor(
+                        (downloadProgress.bytes /
+                          Math.max(1, downloadProgress.total)) *
+                          100,
+                      )}
+                      className="h-1.5"
+                    />
+                  </div>
+                )}
+                {recentPaths.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    <span className="text-muted-foreground">
+                      {t("directFlash.recent")}:
+                    </span>
+                    {recentPaths.map((recent) => (
+                      <Button
+                        key={recent}
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 max-w-64 truncate px-2 text-xs"
+                        disabled={busy}
+                        title={recent}
+                        onClick={() => {
+                          setPath(recent);
+                          void inspect(recent);
+                        }}
+                      >
+                        {recent}
+                      </Button>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          {resolved && (
-            <FirmwareSummaryCard
-              resolved={resolved}
-              candidate={candidate}
-              onCandidateChange={(next) => {
-                setCandidate(next);
-                if (next) void inspect(path, next);
-              }}
-              daPath={daPath}
-              onDaPathChange={setDaPath}
-              authPath={authPath}
-              onAuthPathChange={setAuthPath}
-              expectedProduct={expectedProduct}
-              onExpectedProductChange={setExpectedProduct}
-              partition={partition}
-              onPartitionChange={setPartition}
-              onBrowseDa={() => void handleBrowse("da")}
-              onBrowseAuth={() => void handleBrowse("auth")}
-              onScanTools={() => void handleScanTools()}
-              onBrowseToolFile={() => void handleBrowseTool("tool")}
-              onBrowseToolFolder={() => void handleBrowseTool("folder")}
-              scanningTools={scanningTools}
-              cachedHit={cachedHit}
-              busy={busy}
-            />
-          )}
-
-          <TargetSelector
-            discovery={discovery}
-            selectedTargetId={selectedTargetId}
-            onSelectTargetId={setSelectedTargetId}
-            batchMode={batchMode}
-            onBatchModeChange={(next) => {
-              setBatchMode(next);
-              setBatchOutcomes([]);
-            }}
-            batchIds={batchIds}
-            onToggleBatchId={toggleBatchId}
-            continueOnError={continueOnError}
-            onContinueOnErrorChange={setContinueOnError}
-            batchOutcomes={batchOutcomes}
-            activeTargetId={flashing ? (stageEvent?.targetId ?? null) : null}
-            manualPort={manualPort}
-            onManualPortChange={setManualPort}
-            showMtkRebootMode={
-              resolved?.engine === "mtk_v5" || resolved?.engine === "mtk_v6"
-            }
-            mtkRebootMode={mtkRebootMode}
-            onMtkRebootModeChange={setMtkRebootMode}
-            onEnterDownloadMode={(serial, vendor) =>
-              void handleEnterDownloadMode(serial, vendor)
-            }
-            autoEnterMode={autoEnterMode}
-            onAutoEnterModeChange={setAutoEnterMode}
-            reset={reset}
-            onResetChange={setReset}
-            waitAdb={waitAdb}
-            onWaitAdbChange={setWaitAdb}
-            autoCapture={autoCapture}
-            onAutoCaptureChange={setAutoCapture}
-            onRefresh={() => void refreshTargets(path, candidate)}
-            busy={busy}
-          />
-
-          {stageEvent && (
-            <div className="grid gap-1 text-sm">
-              <p role="status">
-                {stageEvent.targetIndex && stageEvent.targetTotal
-                  ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
-                  : ""}
-                {stageEvent.message}
-              </p>
-              {stageEvent.percent !== null && (
-                <Progress value={stageEvent.percent} />
+              {resolved && (
+                <FirmwareSummaryCard
+                  resolved={resolved}
+                  candidate={candidate}
+                  onCandidateChange={(next) => {
+                    setCandidate(next);
+                    if (next) void inspect(path, next);
+                  }}
+                  daPath={daPath}
+                  onDaPathChange={setDaPath}
+                  authPath={authPath}
+                  onAuthPathChange={setAuthPath}
+                  expectedProduct={expectedProduct}
+                  onExpectedProductChange={setExpectedProduct}
+                  partition={partition}
+                  onPartitionChange={setPartition}
+                  onBrowseDa={() => void handleBrowse("da")}
+                  onBrowseAuth={() => void handleBrowse("auth")}
+                  onScanTools={() => void handleScanTools()}
+                  onBrowseToolFile={() => void handleBrowseTool("tool")}
+                  onBrowseToolFolder={() => void handleBrowseTool("folder")}
+                  scanningTools={scanningTools}
+                  cachedHit={cachedHit}
+                  busy={busy}
+                />
               )}
-            </div>
-          )}
 
-          {status && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p
-                role="status"
-                className="whitespace-pre-wrap break-all text-sm"
-              >
-                {status}
-              </p>
-              {capturedSerial && onCaptureDevice && (
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    onCaptureDevice(
-                      capturedSerial,
-                      resolved?.selectedFile ?? path.trim(),
-                    )
-                  }
+              <TargetSelector
+                discovery={discovery}
+                selectedTargetId={selectedTargetId}
+                onSelectTargetId={setSelectedTargetId}
+                batchMode={batchMode}
+                onBatchModeChange={(next) => {
+                  setBatchMode(next);
+                  setBatchOutcomes([]);
+                }}
+                batchIds={batchIds}
+                onToggleBatchId={toggleBatchId}
+                continueOnError={continueOnError}
+                onContinueOnErrorChange={setContinueOnError}
+                batchOutcomes={batchOutcomes}
+                activeTargetId={
+                  flashing ? (stageEvent?.targetId ?? null) : null
+                }
+                manualPort={manualPort}
+                onManualPortChange={setManualPort}
+                showMtkRebootMode={
+                  resolved?.engine === "mtk_v5" || resolved?.engine === "mtk_v6"
+                }
+                mtkRebootMode={mtkRebootMode}
+                onMtkRebootModeChange={setMtkRebootMode}
+                onEnterDownloadMode={(serial, vendor) =>
+                  void handleEnterDownloadMode(serial, vendor)
+                }
+                autoEnterMode={autoEnterMode}
+                onAutoEnterModeChange={setAutoEnterMode}
+                reset={reset}
+                onResetChange={setReset}
+                waitAdb={waitAdb}
+                onWaitAdbChange={setWaitAdb}
+                autoCapture={autoCapture}
+                onAutoCaptureChange={setAutoCapture}
+                onRefresh={() => void refreshTargets(path, candidate)}
+                busy={busy}
+              />
+
+              {stageEvent && (
+                <div className="grid gap-1 text-sm">
+                  <p role="status">
+                    {stageEvent.targetIndex && stageEvent.targetTotal
+                      ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
+                      : ""}
+                    {stageEvent.message}
+                  </p>
+                  {stageEvent.percent !== null && (
+                    <Progress value={stageEvent.percent} />
+                  )}
+                </div>
+              )}
+
+              {status && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p
+                    role="status"
+                    className="whitespace-pre-wrap break-all text-sm"
+                  >
+                    {status}
+                  </p>
+                  {capturedSerial && onCaptureDevice && (
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        onCaptureDevice(
+                          capturedSerial,
+                          resolved?.selectedFile ?? path.trim(),
+                        )
+                      }
+                    >
+                      <Smartphone aria-hidden="true" size={14} />
+                      {t("directFlash.captureNow")}
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {logs.length > 0 && (
+                <pre
+                  role="log"
+                  aria-label={t("vendorFlash.log")}
+                  className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words"
                 >
-                  <Smartphone aria-hidden="true" size={14} />
-                  {t("directFlash.captureNow")}
-                </Button>
+                  {logs.join("\n")}
+                </pre>
               )}
-            </div>
-          )}
-
-          {logs.length > 0 && (
-            <pre
-              role="log"
-              aria-label={t("vendorFlash.log")}
-              className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words"
-            >
-              {logs.join("\n")}
-            </pre>
+            </>
           )}
         </div>
 

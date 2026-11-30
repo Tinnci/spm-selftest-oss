@@ -21,6 +21,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { XlsxSettings } from "@/components/self-test/xlsx-settings";
 import { SettingsGroup } from "@/components/settings-group";
 import { FlashSettings } from "@/components/flash-settings";
+import { FlashToolsPanel } from "@/components/flash/flash-tools-panel";
+import { FirmwareCachePanel } from "@/components/flash/firmware-cache-panel";
 import { UpdateSettings } from "@/components/update-settings";
 import type { useDesktopUpdate } from "@/hooks/useDesktopUpdate";
 import { Spinner } from "@/components/ui/spinner";
@@ -349,12 +351,29 @@ export function SettingsDialog({
             </SettingsGroup>
 
             {desktop() && (
-              <FlashSettings
-                language={language}
-                collecting={collecting}
-                toolsRevision={toolsRevision}
-                onOpenDirectFlash={onOpenDirectFlash}
-              />
+              <>
+                <SettingsGroup title={t("flashTools.title")}>
+                  <FlashToolsPanel
+                    toolsRevision={toolsRevision}
+                    disabled={collecting}
+                  />
+                </SettingsGroup>
+                <SettingsGroup title={t("flashCache.title")}>
+                  <FirmwareCachePanel
+                    disabled={collecting}
+                    onUsePath={
+                      onOpenDirectFlash
+                        ? (cachedPath) => onOpenDirectFlash(cachedPath)
+                        : undefined
+                    }
+                  />
+                </SettingsGroup>
+                <FlashSettings
+                  language={language}
+                  collecting={collecting}
+                  onOpenDirectFlash={onOpenDirectFlash}
+                />
+              </>
             )}
 
             <SettingsGroup title={t("settings.about")}>

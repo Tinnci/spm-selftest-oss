@@ -762,6 +762,8 @@
   "flashCache.logs": "缓存日志",
   "flashCache.openLog": "打开日志文件",
   "flashCache.logsEmpty": "暂无缓存事件日志。",
+  "flashCache.loading": "正在加载固件缓存…",
+  "flashCache.confirmDelete": "确认删除？",
   "flashCache.empty": "暂无缓存固件。下载或解压后的固件包将自动显示在此处。",
   "flashCache.useCached": "在按路径刷写中打开",
   "flashCache.pinned": "已固定",

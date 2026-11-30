@@ -762,6 +762,8 @@
   "flashCache.logs": "Cache logs",
   "flashCache.openLog": "Open log file",
   "flashCache.logsEmpty": "No cache events recorded yet.",
+  "flashCache.loading": "Loading firmware cache…",
+  "flashCache.confirmDelete": "Confirm?",
   "flashCache.empty": "No cached ROMs yet. Downloaded and extracted packages will appear here.",
   "flashCache.useCached": "Open in Direct Flash",
   "flashCache.pinned": "Pinned",

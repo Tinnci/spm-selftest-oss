@@ -5,12 +5,11 @@ import { copyText } from "@/api/shell";
 import { t, type Language } from "@/i18n";
 import { SettingsGroup } from "@/components/settings-group";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   VendorFlashPanel,
   type VendorEngines,
 } from "@/components/vendor-flash-panel";
-import { FlashToolsPanel } from "@/components/flash/flash-tools-panel";
-import { FirmwareCachePanel } from "@/components/flash/firmware-cache-panel";
 import { Input } from "@/components/ui/input";
 
 type Tools = {
@@ -39,12 +38,10 @@ const selectClass =
 export function FlashSettings({
   language,
   collecting,
-  toolsRevision = 0,
   onOpenDirectFlash,
 }: {
   language: Language;
   collecting: boolean;
-  toolsRevision?: number;
   onOpenDirectFlash?: (initialPath?: string, autoStart?: boolean) => void;
 }) {
   const [tools, setTools] = useState<Tools>();
@@ -255,19 +252,6 @@ export function FlashSettings({
   return (
     <SettingsGroup title={t("flash.title")}>
       <div className="grid gap-3">
-        <FlashToolsPanel
-          toolsRevision={toolsRevision}
-          disabled={busy || vendorBusy || collecting}
-          onChanged={() => void run(detect)}
-        />
-        <FirmwareCachePanel
-          disabled={busy || vendorBusy || collecting}
-          onUsePath={
-            onOpenDirectFlash
-              ? (cachedPath) => onOpenDirectFlash(cachedPath)
-              : undefined
-          }
-        />
         <div className="flex flex-wrap items-center gap-2">
           {onOpenDirectFlash && (
             <Button
@@ -408,15 +392,14 @@ export function FlashSettings({
             </Button>
             {onOpenDirectFlash && (
               <label className="flex items-center gap-1.5 text-sm">
-                <input
-                  type="checkbox"
+                <Checkbox
                   checked={autoFlashDownloaded}
                   disabled={busy || vendorBusy || collecting}
-                  onChange={(event) =>
-                    setAutoFlashDownloaded(event.target.checked)
+                  onCheckedChange={(checked) =>
+                    setAutoFlashDownloaded(checked === true)
                   }
                 />
-                {t("flash.autoFlashDownloaded")}
+                <span>{t("flash.autoFlashDownloaded")}</span>
               </label>
             )}
             {downloadedPath && onOpenDirectFlash && (
@@ -640,15 +623,14 @@ export function FlashSettings({
                       </select>
                     </label>
                     <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                      <input
-                        type="checkbox"
+                      <Checkbox
                         checked={rebootAfter}
                         disabled={busy || vendorBusy || collecting}
-                        onChange={(event) =>
-                          setRebootAfter(event.target.checked)
+                        onCheckedChange={(checked) =>
+                          setRebootAfter(checked === true)
                         }
                       />
-                      {t("flash.rebootAfter")}
+                      <span>{t("flash.rebootAfter")}</span>
                     </label>
                     <Button
                       variant="outline"
