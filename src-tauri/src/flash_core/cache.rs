@@ -100,13 +100,8 @@ pub fn load_cache_config_from(path: &Path) -> FirmwareCacheConfig {
 }
 
 pub fn save_cache_config_to(path: &Path, config: &FirmwareCacheConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
-    fs::write(&tmp, json).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, path).map_err(|error| error.to_string())
+    self_test::write_atomic(path, &json).map_err(|error| error.message.unwrap_or(error.code))
 }
 
 pub fn load_cache_config() -> FirmwareCacheConfig {
@@ -261,12 +256,9 @@ pub fn load_index_from(root: &Path) -> Vec<CacheEntry> {
 }
 
 pub fn save_index_to(root: &Path, entries: &[CacheEntry]) -> Result<(), String> {
-    fs::create_dir_all(root).map_err(|error| error.to_string())?;
     let path = index_file_path(root);
-    let tmp = root.join("index.json.tmp");
     let json = serde_json::to_vec_pretty(entries).map_err(|error| error.to_string())?;
-    fs::write(&tmp, json).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, &path).map_err(|error| error.to_string())
+    self_test::write_atomic(&path, &json).map_err(|error| error.message.unwrap_or(error.code))
 }
 
 pub fn sweep_stale_entries_in(root: &Path) -> usize {

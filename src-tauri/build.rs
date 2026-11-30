@@ -1,6 +1,8 @@
 fn emit_git_version() {
     println!("cargo:rerun-if-changed=../.git/HEAD");
     println!("cargo:rerun-if-changed=../.git/packed-refs");
+    println!("cargo:rerun-if-env-changed=SELFTEST_GIT_SHA");
+    println!("cargo:rerun-if-env-changed=SELFTEST_GIT_REV");
     let run_git = |args: &[&str]| -> Option<String> {
         std::process::Command::new("git")
             .args(args)
@@ -10,13 +12,22 @@ fn emit_git_version() {
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
             .filter(|s| !s.is_empty())
     };
-    let sha = run_git(&["rev-parse", "--short=7", "HEAD"]).or_else(|| {
-        std::env::var("GITHUB_SHA")
+    let env_non_empty = |key: &str| {
+        std::env::var(key)
             .ok()
-            .map(|s| s.chars().take(7).collect::<String>())
+            .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-    });
-    let rev = run_git(&["rev-list", "--count", "HEAD"]);
+    };
+    let sha = env_non_empty("SELFTEST_GIT_SHA")
+        .or_else(|| run_git(&["rev-parse", "--short=7", "HEAD"]))
+        .or_else(|| {
+            std::env::var("GITHUB_SHA")
+                .ok()
+                .map(|s| s.chars().take(7).collect::<String>())
+                .filter(|s| !s.is_empty())
+        });
+    let rev =
+        env_non_empty("SELFTEST_GIT_REV").or_else(|| run_git(&["rev-list", "--count", "HEAD"]));
     let pkg = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".into());
     let display = match (&rev, &sha) {
         (Some(r), Some(s)) => format!("{pkg} (r{r} · {s})"),

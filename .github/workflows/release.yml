@@ -11,7 +11,7 @@ on:
         type: string
 
 concurrency:
-  group: desktop-release
+  group: desktop-release-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      git_rev: ${{ steps.git-meta.outputs.git_rev }}
+      git_sha: ${{ steps.git-meta.outputs.git_sha }}
     steps:
       - name: Select and validate the tag
         id: tag
@@ -50,6 +52,12 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
           ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - name: Capture git revision metadata
+        id: git-meta
+        run: |
+          echo "git_rev=$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+          echo "git_sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         with:
@@ -156,7 +164,7 @@ jobs:
         with:
           persist-credentials: false
           ref: refs/tags/${{ needs.draft.outputs.tag }}
-          fetch-depth: 0
+          fetch-depth: 1
 
       - uses: actions/download-artifact@v8
         with:
@@ -171,9 +179,10 @@ jobs:
 
       - if: runner.os == 'Linux'
         name: Install Tauri system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
+        uses: awalsh128/cache-apt-pkgs-action@v1
+        with:
+          packages: libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils lld
+          version: 1.0
 
       - uses: actions/setup-node@v7
         with:
@@ -183,20 +192,44 @@ jobs:
         with:
           toolchain: 1.99.0
 
+      - if: matrix.runner_arch == 'X64'
+        name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           shared-key: tauri-release-${{ matrix.arch_label }}
 
-      - name: Install Tauri CLI
+      - name: Read Tauri CLI version
+        id: cli-ver
         shell: bash
-        run: npm install --no-save --no-package-lock "@tauri-apps/cli@$(node -p "require('./package.json').devDependencies['@tauri-apps/cli']")"
+        run: echo "version=$(node -p "require('./package.json').devDependencies['@tauri-apps/cli']")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Tauri CLI
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            node_modules/@tauri-apps
+            node_modules/.bin
+          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-${{ steps.cli-ver.outputs.version }}
+
+      - if: steps.cli-cache.outputs.cache-hit != 'true'
+        name: Install Tauri CLI
+        shell: bash
+        run: npm install --no-save --no-package-lock "@tauri-apps/cli@${{ steps.cli-ver.outputs.version }}"
 
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
+          SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
+          SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
         with:
           releaseId: ${{ needs.draft.outputs.release-id }}
           uploadUpdaterJson: false
@@ -216,6 +249,10 @@ jobs:
           RELEASE_TAG: ${{ needs.draft.outputs.tag }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
+          SCCACHE_GHA_ENABLED: "true"
+          SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
+          SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
         run: |
           $version = $env:RELEASE_TAG.TrimStart('v')
           $name = "SPM-SelfTest-$version-$env:ARCH_LABEL"

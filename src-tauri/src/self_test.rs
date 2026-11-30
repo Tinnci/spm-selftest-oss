@@ -828,7 +828,9 @@ pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
     }
     let mut index = read_index()?;
     index.retain(|s| s.id != clean);
-    write_index(&index)
+    write_index(&index)?;
+    let _ = gc_orphan_blobs();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1261,5 +1263,47 @@ mod tests {
         assert_eq!(diff.features_same, vec!["android.hardware.drm"]);
         assert_eq!(diff.features_added, vec!["feature.new"]);
         assert_eq!(diff.key_fields.len(), 5);
+    }
+
+    #[test]
+    fn write_atomic_and_gc_orphan_blobs_are_crash_safe() {
+        let base = std::env::temp_dir().join(format!("spm-storage-hc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        let target = base.join("nested").join("state.json");
+        write_atomic(&target, br#"{"v":1}"#).unwrap();
+        write_atomic(&target, br#"{"v":2}"#).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), br#"{"v":2}"#);
+        let leftovers: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        let records = base.join("records");
+        let blobs = base.join("blobs");
+        std::fs::create_dir_all(&records).unwrap();
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(
+            records.join("r1.json"),
+            br#"{"packages_hash":"keep-pkg","features_hash":"keep-feat"}"#,
+        )
+        .unwrap();
+        std::fs::write(blobs.join("keep-pkg.json"), b"[]").unwrap();
+        std::fs::write(blobs.join("keep-feat.json"), b"[]").unwrap();
+        std::fs::write(blobs.join("orphan-old.json"), b"[]").unwrap();
+
+        assert_eq!(gc_orphan_blobs_in(&records, &blobs), 1);
+        assert!(blobs.join("keep-pkg.json").is_file());
+        assert!(blobs.join("keep-feat.json").is_file());
+        assert!(!blobs.join("orphan-old.json").exists());
+
+        std::fs::write(blobs.join("orphan-safe.json"), b"[]").unwrap();
+        std::fs::write(records.join("corrupt.json"), b"{bad").unwrap();
+        assert_eq!(gc_orphan_blobs_in(&records, &blobs), 0);
+        assert!(blobs.join("orphan-safe.json").is_file());
+
+        std::fs::remove_dir_all(base).unwrap();
     }
 }

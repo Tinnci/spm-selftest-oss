@@ -34,13 +34,8 @@ pub fn append_history_to(
     let mut list = load_history_from(path).unwrap_or_default();
     list.insert(0, entry);
     list.truncate(MAX_HISTORY_ENTRIES);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(&list).map_err(|error| error.to_string())?;
-    fs::write(&tmp, json).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, path).map_err(|error| error.to_string())?;
+    self_test::write_atomic(path, &json).map_err(|error| error.message.unwrap_or(error.code))?;
     Ok(list)
 }
 

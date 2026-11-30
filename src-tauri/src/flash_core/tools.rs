@@ -173,13 +173,8 @@ pub fn load_config_from(path: &Path) -> FlashToolConfig {
 }
 
 pub fn save_config_to(path: &Path, cfg: &FlashToolConfig) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(cfg).map_err(|error| error.to_string())?;
-    fs::write(&tmp, json).map_err(|error| error.to_string())?;
-    fs::rename(&tmp, path).map_err(|error| error.to_string())
+    self_test::write_atomic(path, &json).map_err(|error| error.message.unwrap_or(error.code))
 }
 
 pub fn load_config() -> FlashToolConfig {

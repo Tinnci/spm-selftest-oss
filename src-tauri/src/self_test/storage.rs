@@ -1,7 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn platform_base() -> Option<PathBuf> {
     let non_empty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
@@ -84,12 +88,23 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SelfTestError> {
     let parent = path
         .parent()
         .ok_or_else(|| SelfTestError::new("io_failed"))?;
+    std::fs::create_dir_all(parent).map_err(|_| SelfTestError::new("io_failed"))?;
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("record.json");
-    let tmp = parent.join(format!(".{name}.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|_| SelfTestError::new("io_failed"))?;
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(SelfTestError::new("io_failed"));
+    }
     #[cfg(windows)]
     if path.exists() {
         let _ = std::fs::remove_file(path);
@@ -98,6 +113,72 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SelfTestError> {
         let _ = std::fs::remove_file(&tmp);
         SelfTestError::new("io_failed")
     })
+}
+
+pub fn gc_orphan_blobs_in(records_root: &Path, blobs_root: &Path) -> usize {
+    #[derive(serde::Deserialize)]
+    struct BlobRefs {
+        packages_hash: Option<String>,
+        features_hash: Option<String>,
+    }
+
+    if !blobs_root.is_dir() {
+        return 0;
+    }
+    let mut referenced = HashSet::new();
+    if records_root.is_dir() {
+        let Ok(entries) = std::fs::read_dir(records_root) else {
+            return 0;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return 0;
+            };
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                return 0;
+            };
+            let Ok(refs) = serde_json::from_slice::<BlobRefs>(&bytes) else {
+                return 0;
+            };
+            if let Some(hash) = refs.packages_hash {
+                referenced.insert(hash);
+            }
+            if let Some(hash) = refs.features_hash {
+                referenced.insert(hash);
+            }
+        }
+    }
+    let Ok(blobs) = std::fs::read_dir(blobs_root) else {
+        return 0;
+    };
+    let mut removed = 0_usize;
+    for entry in blobs.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !referenced.contains(stem) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+pub fn gc_orphan_blobs() -> usize {
+    let Ok(records) = records_dir() else {
+        return 0;
+    };
+    let Ok(blobs) = blobs_dir() else {
+        return 0;
+    };
+    gc_orphan_blobs_in(&records, &blobs)
 }
 
 pub fn fnv1a_hex(items: &[String]) -> String {
