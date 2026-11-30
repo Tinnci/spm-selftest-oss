@@ -636,5 +636,11 @@
   "vendorFlash.log": "Vendor flashing log",
   "flash.sourceFolder": "Firmware folder or SMB share (optional)",
   "flash.checkSource": "Check folder",
-  "flash.sourceReady": "Firmware folder is readable: {{path}}"
+  "flash.sourceReady": "Firmware folder is readable: {{path}}",
+  "flash.catalog.read": "Check firmware catalog",
+  "flash.catalog.ready": "Found {{count}} firmware links.",
+  "flash.catalog.empty": "The catalog page has no eligible firmware links.",
+  "flash.catalog.blocked": "The catalog redirected or network access was blocked.",
+  "flash.catalog.copy": "Copy link",
+  "flash.catalog.copied": "Firmware link copied."
 }

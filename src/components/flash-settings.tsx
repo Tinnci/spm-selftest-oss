@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { call } from "@/api/transport";
+import { copyText } from "@/api/shell";
 import { t, type Language } from "@/i18n";
 import { SettingsGroup } from "@/components/settings-group";
 import { Button } from "@/components/ui/button";
@@ -12,9 +13,14 @@ import { Input } from "@/components/ui/input";
 type Tools = {
   fastboot: string | null;
   adb: boolean;
+  catalog?: boolean;
   mtk: boolean;
   unisoc: boolean;
   partitions: string[];
+};
+type FirmwareCatalog = {
+  state: "ready" | "empty" | "blocked";
+  links: { name: string; url: string }[];
 };
 type AdbDevice = { serial: string; model: string };
 const commonRebootTargets = ["system", "bootloader", "fastbootd", "recovery"];
@@ -46,6 +52,7 @@ export function FlashSettings({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [sourceFolder, setSourceFolder] = useState("");
+  const [catalog, setCatalog] = useState<FirmwareCatalog>();
 
   async function run(operation: () => Promise<void>) {
     setBusy(true);
@@ -149,6 +156,15 @@ export function FlashSettings({
     setStatus(t("flash.sourceReady", { path }));
   }
 
+  async function readCatalog() {
+    setCatalog(undefined);
+    const result = await call<FirmwareCatalog>("read_firmware_catalog");
+    setCatalog(result);
+    setStatus(
+      t(`flash.catalog.${result.state}`, { count: result.links.length }),
+    );
+  }
+
   async function openVendor(vendor: "mtk" | "unisoc") {
     await call("launch_flash_vendor", { vendor });
     setStatus(t("flash.vendorOpened"));
@@ -198,6 +214,39 @@ export function FlashSettings({
             {t("flash.checkSource")}
           </Button>
         </div>
+        {tools?.catalog && (
+          <Button
+            variant="outline"
+            className="justify-self-start"
+            disabled={busy || vendorBusy || collecting}
+            onClick={() => void run(readCatalog)}
+          >
+            {t("flash.catalog.read")}
+          </Button>
+        )}
+        {catalog && catalog.links.length > 0 && (
+          <ul className="max-h-56 space-y-1 overflow-auto">
+            {catalog.links.map(({ name, url }) => (
+              <li key={url} className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-sm" title={url}>
+                  {name}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() =>
+                    void run(async () => {
+                      await copyText(url);
+                      setStatus(t("flash.catalog.copied"));
+                    })
+                  }
+                >
+                  {t("flash.catalog.copy")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
         {engines && Object.values(engines).some(Boolean) && (
           <VendorFlashPanel
             engines={engines}

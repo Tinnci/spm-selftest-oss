@@ -27,6 +27,7 @@ pub(super) static FLASH: Mutex<()> = Mutex::const_new(());
 pub struct FlashTools {
     fastboot: Option<PathBuf>,
     adb: bool,
+    catalog: bool,
     mtk: bool,
     unisoc: bool,
     partitions: &'static [&'static str],
@@ -115,6 +116,7 @@ pub fn flash_tools(app: AppHandle) -> FlashTools {
     FlashTools {
         fastboot: fastboot().ok(),
         adb: adb().is_some(),
+        catalog: super::firmware_catalog::configured(),
         mtk: vendor_tool(&app, "mtk").is_some(),
         unisoc: vendor_tool(&app, "unisoc").is_some(),
         partitions: PARTITIONS,

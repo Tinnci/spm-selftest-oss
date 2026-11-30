@@ -636,5 +636,11 @@
   "vendorFlash.log": "厂商刷写日志",
   "flash.sourceFolder": "固件目录或 SMB 共享（可选）",
   "flash.checkSource": "检查目录",
-  "flash.sourceReady": "固件目录可读取：{{path}}"
+  "flash.sourceReady": "固件目录可读取：{{path}}",
+  "flash.catalog.read": "检查固件目录",
+  "flash.catalog.ready": "找到 {{count}} 个固件链接。",
+  "flash.catalog.empty": "当前目录页未列出可用的固件链接。",
+  "flash.catalog.blocked": "固件目录被重定向或网络准入未通过。",
+  "flash.catalog.copy": "复制链接",
+  "flash.catalog.copied": "已复制固件链接。"
 }

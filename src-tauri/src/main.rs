@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_update;
+mod firmware_catalog;
 mod firmware_source;
 mod flashing;
 mod vendor_flash;
@@ -35,6 +36,7 @@ fn main() {
             vendor_flash::vendor_flash_engines,
             vendor_flash::vendor_flash_run,
             firmware_source::check_firmware_source,
+            firmware_catalog::read_firmware_catalog,
             self_test::self_test_env,
             self_test::self_test_run,
             self_test::self_test_launcher_layout,

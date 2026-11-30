@@ -77,12 +77,14 @@ describe("App shell", () => {
       flash_tools: {
         fastboot: "fastboot",
         adb: true,
+        catalog: true,
         mtk: true,
         unisoc: true,
         partitions: ["boot"],
       },
       vendor_flash_engines: { mtk_v5: true, mtk_v6: true, unisoc: true },
       check_firmware_source: "smb://server/share/fw",
+      read_firmware_catalog: { state: "blocked", links: [] },
       flash_devices: ["DEMO001"],
       flash_adb_devices: [{ serial: "TEST002", model: "Unisoc test" }],
       flash_adb_vendor: "Unisoc",
@@ -113,6 +115,13 @@ describe("App shell", () => {
       expect(invoke).toHaveBeenCalledWith("check_firmware_source", {
         folder: "smb://server/share/fw",
       });
+      await user.click(
+        dialog.getByRole("button", { name: "Check firmware catalog" }),
+      );
+      await dialog.findByText(
+        "The catalog redirected or network access was blocked.",
+      );
+      expect(invoke).toHaveBeenCalledWith("read_firmware_catalog");
       await user.selectOptions(
         await dialog.findByLabelText("Vendor package engine"),
         "unisoc",
