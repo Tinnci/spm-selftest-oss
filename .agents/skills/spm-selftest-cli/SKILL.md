@@ -60,6 +60,12 @@ spm-selftest-cli flash "<PATH>" --serial <ADB_SERIAL> \
 
 # Step 3: Inspect flash audit log
 spm-selftest-cli flash-history --limit 20 --json
+
+# Step 4: Inspect or configure flashing tools (Everything / drive scan / custom path)
+spm-selftest-cli tools --json
+spm-selftest-cli tools --scan --json
+spm-selftest-cli tools --set "D:\Tools\SP_Flash_Tool_Selector" --json
+spm-selftest-cli tools --reset --json
 ```
 
 ### 3. Self-Test Capture, List, Diff & Launcher
@@ -90,11 +96,12 @@ spm-selftest-cli import <FILE.zip> [--overwrite] --json
 
 ## Flashing Tool Discovery & Troubleshooting
 
-When `flash --dry-run --json` reports `engine_available: false`, check the current tool lookup locations:
+When `flash --dry-run --json` reports `engine_available: false`, run `spm-selftest-cli tools --scan --json` (uses `es.exe` Everything if installed, Windows `.lnk` shortcuts, and a bounded drive scan) or configure a path with `spm-selftest-cli tools --set "<PATH>" --json`:
 
+- **Overrides & persistence**: `SPM_ADB_PATH`, `SPM_FASTBOOT_PATH`, `SPM_MTK_V5_PATH`, `SPM_MTK_V6_PATH`, `SPM_UNISOC_PATH` env vars, or `flash-tools.json` in `SPM_SELFTEST_HOME`.
 - **`adb` / `fastboot`**: `<exe_dir>/tools/fastboot/`, `PATH`, `ANDROID_SDK_ROOT` / `ANDROID_HOME` (`platform-tools/`), or `%LOCALAPPDATA%\Android\Sdk\platform-tools\`.
-- **MTK SP Flash Tool V5 / V6 (Windows)**: `%USERPROFILE%\Desktop\SP_Flash_Tool_Selector_*\SP_Flash_Tool_V5\flash_tool.exe` and `SP_Flash_Tool_V6\SPFlashToolV6.exe`.
-- **UNISOC CmdDloader (Windows)**: `%USERPROFILE%\Desktop\UNISOC download tools\Bin\CmdDloader.exe`.
+- **MTK SP Flash Tool V5 / V6 (Windows)**: `Desktop`, `Downloads`, `Documents`, `C:\Tools`, `D:\Tools` (`SP_Flash_Tool_Selector_*`), or Desktop/Start Menu `.lnk` shortcuts.
+- **UNISOC CmdDloader (Windows)**: `Desktop`, `Downloads`, `Documents`, `C:\Tools`, `D:\Tools` (`UNISOC download tools\Bin\CmdDloader.exe`), or Desktop/Start Menu `.lnk` shortcuts.
 
 ## Agent Reporting Format
 

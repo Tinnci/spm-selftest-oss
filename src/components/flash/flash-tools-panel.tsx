@@ -19,6 +19,7 @@ import {
 } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
+import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 
@@ -238,7 +239,7 @@ export function FlashToolsPanel({
               </div>
               {item.warning && (
                 <p className="w-full text-xs text-amber-600 dark:text-amber-400">
-                  {item.warning}
+                  {localizeFlashText(item.warning)}
                 </p>
               )}
             </div>

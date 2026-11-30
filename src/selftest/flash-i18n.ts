@@ -1,0 +1,174 @@
+import { t } from "@/i18n";
+
+const EXACT_MAP: Record<string, string> = {
+  "Inspect a firmware path first to see the required download mode and recommended target.":
+    "flashCore.guidance.inspectFirst",
+  "UNISOC PAC requires Download Mode (SPRD U2S Diag COM port). Connect an ADB-authorized UNISOC device to switch automatically via `adb reboot autodloader`, or power off and hold the download key while plugging in USB.":
+    "flashCore.guidance.unisoc",
+  "MediaTek Scatter/XML requires BROM / PreLoader VCOM mode. Connect an ADB-authorized MediaTek device to reboot automatically into PreLoader/Download VCOM mode, or power off and reconnect USB.":
+    "flashCore.guidance.mtk",
+  "Dynamic partitions require unlocked Fastbootd mode (`is-userspace: yes`). An ADB or Bootloader device can switch automatically via `adb reboot fastboot` or `fastboot reboot fastboot`.":
+    "flashCore.guidance.fastbootDynamic",
+  "Bootloader partitions require unlocked Fastboot mode. An ADB device can switch automatically via `adb reboot bootloader`.":
+    "flashCore.guidance.fastbootBootloader",
+  "Select a firmware candidate first to evaluate compatible devices and download mode.":
+    "flashCore.guidance.selectCandidate",
+
+  "UNISOC CmdDloader.exe was not found. Click Auto-scan PC or drop UNISOC download tools / ResearchDownload.exe / CmdDloader.exe.":
+    "flashCore.engineHint.unisoc",
+  "MTK V5 flash_tool.exe was not found. Click Auto-scan PC or drop SP_Flash_Tool_Selector / FlashToolSelector.exe / flash_tool.exe.":
+    "flashCore.engineHint.mtkV5",
+  "MTK V6 SPFlashToolV6.exe was not found. Click Auto-scan PC or drop SP_Flash_Tool_Selector / FlashToolSelector.exe / SPFlashToolV6.exe.":
+    "flashCore.engineHint.mtkV6",
+  "Fastboot was not found. Click Auto-scan PC, drop platform-tools / fastboot.exe, or add it to PATH.":
+    "flashCore.engineHint.fastboot",
+
+  "Companion Setting/ or App/ folder is missing next to CmdDloader.exe.":
+    "flashCore.toolWarning.unisocCompanion",
+
+  "Will automatically run `adb reboot autodloader` and wait for the UNISOC COM port.":
+    "flashCore.instr.unisocAuto",
+  "Not a UNISOC device.": "flashCore.instr.notUnisoc",
+  "Verify this is a UNISOC device before flashing.":
+    "flashCore.instr.verifyUnisoc",
+  "Will automatically reboot via ADB into MediaTek PreLoader/Download VCOM mode for SP Flash Tool (or use Download/Manual mode if required by the board).":
+    "flashCore.instr.mtkAuto",
+  "Not a MediaTek device.": "flashCore.instr.notMtk",
+  "Power off and enter MediaTek BROM/PreLoader mode manually.":
+    "flashCore.instr.mtkManual",
+  "Select a firmware version to evaluate download mode.":
+    "flashCore.instr.selectFirmware",
+  "Unlock the bootloader before flashing Fastboot images.":
+    "flashCore.instr.unlockBootloader",
+  "Already in the required Fastboot mode; ready to flash immediately.":
+    "flashCore.instr.fastbootReady",
+  "Will automatically run `fastboot reboot fastboot` to enter Fastbootd before flashing dynamic partitions.":
+    "flashCore.instr.fastbootRebootFastboot",
+  "Reboot out of Fastboot or use a Fastboot image package.":
+    "flashCore.instr.rebootOutFastboot",
+  "Select a Fastboot firmware image or bundle to flash.":
+    "flashCore.instr.selectFastbootImage",
+  "Select a UNISOC download port or ADB device.":
+    "flashCore.instr.selectUnisocPort",
+  "Connect a MediaTek PreLoader/BROM VCOM port.":
+    "flashCore.instr.connectMtkPort",
+  "Select an ADB or Fastboot target.": "flashCore.instr.selectAdbOrFastboot",
+  "Select a firmware version to check port compatibility.":
+    "flashCore.instr.selectFirmwarePort",
+
+  "ADB device uses UNISOC SoC": "flashCore.reason.adbUnisoc",
+  "Device product/model matches PAC package": "flashCore.reason.matchesPac",
+  "Could not determine device SoC from getprop":
+    "flashCore.reason.unknownSocGetprop",
+  "ADB device uses MediaTek SoC": "flashCore.reason.adbMtk",
+  "SoC chip matches scatter platform": "flashCore.reason.matchesScatter",
+  "Could not determine device SoC": "flashCore.reason.unknownSoc",
+  "ADB device can reboot into Fastboot automatically":
+    "flashCore.reason.adbToFastboot",
+  "Device product matches firmware": "flashCore.reason.matchesFirmware",
+  "Connected via ADB": "flashCore.reason.connectedAdb",
+  "Bootloader is locked or unlock state is unknown":
+    "flashCore.reason.bootloaderLocked",
+  "Unlocked device is already in the required Fastboot mode":
+    "flashCore.reason.fastbootReady",
+  "Unlocked bootloader can switch to Fastbootd automatically":
+    "flashCore.reason.fastbootToFastbootd",
+  "COM port does not match UNISOC download interface":
+    "flashCore.reason.wrongComUnisoc",
+  "COM port does not match MediaTek VCOM": "flashCore.reason.wrongComMtk",
+
+  "Staging firmware locally…": "flashCore.stage.stagingLocal",
+  "Extracting firmware archive…": "flashCore.stage.extracting",
+  "Using cached extracted firmware…": "flashCore.stage.cachedExtracted",
+  "Verifying PAC checksums…": "flashCore.stage.verifyingPac",
+  "Waiting for UNISOC download COM port…": "flashCore.stage.waitingUnisocPort",
+  "Waiting for MediaTek VCOM / PreLoader COM port…":
+    "flashCore.stage.waitingMtkPort",
+};
+
+export function localizeFlashText(raw: string): string {
+  const key = EXACT_MAP[raw];
+  if (key) return t(key);
+
+  const adbFastboot = raw.match(
+    /^Will automatically run `([^`]+)` and wait for Fastboot\.$/,
+  );
+  if (adbFastboot) {
+    return t("flashCore.instr.adbFastbootCmd", { cmd: adbFastboot[1] });
+  }
+
+  const readyPort = raw.match(/^Ready to flash directly on (COM\d+)\.$/);
+  if (readyPort) {
+    return t("flashCore.instr.comReady", { port: readyPort[1] });
+  }
+
+  const wrongSoc = raw.match(
+    /^Device SoC is (.+), expected (Unisoc|MediaTek)$/,
+  );
+  if (wrongSoc) {
+    return t("flashCore.reason.wrongSoc", {
+      actual: wrongSoc[1],
+      expected: wrongSoc[2],
+    });
+  }
+
+  const comUnisoc = raw.match(/^Already in UNISOC download mode on (COM\d+)$/);
+  if (comUnisoc) {
+    return t("flashCore.reason.comUnisoc", { port: comUnisoc[1] });
+  }
+
+  const comMtk = raw.match(/^Already in MediaTek VCOM mode on (COM\d+)$/);
+  if (comMtk) {
+    return t("flashCore.reason.comMtk", { port: comMtk[1] });
+  }
+
+  const adbState = raw.match(
+    /^ADB device is (.+); accept USB debugging or reconnect\.$/,
+  );
+  if (adbState) {
+    return t("flashCore.instr.adbState", { state: adbState[1] });
+  }
+
+  const stagingPct = raw.match(/^Staging (.+) \((\d+)%\)$/);
+  if (stagingPct) {
+    return t("flashCore.stage.stagingPct", {
+      path: stagingPct[1],
+      percent: stagingPct[2],
+    });
+  }
+
+  const rebootUnisoc = raw.match(/^Rebooting (.+) to UNISOC download mode…$/);
+  if (rebootUnisoc) {
+    return t("flashCore.stage.rebootingUnisoc", { serial: rebootUnisoc[1] });
+  }
+
+  const rebootFastboot = raw.match(
+    /^Rebooting (.+) to (bootloader|fastboot)…$/,
+  );
+  if (rebootFastboot) {
+    return t("flashCore.stage.rebootingFastboot", {
+      serial: rebootFastboot[1],
+      mode: rebootFastboot[2],
+    });
+  }
+
+  const flashUnisoc = raw.match(/^Flashing UNISOC PAC on (COM\d+)…$/);
+  if (flashUnisoc) {
+    return t("flashCore.stage.flashingUnisoc", { port: flashUnisoc[1] });
+  }
+
+  const flashMtkV5 = raw.match(/^Flashing MTK V5 \((.+)\) on (COM\d+)…$/);
+  if (flashMtkV5) {
+    return t("flashCore.stage.flashingMtkV5", {
+      chip: flashMtkV5[1],
+      port: flashMtkV5[2],
+    });
+  }
+
+  const flashMtkV6 = raw.match(/^Flashing MTK V6 on (COM\d+)…$/);
+  if (flashMtkV6) {
+    return t("flashCore.stage.flashingMtkV6", { port: flashMtkV6[1] });
+  }
+
+  return raw;
+}

@@ -1,6 +1,7 @@
 import { FolderOpen, Search } from "lucide-react";
 import type { FlashEngine, ResolvedFirmware } from "@/api/flash";
 import { t } from "@/i18n";
+import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,16 +23,7 @@ const selectClass =
   "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
 
 export function flashEngineLabel(engine: FlashEngine): string {
-  switch (engine) {
-    case "unisoc":
-      return "UNISOC · PAC";
-    case "mtk_v5":
-      return "MTK V5 · Scatter";
-    case "mtk_v6":
-      return "MTK V6 · Console XML";
-    case "fastboot":
-      return "Android Fastboot";
-  }
+  return t(`directFlash.engine.${engine}`);
 }
 
 export function FirmwareSummaryCard({
@@ -101,7 +93,9 @@ export function FirmwareSummaryCard({
       )}
       {!resolved.engineAvailable && resolved.engineHint && (
         <div className="grid gap-2 rounded border border-destructive/40 bg-destructive/5 p-2.5">
-          <p className="text-destructive">{resolved.engineHint}</p>
+          <p className="text-destructive">
+            {localizeFlashText(resolved.engineHint)}
+          </p>
           {resolved.engine && (
             <div className="flex flex-wrap items-center gap-1.5">
               {onScanTools && (

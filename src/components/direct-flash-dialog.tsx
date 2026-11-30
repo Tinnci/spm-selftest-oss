@@ -33,6 +33,7 @@ import {
   type TargetDiscovery,
 } from "@/api/flash";
 import { t, type Language } from "@/i18n";
+import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -815,7 +816,7 @@ export function DirectFlashDialog({
                     {stageEvent.targetIndex && stageEvent.targetTotal
                       ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
                       : ""}
-                    {stageEvent.message}
+                    {localizeFlashText(stageEvent.message)}
                   </p>
                   {stageEvent.percent !== null && (
                     <Progress value={stageEvent.percent} />

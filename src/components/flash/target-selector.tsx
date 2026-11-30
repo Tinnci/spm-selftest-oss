@@ -7,6 +7,7 @@ import type {
   TargetDiscovery,
 } from "@/api/flash";
 import { t } from "@/i18n";
+import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -170,7 +171,7 @@ export function TargetSelector({
 
       {discovery?.defaultModeGuidance && (
         <p className="rounded bg-muted/50 px-2.5 py-2 text-xs text-muted-foreground">
-          {discovery.defaultModeGuidance}
+          {localizeFlashText(discovery.defaultModeGuidance)}
         </p>
       )}
 
@@ -251,7 +252,7 @@ export function TargetSelector({
                   </div>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {item.modePlan.instruction}
+                  {localizeFlashText(item.modePlan.instruction)}
                   {item.modePlan.commandHint ? (
                     <>
                       {" "}
@@ -263,7 +264,7 @@ export function TargetSelector({
                 </p>
                 {item.reasons.length > 0 && (
                   <p className="text-xs text-muted-foreground">
-                    {item.reasons.join(" · ")}
+                    {item.reasons.map(localizeFlashText).join(" · ")}
                   </p>
                 )}
                 {outcome?.error && (

@@ -106,9 +106,28 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SelfTestError> {
         return Err(SelfTestError::new("io_failed"));
     }
     #[cfg(windows)]
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+
+        let src: Vec<u16> = tmp.as_os_str().encode_wide().chain([0]).collect();
+        let dst: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src.as_ptr(),
+                dst.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(SelfTestError::new("io_failed"));
+        }
+        Ok(())
     }
+    #[cfg(not(windows))]
     std::fs::rename(&tmp, path).map_err(|_| {
         let _ = std::fs::remove_file(&tmp);
         SelfTestError::new("io_failed")

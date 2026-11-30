@@ -276,7 +276,7 @@ pub fn sweep_stale_entries_in(root: &Path) -> usize {
         }
         let path = item.path();
         let name = item.file_name().to_string_lossy().into_owned();
-        if (name.ends_with(".partial") || !path.join(".ready").is_file())
+        if (name.contains(".partial") || !path.join(".ready").is_file())
             && fs::remove_dir_all(&path).is_ok()
         {
             removed += 1;
@@ -398,7 +398,7 @@ pub fn prepare_partial_dir_in(
     fs::create_dir_all(entries_dir(root)).map_err(|error| error.to_string())?;
     let _ = sweep_stale_entries_in(root);
     let _ = evict_to_budget_in(root, incoming_bytes, config)?;
-    let partial = entries_dir(root).join(format!("{key}.partial"));
+    let partial = entries_dir(root).join(format!("{key}.partial-{}", std::process::id()));
     if partial.exists() {
         fs::remove_dir_all(&partial).map_err(|error| error.to_string())?;
     }
