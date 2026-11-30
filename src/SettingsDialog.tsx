@@ -23,6 +23,7 @@ import { SettingsGroup } from "@/components/settings-group";
 import { FlashSettings } from "@/components/flash-settings";
 import { FlashToolsPanel } from "@/components/flash/flash-tools-panel";
 import { FirmwareCachePanel } from "@/components/flash/firmware-cache-panel";
+import { DownloaderSettingsPanel } from "@/components/flash/downloader-settings-panel";
 import { UpdateSettings } from "@/components/update-settings";
 import type { useDesktopUpdate } from "@/hooks/useDesktopUpdate";
 import { Spinner } from "@/components/ui/spinner";
@@ -364,6 +365,9 @@ export function SettingsDialog({
                     toolsRevision={toolsRevision}
                     disabled={collecting}
                   />
+                </SettingsGroup>
+                <SettingsGroup title={t("flashDownloader.title")}>
+                  <DownloaderSettingsPanel disabled={collecting} />
                 </SettingsGroup>
                 <SettingsGroup title={t("flashCache.title")}>
                   <FirmwareCachePanel

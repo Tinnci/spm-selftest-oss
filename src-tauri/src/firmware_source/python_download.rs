@@ -1,7 +1,36 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, ipc::Channel};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloaderConfig {
+    #[serde(default)]
+    pub python_path: Option<String>,
+    #[serde(default)]
+    pub approved_roots: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloaderConfigOverview {
+    pub python_path: Option<String>,
+    pub resolved_python: Option<String>,
+    pub python_valid: bool,
+    pub approved_roots: Vec<String>,
+    pub configured: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FirmwarePathRoute {
+    pub action: String,
+    pub normalized_path: String,
+    pub reason: Option<String>,
+    pub matched_root: Option<String>,
+}
 
 #[derive(Serialize, Deserialize)]
 pub struct DownloadProgress {
@@ -24,9 +53,79 @@ pub struct DownloadedFirmware {
     mtime_low: u32,
 }
 
-#[cfg(windows)]
-fn interpreter() -> Option<PathBuf> {
-    let path = super::directory(option_env!("SPM_FIRMWARE_PYTHON")).ok()??;
+fn downloader_config_file_path() -> Result<PathBuf, String> {
+    let dir = spm_selftest::self_test::data_dir().map_err(|error| {
+        error
+            .message
+            .unwrap_or_else(|| format!("Storage error: {}", error.code))
+    })?;
+    Ok(dir.join("downloader-config.json"))
+}
+
+pub fn load_downloader_config_from(path: &Path) -> DownloaderConfig {
+    let Ok(bytes) = fs::read(path) else {
+        return DownloaderConfig::default();
+    };
+    if bytes.is_empty() {
+        return DownloaderConfig::default();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_downloader_config_to(path: &Path, config: &DownloaderConfig) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
+    spm_selftest::self_test::write_atomic(path, &json)
+        .map_err(|error| error.message.unwrap_or(error.code))
+}
+
+pub fn load_downloader_config() -> DownloaderConfig {
+    downloader_config_file_path()
+        .map(|path| load_downloader_config_from(&path))
+        .unwrap_or_default()
+}
+
+fn effective_python_raw(config: &DownloaderConfig) -> Option<String> {
+    config
+        .python_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            option_env!("SPM_FIRMWARE_PYTHON")
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+fn effective_approved_root_strings(config: &DownloaderConfig) -> Vec<String> {
+    let configured: Vec<String> = config
+        .approved_roots
+        .iter()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect();
+    if !configured.is_empty() {
+        return configured;
+    }
+    option_env!("SPM_FIRMWARE_DOWNLOAD_FOLDERS")
+        .unwrap_or_default()
+        .split(';')
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+fn effective_approved_roots(config: &DownloaderConfig) -> Vec<PathBuf> {
+    effective_approved_root_strings(config)
+        .into_iter()
+        .filter_map(|value| super::directory(Some(&value)).ok().flatten())
+        .collect()
+}
+
+fn validate_python_path(raw: Option<&str>) -> Option<PathBuf> {
+    let path = super::directory(raw).ok()??;
     (!super::remote(&path)
         && path
             .file_name()
@@ -35,14 +134,204 @@ fn interpreter() -> Option<PathBuf> {
     .then_some(path)
 }
 
+#[cfg(windows)]
+fn interpreter() -> Option<PathBuf> {
+    let config = load_downloader_config();
+    let raw = effective_python_raw(&config);
+    validate_python_path(raw.as_deref())
+}
+
 pub fn configured() -> bool {
     #[cfg(windows)]
     {
-        option_env!("SPM_FIRMWARE_DOWNLOAD_FOLDERS").is_some_and(|value| !value.trim().is_empty())
-            && interpreter().is_some()
+        let config = load_downloader_config();
+        !effective_approved_roots(&config).is_empty() && interpreter().is_some()
     }
     #[cfg(not(windows))]
     false
+}
+
+#[cfg(any(windows, test))]
+fn classify_path_with(
+    raw_path: &str,
+    python_valid: bool,
+    approved_roots: &[PathBuf],
+) -> Result<FirmwarePathRoute, String> {
+    let trimmed = raw_path.trim();
+    let normalized = spm_selftest::flash_core::resolve::normalize_path(trimmed)?;
+    let normalized_path = normalized.to_string_lossy().into_owned();
+    if !super::remote(&normalized) {
+        return Ok(FirmwarePathRoute {
+            action: "local".into(),
+            normalized_path,
+            reason: None,
+            matched_root: None,
+        });
+    }
+
+    let trailing_sep = trimmed.ends_with(['\\', '/']);
+    let folder_and_name = normalized
+        .parent()
+        .zip(normalized.file_name().and_then(|value| value.to_str()));
+    let Some((folder, name)) = folder_and_name else {
+        return Ok(FirmwarePathRoute {
+            action: "remote_directory".into(),
+            normalized_path,
+            reason: None,
+            matched_root: None,
+        });
+    };
+    let looks_like_firmware = !trailing_sep
+        && super::file_name(name).is_ok()
+        && super::firmware_candidate(name)
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>\"|*?".contains(c));
+    if !looks_like_firmware {
+        return Ok(FirmwarePathRoute {
+            action: "remote_directory".into(),
+            normalized_path,
+            reason: None,
+            matched_root: None,
+        });
+    }
+
+    if approved_roots.is_empty() {
+        return Ok(FirmwarePathRoute {
+            action: "remote_unconfigured".into(),
+            normalized_path,
+            reason: Some("no_roots_configured".into()),
+            matched_root: None,
+        });
+    }
+    let Some(matched) = approved_roots
+        .iter()
+        .find(|approved| within_folder(approved, folder))
+    else {
+        return Ok(FirmwarePathRoute {
+            action: "remote_unconfigured".into(),
+            normalized_path,
+            reason: Some("unapproved_root".into()),
+            matched_root: None,
+        });
+    };
+    let matched_root = Some(matched.to_string_lossy().into_owned());
+    if !python_valid {
+        return Ok(FirmwarePathRoute {
+            action: "remote_unconfigured".into(),
+            normalized_path,
+            reason: Some("missing_python".into()),
+            matched_root,
+        });
+    }
+    Ok(FirmwarePathRoute {
+        action: "remote_download".into(),
+        normalized_path,
+        reason: None,
+        matched_root,
+    })
+}
+
+pub fn is_approved_remote_firmware(raw_path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        let config = load_downloader_config();
+        let roots = effective_approved_roots(&config);
+        let python_valid = interpreter().is_some();
+        classify_path_with(raw_path, python_valid, &roots)
+            .is_ok_and(|route| route.action == "remote_download")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = raw_path;
+        false
+    }
+}
+
+#[tauri::command]
+pub fn flash_route_path(path: String) -> Result<FirmwarePathRoute, String> {
+    #[cfg(windows)]
+    {
+        let config = load_downloader_config();
+        let roots = effective_approved_roots(&config);
+        let python_valid = interpreter().is_some();
+        classify_path_with(&path, python_valid, &roots)
+    }
+    #[cfg(not(windows))]
+    {
+        let normalized = spm_selftest::flash_core::resolve::normalize_path(&path)?;
+        Ok(FirmwarePathRoute {
+            action: "local".into(),
+            normalized_path: normalized.to_string_lossy().into_owned(),
+            reason: None,
+            matched_root: None,
+        })
+    }
+}
+
+fn current_overview() -> DownloaderConfigOverview {
+    let config = load_downloader_config();
+    let effective_py = effective_python_raw(&config);
+    let valid_py = validate_python_path(effective_py.as_deref());
+    let roots = effective_approved_root_strings(&config);
+    let python_valid = valid_py.is_some();
+    let configured = python_valid && !effective_approved_roots(&config).is_empty();
+    DownloaderConfigOverview {
+        python_path: config.python_path.or(effective_py.clone()),
+        resolved_python: valid_py.map(|p| p.to_string_lossy().into_owned()),
+        python_valid,
+        approved_roots: roots,
+        configured,
+    }
+}
+
+#[tauri::command]
+pub fn flash_downloader_config_get() -> Result<DownloaderConfigOverview, String> {
+    Ok(current_overview())
+}
+
+#[tauri::command]
+pub fn flash_downloader_config_save(
+    python_path: Option<String>,
+    approved_roots: Vec<String>,
+) -> Result<DownloaderConfigOverview, String> {
+    let cleaned_py = python_path
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if let Some(py) = cleaned_py.as_deref()
+        && validate_python_path(Some(py)).is_none()
+    {
+        return Err("Choose a valid local python.exe executable.".into());
+    }
+    let mut cleaned_roots = Vec::new();
+    for raw in approved_roots {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed = super::directory(Some(trimmed))?
+            .ok_or_else(|| format!("Invalid SMB root: {trimmed}"))?;
+        if !super::remote(&parsed) {
+            return Err(format!(
+                "Approved root must be a UNC or smb:// share: {trimmed}"
+            ));
+        }
+        if !cleaned_roots
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(trimmed))
+        {
+            cleaned_roots.push(trimmed.to_owned());
+        }
+    }
+    let path = downloader_config_file_path()?;
+    save_downloader_config_to(
+        &path,
+        &DownloaderConfig {
+            python_path: cleaned_py,
+            approved_roots: cleaned_roots,
+        },
+    )?;
+    Ok(current_overview())
 }
 
 #[tauri::command]
@@ -79,12 +368,12 @@ pub async fn download_firmware(
             ),
             _ => return Err("Enter a firmware file path or a folder and file name.".into()),
         };
+        let config = load_downloader_config();
+        let approved_roots = effective_approved_roots(&config);
         if !super::remote(&folder)
-            || !option_env!("SPM_FIRMWARE_DOWNLOAD_FOLDERS")
-                .unwrap_or_default()
-                .split(';')
-                .filter_map(|value| super::directory(Some(value)).ok().flatten())
-                .any(|approved| within_folder(&approved, &folder))
+            || !approved_roots
+                .iter()
+                .any(|approved| within_folder(approved, &folder))
         {
             return Err("This folder is outside the configured firmware download folders.".into());
         }
@@ -217,7 +506,7 @@ pub async fn download_firmware(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn within_folder(approved: &std::path::Path, requested: &std::path::Path) -> bool {
     use std::path::Component;
 
@@ -436,4 +725,69 @@ fn formats_helper_errors_with_stage_and_win32_code() {
 
     let legacy_err: HelperError = serde_json::from_str(r#"{"message":"Legacy error"}"#).unwrap();
     assert_eq!(legacy_err.format_message(), "Legacy error");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn routes_local_remote_directory_and_unconfigured_paths_without_smb_io() {
+    let roots = vec![
+        PathBuf::from(r"\\fileserver\firmware-share"),
+        PathBuf::from(r"\\nas\Publish"),
+    ];
+
+    let local = classify_path_with(r"D:\Firmware\build.zip", true, &roots).unwrap();
+    assert_eq!(local.action, "local");
+
+    let unc_zip = classify_path_with(
+        r"\\fileserver\firmware-share\team\sample_build_v1.zip",
+        true,
+        &roots,
+    )
+    .unwrap();
+    assert_eq!(unc_zip.action, "remote_download");
+    assert_eq!(unc_zip.reason, None);
+    assert_eq!(
+        unc_zip.matched_root.as_deref(),
+        Some(r"\\fileserver\firmware-share")
+    );
+
+    let smb_zip = classify_path_with("smb://nas/publish/v1/rom.pac", true, &roots).unwrap();
+    assert_eq!(smb_zip.action, "remote_download");
+
+    let dir = classify_path_with(r"\\fileserver\firmware-share\team", true, &roots).unwrap();
+    assert_eq!(dir.action, "remote_directory");
+
+    let dir_slash = classify_path_with(r"\\fileserver\firmware-share\team\", true, &roots).unwrap();
+    assert_eq!(dir_slash.action, "remote_directory");
+
+    let unapproved =
+        classify_path_with(r"\\fileserver\firmware-share-old\rom.zip", true, &roots).unwrap();
+    assert_eq!(unapproved.action, "remote_unconfigured");
+    assert_eq!(unapproved.reason.as_deref(), Some("unapproved_root"));
+
+    let missing_py =
+        classify_path_with(r"\\fileserver\firmware-share\team\rom.zip", false, &roots).unwrap();
+    assert_eq!(missing_py.action, "remote_unconfigured");
+    assert_eq!(missing_py.reason.as_deref(), Some("missing_python"));
+
+    let no_roots =
+        classify_path_with(r"\\fileserver\firmware-share\team\rom.zip", true, &[]).unwrap();
+    assert_eq!(no_roots.action, "remote_unconfigured");
+    assert_eq!(no_roots.reason.as_deref(), Some("no_roots_configured"));
+}
+
+#[cfg(test)]
+#[test]
+fn downloader_config_persists_round_trip() {
+    let dir = std::env::temp_dir().join(format!("spm-dl-cfg-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("downloader-config.json");
+    let cfg = DownloaderConfig {
+        python_path: Some(r"C:\Python312\python.exe".into()),
+        approved_roots: vec![r"\\fileserver\firmware-share".into()],
+    };
+    save_downloader_config_to(&file, &cfg).unwrap();
+    assert_eq!(load_downloader_config_from(&file), cfg);
+    let _ = fs::remove_dir_all(&dir);
 }

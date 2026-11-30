@@ -823,4 +823,91 @@ describe("Direct version flashing", () => {
       }),
     );
   });
+
+  it("routes an approved SMB ZIP to Download and inspect locally without calling flash_resolve_version on the UNC path", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    const remote = String.raw`\\fileserver\firmware-share\team\sample_build_v1.zip`;
+    const local = String.raw`D:\Cache\sample_build_v1.zip`;
+
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_tools") return { firmware_download: true } as T;
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_discover_targets") {
+          return { targets: [], multipleMatches: false } as T;
+        }
+        if (command === "flash_route_path") {
+          const p = String(args?.path ?? "");
+          if (p === remote) {
+            return {
+              action: "remote_download",
+              normalizedPath: remote,
+              reason: null,
+              matchedRoot: String.raw`\\fileserver\firmware-share`,
+            } as T;
+          }
+          return {
+            action: "local",
+            normalizedPath: p,
+            reason: null,
+            matchedRoot: null,
+          } as T;
+        }
+        if (command === "download_firmware") {
+          return { path: local, bytes: 4653897015, sha256: "digest" } as T;
+        }
+        if (command === "flash_resolve_version") {
+          return {
+            inputPath: local,
+            normalizedPath: local,
+            isRemote: false,
+            isArchive: true,
+            engine: "unisoc",
+            selectedFile: "build.pac",
+            summary: "USERDEBUG",
+            candidates: [],
+            partitions: [],
+            engineAvailable: true,
+            needsStaging: false,
+          } as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, remote);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+
+    await screen.findByText(/Remote firmware matched approved root/);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "flash_resolve_version",
+      expect.objectContaining({ path: remote }),
+    );
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Download and inspect locally",
+      }),
+    );
+
+    expect(invoke).toHaveBeenCalledWith(
+      "download_firmware",
+      expect.objectContaining({ path: remote }),
+    );
+    expect(invoke).toHaveBeenCalledWith("flash_resolve_version", {
+      path: local,
+    });
+  });
 });

@@ -22,12 +22,14 @@ import {
   listFlashHistory,
   pickFlashPath,
   resolveFirmwareVersion,
+  routeFirmwarePath,
   scanFlashTools,
   type BatchTargetOutcome,
   type BatchTargetSpec,
   type FlashHistoryEntry,
   type FlashProgressEvent,
   type FirmwareDownloadProgress,
+  type FirmwarePathRoute,
   type MtkRebootMode,
   type ResolvedFirmware,
   type TargetDiscovery,
@@ -137,6 +139,9 @@ export function DirectFlashDialog({
   const [stageEvent, setStageEvent] = useState<FlashProgressEvent | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [inspectError, setInspectError] = useState("");
+  const [remoteRoute, setRemoteRoute] = useState<FirmwarePathRoute | null>(
+    null,
+  );
   const [status, setStatus] = useState("");
   const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -218,10 +223,21 @@ export function DirectFlashDialog({
       const token = ++inspectTokenRef.current;
       setResolving(true);
       setInspectedState(null);
+      setRemoteRoute(null);
       setInspectError("");
       setStatus("");
       setCapturedSerial(null);
       try {
+        const route = desktop()
+          ? await routeFirmwarePath(trimmed).catch(() => undefined)
+          : undefined;
+        if (token !== inspectTokenRef.current) return;
+        if (route && route.action !== "local") {
+          setResolved(null);
+          setRemoteRoute(route);
+          setRecentPaths(saveRecentPath(trimmed));
+          return;
+        }
         const info = await resolveFirmwareVersion(trimmed, selectedCandidate);
         if (token !== inspectTokenRef.current) return;
         setResolved(info);
@@ -244,7 +260,11 @@ export function DirectFlashDialog({
         if (token !== inspectTokenRef.current) return;
         setResolved(null);
         setInspectedState(null);
-        setInspectError(error instanceof Error ? error.message : String(error));
+        setInspectError(
+          localizeFlashText(
+            error instanceof Error ? error.message : String(error),
+          ),
+        );
       } finally {
         if (token === inspectTokenRef.current) {
           setResolving(false);
@@ -263,6 +283,7 @@ export function DirectFlashDialog({
       setResolved(null);
       setDiscovery(null);
       setInspectedState(null);
+      setRemoteRoute(null);
       setCandidate("");
       setInspectError("");
       setStatus("");
@@ -291,6 +312,7 @@ export function DirectFlashDialog({
   async function downloadAndInspect() {
     setDownloading(true);
     setCachedHit(false);
+    setRemoteRoute(null);
     setInspectError("");
     setStatus("");
     setDownloadProgress({ bytes: 0, total: 0, phase: "checking_source" });
@@ -685,6 +707,7 @@ export function DirectFlashDialog({
                         setPath(event.target.value);
                         setResolved(null);
                         setInspectedState(null);
+                        setRemoteRoute(null);
                         setCandidate("");
                         setCachedHit(false);
                         setInspectError("");
@@ -749,7 +772,55 @@ export function DirectFlashDialog({
                     {inspectError}
                   </p>
                 )}
-                {showDownload && (
+                {remoteRoute?.action === "remote_download" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+                    <span className="min-w-0 flex-1 break-words text-muted-foreground">
+                      {t("directFlash.route.downloadReady", {
+                        root: remoteRoute.matchedRoot ?? "",
+                      })}
+                    </span>
+                    <Button
+                      variant="default"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void downloadAndInspect()}
+                    >
+                      <Download aria-hidden="true" size={14} />
+                      {t("directFlash.downloadAndInspect")}
+                    </Button>
+                  </div>
+                )}
+                {remoteRoute?.action === "remote_directory" && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+                    <span className="min-w-0 flex-1 break-words text-muted-foreground">
+                      {t("directFlash.route.directoryHint")}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => void handleBrowse("file")}
+                    >
+                      <FileArchive aria-hidden="true" size={14} />
+                      {t("directFlash.browseFile")}
+                    </Button>
+                  </div>
+                )}
+                {remoteRoute?.action === "remote_unconfigured" && (
+                  <p
+                    role="alert"
+                    className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
+                  >
+                    {remoteRoute.reason === "missing_python"
+                      ? t("directFlash.route.missingPython", {
+                          root: remoteRoute.matchedRoot ?? "",
+                        })
+                      : remoteRoute.reason === "no_roots_configured"
+                        ? t("directFlash.route.noRootsConfigured")
+                        : t("directFlash.route.unapprovedRoot")}
+                  </p>
+                )}
+                {!remoteRoute && showDownload && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
                     <span className="text-muted-foreground">
                       {t("directFlash.downloadCacheHint")}

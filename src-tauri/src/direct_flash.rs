@@ -49,6 +49,12 @@ pub async fn flash_resolve_version(
     path: String,
     candidate: Option<String>,
 ) -> Result<ResolvedFirmware, String> {
+    if crate::firmware_source::python_download::is_approved_remote_firmware(&path) {
+        return Err(
+            "This configured SMB firmware must be downloaded locally before inspection. Click Download and inspect locally."
+                .into(),
+        );
+    }
     let desktop = app.path().desktop_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
         flash_core::resolve_version(&path, candidate.as_deref(), desktop.as_deref())
@@ -75,7 +81,10 @@ pub async fn flash_discover_targets(
         let resolved = path
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .filter(|s| {
+                !s.is_empty()
+                    && !crate::firmware_source::python_download::is_approved_remote_firmware(s)
+            })
             .and_then(|p| {
                 flash_core::resolve_version(p, candidate.as_deref(), desktop.as_deref()).ok()
             });

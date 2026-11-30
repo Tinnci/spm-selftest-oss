@@ -90,6 +90,8 @@ const EXACT_MAP: Record<string, string> = {
     "flashCore.stage.waitingMtkPort",
   "This cache entry is currently in use and cannot be deleted.":
     "flashCache.errorInUse",
+  "This configured SMB firmware must be downloaded locally before inspection. Click Download and inspect locally.":
+    "directFlash.remoteRequiresDownload",
 };
 
 export function localizeFlashText(raw: string): string {

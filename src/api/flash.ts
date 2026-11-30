@@ -51,9 +51,47 @@ export function parseFirmwareDownloadError(
   return { message: text };
 }
 
+export type FirmwarePathRouteAction =
+  "local" | "remote_download" | "remote_directory" | "remote_unconfigured";
+export type FirmwarePathRouteReason =
+  "missing_python" | "no_roots_configured" | "unapproved_root";
+export type FirmwarePathRoute = {
+  action: FirmwarePathRouteAction;
+  normalizedPath: string;
+  reason?: FirmwarePathRouteReason | null;
+  matchedRoot?: string | null;
+};
+export type DownloaderConfigOverview = {
+  pythonPath: string | null;
+  resolvedPython: string | null;
+  pythonValid: boolean;
+  approvedRoots: string[];
+  configured: boolean;
+};
+
 export async function firmwareDownloadEnabled(): Promise<boolean> {
   const tools = await call<{ firmware_download?: boolean }>("flash_tools");
   return Boolean(tools?.firmware_download);
+}
+
+export function routeFirmwarePath(
+  path: string,
+): Promise<FirmwarePathRoute | undefined> {
+  return call<FirmwarePathRoute>("flash_route_path", { path });
+}
+
+export function getDownloaderConfig(): Promise<DownloaderConfigOverview> {
+  return call<DownloaderConfigOverview>("flash_downloader_config_get");
+}
+
+export function saveDownloaderConfig(
+  pythonPath: string | null,
+  approvedRoots: string[],
+): Promise<DownloaderConfigOverview> {
+  return call<DownloaderConfigOverview>("flash_downloader_config_save", {
+    pythonPath,
+    approvedRoots,
+  });
 }
 
 export function downloadFirmware(
