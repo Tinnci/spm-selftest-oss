@@ -182,7 +182,13 @@ impl Drop for Staging {
 fn copy_file(source: &Path, target: &Path) -> Result<(), String> {
     let check = |error: std::io::Error| format!("Could not stage {}: {error}", source.display());
     let before = fs::metadata(source).map_err(check)?;
-    let size = fs::copy(source, target).map_err(check)?;
+    let mut input = fs::File::open(source).map_err(check)?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)
+        .map_err(check)?;
+    let size = std::io::copy(&mut input, &mut output).map_err(check)?;
     let after = fs::metadata(source).map_err(check)?;
     if size != before.len()
         || size != after.len()
@@ -192,14 +198,6 @@ fn copy_file(source: &Path, target: &Path) -> Result<(), String> {
             "{} changed during staging. Select the firmware again.",
             source.display()
         ));
-    }
-    #[cfg(windows)]
-    {
-        let mut permissions = fs::metadata(target).map_err(check)?.permissions();
-        if permissions.readonly() {
-            permissions.set_readonly(false);
-            fs::set_permissions(target, permissions).map_err(check)?;
-        }
     }
     Ok(())
 }
