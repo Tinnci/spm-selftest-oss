@@ -56,7 +56,7 @@ pub async fn download_firmware(
                 .unwrap_or_default()
                 .split(';')
                 .filter_map(|value| super::directory(Some(value)).ok().flatten())
-                .any(|approved| same_folder(&approved, &folder))
+                .any(|approved| within_folder(&approved, &folder))
         {
             return Err("This folder is outside the configured firmware download folders.".into());
         }
@@ -97,16 +97,46 @@ pub async fn download_firmware(
 }
 
 #[cfg(windows)]
-fn same_folder(approved: &std::path::Path, requested: &std::path::Path) -> bool {
-    let mut approved = approved.components();
+fn within_folder(approved: &std::path::Path, requested: &std::path::Path) -> bool {
+    use std::path::Component;
+
     let mut requested = requested.components();
-    loop {
-        match (approved.next(), requested.next()) {
-            (Some(a), Some(b)) if a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) => (),
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
+    approved.components().all(|component| {
+        requested.next().is_some_and(|actual| component.as_os_str().eq_ignore_ascii_case(actual.as_os_str()))
+    }) && requested.all(|component| {
+        matches!(component, Component::Normal(value) if value.to_str().is_some_and(|name| {
+            !name.ends_with(['.', ' ']) && !name.chars().any(|c| c.is_control() || ":<>\"|*?".contains(c))
+        }))
+    })
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn accepts_firmware_subfolders_but_rejects_siblings_and_parent_traversal() {
+    use std::path::Path;
+
+    let root = Path::new(r"\\server\share\Publish");
+    assert!(within_folder(root, Path::new(r"\\SERVER\share\publish")));
+    assert!(within_folder(
+        root,
+        Path::new(r"\\server\share\Publish\中文目录\V06")
+    ));
+    assert!(!within_folder(
+        root,
+        Path::new(r"\\server\share\Publish-old")
+    ));
+    assert!(!within_folder(
+        root,
+        Path::new(r"\\server\share\Publish\..\private")
+    ));
+    assert!(!within_folder(
+        root,
+        Path::new(r"\\server\share\Publish\invalid. ")
+    ));
+    assert!(!within_folder(
+        root,
+        Path::new(r"\\other\share\Publish\V06")
+    ));
 }
 
 #[cfg(windows)]
