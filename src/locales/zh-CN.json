@@ -667,6 +667,7 @@
   "directFlash.pathLabel": "固件版本路径",
   "directFlash.pathPlaceholder": "例如 D:\\Firmware\\V1.2.pac 或 \\\\server\\share\\V1.2\\",
   "directFlash.inspect": "识别版本",
+  "directFlash.downloadAndInspect": "下载到本机并识别",
   "directFlash.pasteLink": "粘贴路径",
   "directFlash.dropTitle": "松开以识别并刷写固件",
   "directFlash.dropHint": "支持从资源管理器拖入 .pac、.zip、.img、scatter .txt、V6 .xml 或固件目录。",

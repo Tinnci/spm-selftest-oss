@@ -667,6 +667,7 @@
   "directFlash.pathLabel": "Firmware version path",
   "directFlash.pathPlaceholder": "e.g. D:\\Firmware\\V1.2.pac or \\\\server\\share\\V1.2\\",
   "directFlash.inspect": "Inspect",
+  "directFlash.downloadAndInspect": "Download and inspect locally",
   "directFlash.pasteLink": "Paste link",
   "directFlash.dropTitle": "Drop firmware to inspect & flash",
   "directFlash.dropHint": "Supports .pac, .zip, .img, scatter .txt, V6 .xml, or a firmware folder.",

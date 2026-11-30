@@ -40,8 +40,9 @@ pub fn configured() -> bool {
 #[tauri::command]
 pub async fn download_firmware(
     app: AppHandle,
-    folder: String,
-    firmware_name: String,
+    folder: Option<String>,
+    firmware_name: Option<String>,
+    path: Option<String>,
     progress: Channel<DownloadProgress>,
 ) -> Result<Option<DownloadedFirmware>, String> {
     #[cfg(windows)]
@@ -50,7 +51,22 @@ pub async fn download_firmware(
 
         let python =
             interpreter().ok_or("The configured Windows Python runtime is unavailable.")?;
-        let folder = super::directory(Some(&folder))?.ok_or("Enter the firmware folder.")?;
+        let (folder, firmware_name) = match (path, folder, firmware_name) {
+            (Some(path), None, None) => {
+                let path = spm_selftest::flash_core::resolve::normalize_path(&path)?;
+                let folder = path.parent().ok_or("Enter a firmware file path.")?;
+                let name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or("Enter a firmware file path.")?;
+                (folder.to_path_buf(), name.to_owned())
+            }
+            (None, Some(folder), Some(name)) => (
+                super::directory(Some(&folder))?.ok_or("Enter the firmware folder.")?,
+                name,
+            ),
+            _ => return Err("Enter a firmware file path or a folder and file name.".into()),
+        };
         if !super::remote(&folder)
             || !option_env!("SPM_FIRMWARE_DOWNLOAD_FOLDERS")
                 .unwrap_or_default()
@@ -91,7 +107,7 @@ pub async fn download_firmware(
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, folder, firmware_name, progress);
+        let _ = (app, folder, firmware_name, path, progress);
         Err("The integrated Windows firmware downloader is unavailable on this platform.".into())
     }
 }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Channel } from "@tauri-apps/api/core";
+import { downloadFirmware, type FirmwareDownloadProgress } from "@/api/flash";
 import { call } from "@/api/transport";
 import { copyText } from "@/api/shell";
 import { t, type Language } from "@/i18n";
@@ -29,8 +29,6 @@ type FirmwareSource = {
   path: string;
   files: { name: string; bytes: number | null; error: string | null }[];
 };
-type DownloadProgress = { bytes: number; total: number };
-type DownloadedFirmware = { path: string; bytes: number; sha256: string };
 type AdbDevice = { serial: string; model: string };
 const commonRebootTargets = ["system", "bootloader", "fastbootd", "recovery"];
 type Bootloader = { product: string; unlocked: boolean; userspace: boolean };
@@ -70,7 +68,8 @@ export function FlashSettings({
   const [listedWithCmd, setListedWithCmd] = useState(false);
   const [firmwareName, setFirmwareName] = useState("");
   const [catalog, setCatalog] = useState<FirmwareCatalog>();
-  const [downloadProgress, setDownloadProgress] = useState<DownloadProgress>();
+  const [downloadProgress, setDownloadProgress] =
+    useState<FirmwareDownloadProgress>();
   const [downloadedPath, setDownloadedPath] = useState("");
   const downloadName = sourceFileName.trim() || firmwareName;
 
@@ -225,17 +224,14 @@ export function FlashSettings({
     );
   }
 
-  async function downloadFirmware() {
-    const progress = new Channel<DownloadProgress>();
-    progress.onmessage = setDownloadProgress;
+  async function handleDownloadFirmware() {
     try {
-      const result = await call<DownloadedFirmware | null>(
-        "download_firmware",
+      const result = await downloadFirmware(
         {
           folder: sourceFolder.trim(),
           firmwareName: downloadName,
-          progress,
         },
+        setDownloadProgress,
       );
       if (result) {
         setDownloadedPath(result.path);
@@ -393,7 +389,7 @@ export function FlashSettings({
                 vendorBusy ||
                 collecting
               }
-              onClick={() => void run(downloadFirmware)}
+              onClick={() => void run(handleDownloadFirmware)}
             >
               {t("flash.downloadFirmware")}
             </Button>

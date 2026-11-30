@@ -1,6 +1,23 @@
 import { Channel } from "@tauri-apps/api/core";
 import { call } from "./transport";
 
+export type FirmwareDownloadProgress = { bytes: number; total: number };
+type DownloadedFirmware = { path: string; bytes: number; sha256: string };
+
+export async function firmwareDownloadEnabled(): Promise<boolean> {
+  const tools = await call<{ firmware_download?: boolean }>("flash_tools");
+  return Boolean(tools?.firmware_download);
+}
+
+export function downloadFirmware(
+  source: { path: string } | { folder: string; firmwareName: string },
+  onProgress: (progress: FirmwareDownloadProgress) => void,
+): Promise<DownloadedFirmware | null> {
+  const progress = new Channel<FirmwareDownloadProgress>();
+  progress.onmessage = onProgress;
+  return call("download_firmware", { ...source, progress });
+}
+
 export type FlashEngine = "unisoc" | "mtk_v5" | "mtk_v6" | "fastboot";
 
 export type FastbootImage = {

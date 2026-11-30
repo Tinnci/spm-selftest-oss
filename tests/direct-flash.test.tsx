@@ -79,6 +79,68 @@ beforeEach(async () => {
 });
 
 describe("Direct version flashing", () => {
+  it("downloads an approved remote file and inspects only the local copy after access is denied", async () => {
+    mockIPC(() => undefined);
+    const remote = String.raw`\\nas\Publish\build.zip`;
+    const local = String.raw`D:\Firmware\build.zip`;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_tools") return { firmware_download: true } as T;
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_discover_targets") {
+          return { targets: [], multipleMatches: false } as T;
+        }
+        if (command === "flash_resolve_version") {
+          if (args?.path === remote)
+            throw new Error("Access denied (os error 5)");
+          return {
+            normalizedPath: local,
+            candidates: [],
+            partitions: [],
+            engineAvailable: false,
+          } as T;
+        }
+        if (command === "download_firmware")
+          return { path: local, bytes: 42, sha256: "digest" } as T;
+        return undefined as T;
+      },
+    );
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Direct flash by path" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+    );
+    const input = dialog.getByLabelText("Firmware version path");
+    await user.type(input, remote);
+    await user.click(dialog.getByRole("button", { name: "Inspect" }));
+    await dialog.findByText("Access denied (os error 5)");
+    expect(invoke).not.toHaveBeenCalledWith(
+      "download_firmware",
+      expect.anything(),
+    );
+    await user.click(
+      await dialog.findByRole("button", {
+        name: "Download and inspect locally",
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "download_firmware",
+      expect.objectContaining({ path: remote }),
+    );
+    expect(invoke).toHaveBeenCalledWith("flash_resolve_version", {
+      path: local,
+    });
+    expect(input).toHaveProperty("value", local);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "flash_execute_version",
+      expect.anything(),
+    );
+  });
+
   it("auto-selects a single recommended UNISOC device, flashes, and offers Self-Test capture chaining", async () => {
     mockIPC(() => undefined);
     const invoke = vi.mocked(call);

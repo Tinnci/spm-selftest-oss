@@ -13,9 +13,11 @@ import {
   clearFlashHistory,
   configureFlashToolPath,
   discoverFlashTargets,
+  downloadFirmware,
   enterDownloadMode,
   executeDirectFlash,
   executeDirectFlashBatch,
+  firmwareDownloadEnabled,
   listFlashHistory,
   pickFlashPath,
   resolveFirmwareVersion,
@@ -24,6 +26,7 @@ import {
   type BatchTargetSpec,
   type FlashHistoryEntry,
   type FlashProgressEvent,
+  type FirmwareDownloadProgress,
   type MtkRebootMode,
   type ResolvedFirmware,
   type TargetDiscovery,
@@ -98,6 +101,10 @@ export function DirectFlashDialog({
   const [path, setPath] = useState("");
   const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
   const [resolving, setResolving] = useState(false);
+  const [canDownload, setCanDownload] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadProgress, setDownloadProgress] =
+    useState<FirmwareDownloadProgress>();
   const [resolved, setResolved] = useState<ResolvedFirmware | null>(null);
   const [candidate, setCandidate] = useState("");
   const [daPath, setDaPath] = useState("");
@@ -216,6 +223,41 @@ export function DirectFlashDialog({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialPath, initialPathSeq]);
+
+  useEffect(() => {
+    if (!open || !desktop()) return;
+    let active = true;
+    void firmwareDownloadEnabled()
+      .then((enabled) => {
+        if (active) setCanDownload(enabled);
+      })
+      .catch(() => {
+        if (active) setCanDownload(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
+  async function downloadAndInspect() {
+    setDownloading(true);
+    setStatus("");
+    try {
+      const downloaded = await downloadFirmware(
+        { path: path.trim() },
+        setDownloadProgress,
+      );
+      if (!downloaded) return;
+      setPath(downloaded.path);
+      setCandidate("");
+      await inspect(downloaded.path);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDownloadProgress(undefined);
+      setDownloading(false);
+    }
+  }
 
   useEffect(() => {
     if (!open || toolsRevision === 0 || !path.trim()) return;
@@ -449,7 +491,9 @@ export function DirectFlashDialog({
     }
   }
 
-  const busy = resolving || flashing || collecting;
+  const busy = resolving || downloading || flashing || collecting;
+  const showDownload =
+    canDownload && /(?:\\\\|\/\/)[^\\/]+[\\/]/.test(path) && !resolved;
   const targetReady = batchMode
     ? batchIds.length > 0
     : discovery?.multipleMatches
@@ -468,7 +512,7 @@ export function DirectFlashDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!flashing) onOpenChange(next);
+        if (!flashing && !downloading) onOpenChange(next);
       }}
     >
       <DialogContent className="settings-dialog app-settings-dialog">
@@ -561,6 +605,27 @@ export function DirectFlashDialog({
             <p className="rounded border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
               {t("directFlash.dropZoneHint")}
             </p>
+            {showDownload && (
+              <Button
+                variant="outline"
+                className="justify-self-start"
+                disabled={busy}
+                onClick={() => void downloadAndInspect()}
+              >
+                {t("directFlash.downloadAndInspect")}
+              </Button>
+            )}
+            {downloadProgress && (
+              <p role="status" className="text-sm">
+                {downloadProgress.bytes === downloadProgress.total
+                  ? t("flash.verifyingDownloaded")
+                  : t("flash.downloading", {
+                      percent: Math.floor(
+                        (downloadProgress.bytes / downloadProgress.total) * 100,
+                      ),
+                    })}
+              </p>
+            )}
             {recentPaths.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 <span className="text-muted-foreground">
@@ -700,7 +765,7 @@ export function DirectFlashDialog({
         <DialogFooter>
           <Button
             variant="outline"
-            disabled={flashing}
+            disabled={flashing || downloading}
             onClick={() => onOpenChange(false)}
           >
             {t("settings.close")}

@@ -14,6 +14,8 @@
 | **ZIP archive** | `ModelX_V1.2.zip` | Central directory inspected first; safely extracted on flash (zip-slip & zip-bomb guarded) |
 | **Drag & drop / Clipboard** | Drop from Windows Explorer or click **Paste link** | Opens Direct Flash and inspects immediately |
 
+If Windows cannot inspect a file directly on a configured firmware share, choose **Download and inspect locally**. Select a local folder, then Direct Flash verifies the saved copy and inspects its local path. Flashing still requires a separate confirmation.
+
 ## Supported Engines
 
 | Engine | Detected Files | Tool Location | Key Guardrails |
