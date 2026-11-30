@@ -22,6 +22,10 @@ type FirmwareCatalog = {
   state: "ready" | "empty" | "blocked";
   links: { name: string; url: string }[];
 };
+type FirmwareSource = {
+  path: string;
+  files: { name: string; bytes: number; error: string | null }[];
+};
 type AdbDevice = { serial: string; model: string };
 const commonRebootTargets = ["system", "bootloader", "fastbootd", "recovery"];
 type Bootloader = { product: string; unlocked: boolean; userspace: boolean };
@@ -52,6 +56,8 @@ export function FlashSettings({
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [sourceFolder, setSourceFolder] = useState("");
+  const [sourceFiles, setSourceFiles] = useState<FirmwareSource>();
+  const [firmwareName, setFirmwareName] = useState("");
   const [catalog, setCatalog] = useState<FirmwareCatalog>();
 
   async function run(operation: () => Promise<void>) {
@@ -130,12 +136,15 @@ export function FlashSettings({
 
   async function flash() {
     const output = await call<string | null>("flash_image", {
-      serial,
-      partition,
-      product: product.trim(),
-      rebootAfter,
-      ...(sourceFolder.trim() && { sourceFolder: sourceFolder.trim() }),
-      chinese: language === "zh-CN",
+      request: {
+        serial,
+        partition,
+        product: product.trim(),
+        rebootAfter,
+        ...(sourceFolder.trim() && { sourceFolder: sourceFolder.trim() }),
+        ...(firmwareName && { firmwareName }),
+        chinese: language === "zh-CN",
+      },
     });
     if (output !== null) {
       setStatus(output || t("flash.completed"));
@@ -150,10 +159,17 @@ export function FlashSettings({
   }
 
   async function checkSource() {
-    const path = await call<string>("check_firmware_source", {
+    setSourceFiles(undefined);
+    setFirmwareName("");
+    const result = await call<FirmwareSource>("check_firmware_source", {
       folder: sourceFolder.trim(),
     });
-    setStatus(t("flash.sourceReady", { path }));
+    setSourceFiles(result);
+    setStatus(
+      t(result.files.length ? "flash.sourceReady" : "flash.sourceEmpty", {
+        path: result.path,
+      }),
+    );
   }
 
   async function readCatalog() {
@@ -203,7 +219,12 @@ export function FlashSettings({
               value={sourceFolder}
               placeholder="smb://server/share/firmware"
               disabled={busy || vendorBusy || collecting}
-              onChange={(event) => setSourceFolder(event.target.value)}
+              onChange={(event) => {
+                setSourceFolder(event.target.value);
+                setSourceFiles(undefined);
+                setFirmwareName("");
+                setStatus("");
+              }}
             />
           </label>
           <Button
@@ -214,6 +235,31 @@ export function FlashSettings({
             {t("flash.checkSource")}
           </Button>
         </div>
+        {sourceFiles && sourceFiles.files.length > 0 && (
+          <label className="grid gap-1 text-sm">
+            {t("flash.sourceFile")}
+            <select
+              className={selectClass}
+              value={firmwareName}
+              disabled={busy || vendorBusy || collecting}
+              onChange={(event) => setFirmwareName(event.target.value)}
+            >
+              <option value="">{t("flash.sourcePicker")}</option>
+              {sourceFiles.files.map(({ name, bytes, error }) => (
+                <option
+                  key={name}
+                  disabled={
+                    Boolean(error) || name.toLowerCase().endsWith(".zip")
+                  }
+                  value={name}
+                >
+                  {name} · {bytes.toLocaleString(language)} B
+                  {error ? ` · ${error}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {tools?.catalog && (
           <Button
             variant="outline"
@@ -251,6 +297,7 @@ export function FlashSettings({
           <VendorFlashPanel
             engines={engines}
             sourceFolder={sourceFolder.trim()}
+            firmwareName={firmwareName}
             language={language}
             blocked={busy || collecting}
             onBusy={setVendorBusy}
@@ -417,13 +464,21 @@ export function FlashSettings({
                       className="justify-self-start"
                       disabled={
                         product.trim() !== device.product ||
+                        Boolean(
+                          firmwareName &&
+                          !firmwareName.toLowerCase().endsWith(".img"),
+                        ) ||
                         busy ||
                         vendorBusy ||
                         collecting
                       }
                       onClick={() => void run(flash)}
                     >
-                      {t("flash.chooseImage")}
+                      {t(
+                        firmwareName
+                          ? "flash.stageAndFlash"
+                          : "flash.chooseImage",
+                      )}
                     </Button>
                   </div>
                 )}

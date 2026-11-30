@@ -6,6 +6,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { call } from "../src/api/transport";
@@ -62,7 +63,10 @@ vi.mock("../src/api/self_test", () => ({
   selfTestWaitDevice: vi.fn(),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearMocks();
+});
 
 beforeEach(async () => {
   window.localStorage.removeItem("spm.selftest.preferences.v1");
@@ -72,6 +76,7 @@ beforeEach(async () => {
 
 describe("App shell", () => {
   it("routes Fastboot flashing, UNISOC reboot, and the vendor tool", async () => {
+    mockIPC(() => undefined);
     const invoke = vi.mocked(call);
     const responses: Record<string, unknown> = {
       flash_tools: {
@@ -83,7 +88,15 @@ describe("App shell", () => {
         partitions: ["boot"],
       },
       vendor_flash_engines: { mtk_v5: true, mtk_v6: true, unisoc: true },
-      check_firmware_source: "smb://server/share/fw",
+      check_firmware_source: {
+        path: "smb://server/share/fw",
+        files: [
+          { name: "test.pac", bytes: 512, error: null },
+          { name: "boot.img", bytes: 1024, error: null },
+          { name: "denied.pac", bytes: 512, error: "Access denied" },
+        ],
+      },
+      vendor_flash_run: null,
       read_firmware_catalog: { state: "blocked", links: [] },
       flash_devices: ["DEMO001"],
       flash_adb_devices: [{ serial: "TEST002", model: "Unisoc test" }],
@@ -111,7 +124,7 @@ describe("App shell", () => {
         "smb://server/share/fw",
       );
       await user.click(dialog.getByRole("button", { name: "Check folder" }));
-      await dialog.findByText(/Firmware folder is readable/);
+      await dialog.findByText(/Firmware folder listed/);
       expect(invoke).toHaveBeenCalledWith("check_firmware_source", {
         folder: "smb://server/share/fw",
       });
@@ -132,6 +145,35 @@ describe("App shell", () => {
       expect(vendorFlash).toHaveProperty("disabled", true);
       await user.type(dialog.getByLabelText("COM port number"), "5");
       expect(vendorFlash).toHaveProperty("disabled", false);
+      expect(dialog.getByRole("option", { name: /denied.pac/ })).toHaveProperty(
+        "disabled",
+        true,
+      );
+      await user.selectOptions(
+        dialog.getByLabelText("Firmware file"),
+        "test.pac",
+      );
+      await user.click(
+        dialog.getByRole("button", { name: "Stage package and confirm flash" }),
+      );
+      expect(invoke).toHaveBeenCalledWith(
+        "vendor_flash_run",
+        expect.objectContaining({
+          request: {
+            vendor: "unisoc",
+            port: 5,
+            useAuth: false,
+            reset: true,
+            chinese: false,
+            sourceFolder: "smb://server/share/fw",
+            firmwareName: "test.pac",
+          },
+        }),
+      );
+      await user.selectOptions(
+        dialog.getByLabelText("Firmware file"),
+        "boot.img",
+      );
       await user.selectOptions(
         await dialog.findByLabelText("Device serial"),
         "DEMO001",
@@ -140,7 +182,7 @@ describe("App shell", () => {
         dialog.getByRole("button", { name: "Read device info" }),
       );
       const confirm = await dialog.findByRole("button", {
-        name: "Select and confirm image",
+        name: "Stage and confirm flash",
       });
       expect(confirm).toHaveProperty("disabled", true);
       await user.type(
@@ -149,12 +191,15 @@ describe("App shell", () => {
       );
       await user.click(confirm);
       expect(invoke).toHaveBeenCalledWith("flash_image", {
-        serial: "DEMO001",
-        partition: "boot",
-        product: "demo",
-        rebootAfter: false,
-        chinese: false,
-        sourceFolder: "smb://server/share/fw",
+        request: {
+          serial: "DEMO001",
+          partition: "boot",
+          product: "demo",
+          rebootAfter: false,
+          chinese: false,
+          sourceFolder: "smb://server/share/fw",
+          firmwareName: "boot.img",
+        },
       });
       const rebootDevice = dialog.getByLabelText("Device to reboot");
       await user.selectOptions(rebootDevice, "fastboot:DEMO001");

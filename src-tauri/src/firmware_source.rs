@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use tauri::{AppHandle, Manager, Url};
 use tauri_plugin_dialog::DialogExt;
 
@@ -44,11 +45,92 @@ pub fn directory(value: Option<&str>) -> Result<Option<PathBuf>, String> {
 }
 
 #[tauri::command]
-pub async fn check_firmware_source(folder: String) -> Result<PathBuf, String> {
+pub async fn check_firmware_source(folder: String) -> Result<FirmwareSource, String> {
     let path = directory(Some(&folder))?.ok_or("Enter the firmware folder.")?;
+    tauri::async_runtime::spawn_blocking(move || inspect_source(path))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[derive(Serialize)]
+pub struct FirmwareSource {
+    path: PathBuf,
+    files: Vec<FirmwareEntry>,
+}
+
+#[derive(Serialize)]
+struct FirmwareEntry {
+    name: String,
+    bytes: u64,
+    error: Option<String>,
+}
+
+fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
+    let inspect = |error: std::io::Error| format!("{}: {error}", path.display());
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&path).map_err(inspect)? {
+        let entry = entry.map_err(inspect)?;
+        let candidate = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_ascii_lowercase();
+        if !(lower.ends_with(".pac")
+            || lower.ends_with(".img")
+            || lower.ends_with(".zip")
+            || lower.ends_with(".xml")
+            || lower.ends_with("_scatter.txt"))
+            || !entry.file_type().map_err(inspect)?.is_file()
+        {
+            continue;
+        }
+        let metadata = entry.metadata().map_err(inspect)?;
+        files.push(FirmwareEntry {
+            name,
+            bytes: metadata.len(),
+            error: read_sample(&candidate).err().map(|error| error.to_string()),
+        });
+    }
+    files.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(FirmwareSource { path, files })
+}
+
+fn read_sample(path: &Path) -> std::io::Result<()> {
+    let mut sample = [0];
+    fs::File::open(path)?.read_exact(&mut sample)
+}
+
+pub async fn select(
+    app: &AppHandle,
+    source: Option<&Path>,
+    selected_name: Option<&str>,
+    name: &str,
+    extension: &'static str,
+) -> Result<Option<PathBuf>, String> {
+    let Some(selected) = selected_name else {
+        return pick(app, source, name, extension).await;
+    };
+    let relative = Path::new(selected);
+    let mut components = relative.components();
+    if selected.contains(':')
+        || !matches!(components.next(), Some(std::path::Component::Normal(part)) if part == selected)
+        || components.next().is_some()
+        || !relative
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+    {
+        return Err(format!(
+            "Choose a .{extension} file in the firmware directory."
+        ));
+    }
+    let path = source.ok_or("Enter the firmware folder.")?.join(relative);
     tauri::async_runtime::spawn_blocking(move || {
-        fs::read_dir(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(path)
+        if !fs::symlink_metadata(&path)
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            return Err("Choose a regular firmware file.".into());
+        }
+        read_sample(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Some(path))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -85,6 +167,7 @@ pub async fn pick(
         if !metadata.is_file() || metadata.len() == 0 {
             return Err(format!("Choose a nonempty .{extension} file."));
         }
+        read_sample(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         Ok(path)
     })
     .await
@@ -156,7 +239,11 @@ impl Staging {
         Ok(path)
     }
 
-    pub fn copy_package(&self, source: &Path) -> Result<PathBuf, String> {
+    pub fn copy_package(
+        &self,
+        source: &Path,
+        selected: Option<&[PathBuf]>,
+    ) -> Result<PathBuf, String> {
         if !source.is_absolute()
             || source.parent().is_none()
             || source
@@ -169,12 +256,22 @@ impl Staging {
         }
         let real_source = source.canonicalize().map_err(|error| error.to_string())?;
         let real_cache = self.0.canonicalize().map_err(|error| error.to_string())?;
-        if real_cache.starts_with(real_source) {
+        if real_cache.starts_with(&real_source) {
             return Err("Choose a firmware folder outside the application's cache tree.".into());
         }
         let target = self.0.join("package");
         let mut files = Vec::new();
-        plan_tree(source, &target, &mut files)?;
+        if let Some(selected) = selected {
+            for input in selected {
+                let dest = rebase(input, &real_source, &target)
+                    .ok_or("A firmware image is outside the package folder.")?;
+                fs::create_dir_all(dest.parent().ok_or("Missing staging directory.")?)
+                    .map_err(|error| error.to_string())?;
+                files.push(Transfer::prepare(input.clone(), dest)?);
+            }
+        } else {
+            plan_tree(source, &target, &mut files)?;
+        }
         copy_files(&files)?;
         Ok(target)
     }
@@ -357,10 +454,11 @@ pub async fn stage_package(
     app: &AppHandle,
     staging: &mut Option<Staging>,
     folder: PathBuf,
+    selected: Option<Vec<PathBuf>>,
 ) -> Result<PathBuf, String> {
     let cache = staging.take().map_or_else(|| Staging::new(app), Ok)?;
     let (cache, staged) = tauri::async_runtime::spawn_blocking(move || {
-        let staged = cache.copy_package(&folder);
+        let staged = cache.copy_package(&folder, selected.as_deref());
         (cache, staged)
     })
     .await
@@ -382,6 +480,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn source_listing_distinguishes_a_readable_file_from_an_empty_one() {
+        let root = std::env::temp_dir().join(format!("spm-firmware-list-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.pac"), b"sample").unwrap();
+        fs::write(root.join("b.img"), b"").unwrap();
+        fs::write(root.join("c.log"), b"unrelated").unwrap();
+        let source = inspect_source(root.clone()).unwrap();
+        assert_eq!(source.files.len(), 2);
+        assert_eq!(source.files[0].name, "a.pac");
+        assert_eq!(source.files[0].bytes, 6);
+        assert!(source.files[0].error.is_none());
+        assert!(source.files[1].error.is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn staging_preserves_nested_package_files_and_cleans_up_after_use() {
         let base = std::env::temp_dir().join(format!("spm-firmware-source-{}", std::process::id()));
         let bundle = base.join("firmware");
@@ -391,15 +505,24 @@ mod tests {
         fs::create_dir(&cache).unwrap();
         let staging = Staging(cache.clone());
         fs::write(images.join("boot.img"), b"fixture image").unwrap();
-        let target = staging.copy_package(&bundle).unwrap();
+        let target = staging.copy_package(&bundle, None).unwrap();
         let selected = images.join("boot.img");
         assert!(needs_staging(&selected, Some(&bundle)));
         let local = rebase(&selected, &bundle, &target).unwrap();
         assert_eq!(fs::read(local).unwrap(), b"fixture image");
         assert!(rebase(&bundle.join("../outside.img"), &bundle, &target).is_none());
-        assert!(staging.copy_package(&base).is_err());
+        assert!(staging.copy_package(&base, None).is_err());
         drop(staging);
         assert!(!cache.exists());
+        fs::create_dir(&cache).unwrap();
+        let staging = Staging(cache);
+        fs::write(bundle.join("log.txt"), b"omit").unwrap();
+        let target = staging
+            .copy_package(&bundle, Some(&[selected.canonicalize().unwrap()]))
+            .unwrap();
+        assert!(target.join("images/boot.img").is_file());
+        assert!(!target.join("log.txt").exists());
+        drop(staging);
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -425,7 +548,7 @@ mod tests {
         fs::write(bundle.join("small.img"), b"other file").unwrap();
         fs::write(bundle.join("empty.txt"), b"").unwrap();
 
-        let target = staging.copy_package(&bundle).unwrap();
+        let target = staging.copy_package(&bundle, None).unwrap();
         let destination = target.join("large.pac");
         let fixture = Transfer {
             initial: fs::metadata(&source).unwrap(),

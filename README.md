@@ -149,17 +149,18 @@ MediaTek 的厂商下载模式按机型操作。
 
 
 Windows 上同一面板的厂商整包入口会调用桌面已安装的控制台引擎。选择对应的测试机 COM 口，
-然后选择 PAC 或 MTK 配置。UNISOC PAC 先进行头部和数据 CRC 校验，可选择刷后重启。
+然后选择 PAC 或 MTK 配置。UNISOC PAC 先进行头部和数据 CRC 校验，默认启用刷后重启。
 MTK V5 使用 Scatter 和设备匹配的 OEM DA，可另选鉴权文件，运行 Download Only。
 V6 接受厂商的 `cflashtool-config` 控制台 XML，其中应使用绝对本机路径、指定相同 COM 口，
-包含 `WRITE-PARTITIONS`，并可包含 `REBOOT`。普通 Download-XML 可继续在 SP Flash Tool 界面使用。
+包含 `WRITE-PARTITIONS`。启用刷后重启时，在写入命令之后添加 `REBOOT`。普通 Download-XML 可继续在 SP Flash Tool 界面使用。
 程序回显控制台日志并保存原始日志。PAC 格式参照 [pactool](https://github.com/sdtown-kr/pactool)。
 
 固件可来自 SMB 共享。在刷写面板填入 `smb://server/share/firmware`、Windows UNC 路径、
-映射盘路径，或 Linux 上已经挂载的绝对路径，并用「检查目录」确认当前系统帐户可读。
-文件选择器会从该目录打开。共享上的 Fastboot 镜像、PAC、DA 和鉴权文件先复制到本机。每次暂存最多并行读取四路，
+映射盘路径，或 Linux 上已经挂载的绝对路径。「检查目录」会列出当前层的固件候选项，并尝试读取每个文件的第一个字节。
+可以直接选择可读文件，也可以从该目录打开文件选择器。ZIP 在列表中供核对，刷写使用对应的 PAC、Scatter、控制台 XML 或镜像。
+SMB 使用当前系统会话的文件访问权限。共享上的 Fastboot 镜像、PAC、DA 和鉴权文件先复制到本机。每次暂存最多并行读取四路，
 支持多个文件并发，也会分段读取单个大型镜像或 PAC。全部复制并检查长度后才进入刷写确认。
-MTK 整包使用共享中的具体固件目录，暂存时保留目录结构，V5 Scatter 内使用相对镜像路径。
+MTK 整包使用共享中的具体固件目录。V5 只暂存 Scatter 和启用刷写的镜像，并保留包内相对路径。
 V6 控制台 XML 中指向该目录的绝对文件路径会改为暂存路径，OEM 下载 XML 及镜像内容保持原样，
 其中的镜像引用应采用包内相对路径。刷写完成或取消后清理临时固件副本。
 

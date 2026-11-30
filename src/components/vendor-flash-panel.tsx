@@ -14,16 +14,23 @@ const formats: Record<Vendor, string> = {
   mtk_v6: "MTK V6 · Console XML",
   unisoc: "UNISOC ResearchDownload · PAC",
 };
+const extensions: Record<Vendor, string> = {
+  mtk_v5: ".txt",
+  mtk_v6: ".xml",
+  unisoc: ".pac",
+};
 
 export function VendorFlashPanel({
   engines,
   sourceFolder,
+  firmwareName,
   language,
   blocked,
   onBusy,
 }: {
   engines: VendorEngines;
   sourceFolder: string;
+  firmwareName: string;
   language: Language;
   blocked: boolean;
   onBusy: (busy: boolean) => void;
@@ -35,7 +42,7 @@ export function VendorFlashPanel({
   const vendor = engines[selected] ? selected : available[0];
   const [port, setPort] = useState("");
   const [useAuth, setUseAuth] = useState(false);
-  const [reset, setReset] = useState(false);
+  const [reset, setReset] = useState(true);
   const [running, setRunning] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [status, setStatus] = useState("");
@@ -48,19 +55,20 @@ export function VendorFlashPanel({
     onBusy(true);
     setLines([]);
     setStatus(t("vendorFlash.waiting"));
-    const progress = new Channel<string>();
-    progress.onmessage = (line) => {
-      if (line) setLines((current) => [...current.slice(-39), line]);
-    };
     try {
+      const progress = new Channel<string>();
+      progress.onmessage = (line) => {
+        if (line) setLines((current) => [...current.slice(-39), line]);
+      };
       const result = await call<Result | null>("vendor_flash_run", {
         request: {
           vendor,
           port: portNumber,
           useAuth: vendor === "mtk_v5" && useAuth,
-          reset: vendor === "unisoc" && reset,
+          reset: vendor !== "mtk_v5" && reset,
           chinese: language === "zh-CN",
           ...(sourceFolder && { sourceFolder }),
+          ...(firmwareName && { firmwareName }),
         },
         progress,
       });
@@ -123,7 +131,7 @@ export function VendorFlashPanel({
           {t("vendorFlash.useAuth")}
         </label>
       )}
-      {vendor === "unisoc" && (
+      {vendor !== "mtk_v5" && (
         <label className="flex items-center gap-2 text-sm">
           <input
             type="checkbox"
@@ -137,10 +145,22 @@ export function VendorFlashPanel({
       <Button
         variant="outline"
         className="justify-self-start"
-        disabled={!validPort || running || blocked}
+        disabled={
+          !validPort ||
+          running ||
+          blocked ||
+          Boolean(
+            firmwareName &&
+            !firmwareName.toLowerCase().endsWith(extensions[vendor]),
+          )
+        }
         onClick={() => void run()}
       >
-        {t("vendorFlash.pickAndFlash")}
+        {t(
+          firmwareName
+            ? "vendorFlash.stageAndFlash"
+            : "vendorFlash.pickAndFlash",
+        )}
       </Button>
       {status && (
         <p role="status" className="break-all text-sm">

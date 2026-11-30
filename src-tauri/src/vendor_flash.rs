@@ -168,6 +168,7 @@ fn validate_v6(text: &str, port: &str) -> Result<(), String> {
     let mut stack = Vec::<String>::new();
     let mut port_ok = None;
     let mut writes = 0;
+    let mut commands = 0;
     let mut valid_root = false;
     loop {
         let event = xml.read_event().map_err(|error| error.to_string())?;
@@ -205,6 +206,9 @@ fn validate_v6(text: &str, port: &str) -> Result<(), String> {
                 if name == "WRITE-PARTITIONS" {
                     writes += 1;
                 }
+                if name == "commands" {
+                    commands += 1;
+                }
                 let mut local_file = false;
                 let mut existing_file = false;
                 for attr in e.attributes() {
@@ -241,18 +245,52 @@ fn validate_v6(text: &str, port: &str) -> Result<(), String> {
             _ => {}
         }
     }
-    if !valid_root || port_ok != Some(true) || writes != 1 || !stack.is_empty() {
+    if !valid_root || port_ok != Some(true) || writes != 1 || commands != 1 || !stack.is_empty() {
         return Err("V6 configuration must contain one WRITE-PARTITIONS command and match the chosen COM port.".into());
     }
     Ok(())
 }
 
-fn validate_staged_scatter(scatter: &Path, root: &Path) -> Result<(), String> {
+fn v6_reboot(config: &str, enabled: bool) -> Result<String, String> {
+    use quick_xml::{
+        Reader, Writer,
+        events::{BytesStart, Event},
+    };
+
+    let mut reader = Reader::from_str(config);
+    let mut writer = Writer::new(Vec::with_capacity(config.len()));
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match &event {
+            Event::Empty(tag) if tag.name().as_ref() == "REBOOT" => continue,
+            Event::Start(tag) if tag.name().as_ref() == "REBOOT" => {
+                reader
+                    .read_to_end(tag.name())
+                    .map_err(|error| error.to_string())?;
+                continue;
+            }
+            Event::End(tag) if enabled && tag.name().as_ref() == "commands" => {
+                writer
+                    .write_event(Event::Empty(BytesStart::new("REBOOT")))
+                    .map_err(|error| error.to_string())?;
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+        writer
+            .write_event(event)
+            .map_err(|error| error.to_string())?;
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+fn scatter_files(scatter: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
     let parent = scatter
         .parent()
         .ok_or("Missing staged scatter directory.")?;
     let root = root.canonicalize().map_err(|error| error.to_string())?;
     let text = small_text(scatter)?;
+    let mut files = vec![scatter.canonicalize().map_err(|error| error.to_string())?];
     for partition in text.split("- partition_index:").skip(1) {
         let field = |name: &str| {
             partition.lines().find_map(|line| {
@@ -270,7 +308,7 @@ fn validate_staged_scatter(scatter: &Path, root: &Path) -> Result<(), String> {
             continue;
         }
         let relative = Path::new(value);
-        if relative.is_absolute() {
+        if relative.is_absolute() || value.contains(':') {
             return Err(
                 "A shared scatter package must reference images with relative file names.".into(),
             );
@@ -284,8 +322,19 @@ fn validate_staged_scatter(scatter: &Path, root: &Path) -> Result<(), String> {
                 "Scatter image is outside the staged package: {value}"
             ));
         }
+        if !image
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+        {
+            return Err(format!(
+                "Scatter image must be a nonempty regular file: {value}"
+            ));
+        }
+        files.push(resolved);
     }
-    Ok(())
+    files.sort_unstable();
+    files.dedup();
+    Ok(files)
 }
 
 fn package_root(path: &Path, source: Option<&Path>) -> Result<PathBuf, String> {
@@ -578,6 +627,7 @@ pub struct VendorFlashRequest {
     use_auth: bool,
     chinese: bool,
     source_folder: Option<String>,
+    firmware_name: Option<String>,
 }
 
 #[tauri::command]
@@ -593,6 +643,7 @@ pub async fn vendor_flash_run(
         use_auth,
         chinese,
         source_folder,
+        firmware_name,
     } = request;
     let guard = super::flashing::FLASH
         .try_lock()
@@ -605,8 +656,14 @@ pub async fn vendor_flash_run(
     }
     let source = firmware_source::directory(source_folder.as_deref())?;
     let (name, extension) = vendor.firmware();
-    let Some(selected_firmware) =
-        firmware_source::pick(&app, source.as_deref(), name, extension).await?
+    let Some(selected_firmware) = firmware_source::select(
+        &app,
+        source.as_deref(),
+        firmware_name.as_deref(),
+        name,
+        extension,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -647,11 +704,18 @@ pub async fn vendor_flash_run(
             };
             if firmware_source::needs_staging(&firmware, source.as_deref()) {
                 let root = package_root(&firmware, source.as_deref())?;
+                let scatter = firmware.clone();
+                let folder = root.clone();
+                let inputs =
+                    tauri::async_runtime::spawn_blocking(move || scatter_files(&scatter, &folder))
+                        .await
+                        .map_err(|error| error.to_string())??;
                 let staged =
-                    firmware_source::stage_package(&app, &mut staging, root.clone()).await?;
+                    firmware_source::stage_package(&app, &mut staging, root.clone(), Some(inputs))
+                        .await?;
                 firmware = firmware_source::rebase(&firmware, &root, &staged)
                     .ok_or("Could not locate the staged scatter file.")?;
-                validate_staged_scatter(&firmware, &staged)?;
+                scatter_files(&firmware, &staged)?;
             }
             let (chip, storage) = scatter_info(&firmware)?;
             let da =
@@ -691,13 +755,16 @@ pub async fn vendor_flash_run(
             };
             let config = if let Some(root) = root {
                 let staged =
-                    firmware_source::stage_package(&app, &mut staging, root.clone()).await?;
+                    firmware_source::stage_package(&app, &mut staging, root.clone(), None).await?;
                 v6_paths(&config, Some((&root, &staged)))?
             } else {
                 v6_paths(&config, None)?
             };
             validate_v6(&config, &port_name)?;
-            (Some(config), "MTK V6 · WRITE-PARTITIONS".into())
+            (
+                Some(v6_reboot(&config, reset)?),
+                "MTK V6 · WRITE-PARTITIONS".into(),
+            )
         }
         Vendor::Unisoc => {
             firmware =
@@ -726,6 +793,7 @@ pub async fn vendor_flash_run(
     let restart = match vendor {
         Vendor::Unisoc if reset => "\nReset to Normal",
         Vendor::Unisoc => "\nPower Off",
+        Vendor::MtkV6 if reset => "\nREBOOT",
         _ => "",
     };
     let message = format!(
@@ -835,6 +903,14 @@ mod tests {
         );
         fs::write(&path, &config).unwrap();
         assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_ok());
+        let moved = config
+            .replace("<REBOOT/>", "")
+            .replace("<commands>", "<commands><REBOOT/>");
+        assert_eq!(v6_reboot(&moved, true).unwrap(), config);
+        assert_eq!(
+            v6_reboot(&config, false).unwrap(),
+            config.replace("<REBOOT/>", "")
+        );
         assert!(validate_v6(&small_text(&path).unwrap(), "COM7").is_err());
         fs::write(&path, config.replace("<REBOOT/>", "<ERASE-FLASH/>")).unwrap();
         assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_err());

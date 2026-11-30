@@ -246,16 +246,32 @@ fn validate_target(bootloader: &Bootloader, product: &str, partition: &str) -> R
     Ok(())
 }
 
-#[tauri::command]
-pub async fn flash_image(
-    app: AppHandle,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlashImageRequest {
     serial: String,
     product: String,
     partition: String,
     reboot_after: bool,
     chinese: bool,
     source_folder: Option<String>,
+    firmware_name: Option<String>,
+}
+
+#[tauri::command]
+pub async fn flash_image(
+    app: AppHandle,
+    request: FlashImageRequest,
 ) -> Result<Option<String>, String> {
+    let FlashImageRequest {
+        serial,
+        product,
+        partition,
+        reboot_after,
+        chinese,
+        source_folder,
+        firmware_name,
+    } = request;
     let guard = FLASH
         .try_lock()
         .map_err(|_| "A flash operation is already open.")?;
@@ -265,8 +281,14 @@ pub async fn flash_image(
     let path = fastboot()?;
     validate_target(&probe(&path, &serial).await?, &product, &partition)?;
     let source = firmware_source::directory(source_folder.as_deref())?;
-    let Some(selected_image) =
-        firmware_source::pick(&app, source.as_deref(), "Android image", "img").await?
+    let Some(selected_image) = firmware_source::select(
+        &app,
+        source.as_deref(),
+        firmware_name.as_deref(),
+        "Android image",
+        "img",
+    )
+    .await?
     else {
         return Ok(None);
     };
