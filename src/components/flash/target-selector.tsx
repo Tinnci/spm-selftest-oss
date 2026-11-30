@@ -2,6 +2,7 @@ import { RefreshCw } from "lucide-react";
 import type {
   BatchTargetOutcome,
   ModeTransition,
+  MtkRebootMode,
   TargetCompatibility,
   TargetDiscovery,
 } from "@/api/flash";
@@ -10,6 +11,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+
+const selectClass =
+  "h-8 rounded-md border border-input bg-background px-2 text-xs";
 
 function compatVariant(
   compat: TargetCompatibility,
@@ -51,6 +55,10 @@ export function TargetSelector({
   activeTargetId,
   manualPort,
   onManualPortChange,
+  showMtkRebootMode,
+  mtkRebootMode,
+  onMtkRebootModeChange,
+  onEnterDownloadMode,
   reset,
   onResetChange,
   waitAdb,
@@ -73,6 +81,10 @@ export function TargetSelector({
   activeTargetId: string | null;
   manualPort: string;
   onManualPortChange: (value: string) => void;
+  showMtkRebootMode: boolean;
+  mtkRebootMode: MtkRebootMode;
+  onMtkRebootModeChange: (mode: MtkRebootMode) => void;
+  onEnterDownloadMode?: (serial: string, vendor: string) => void;
   reset: boolean;
   onResetChange: (value: boolean) => void;
   waitAdb: boolean;
@@ -125,6 +137,31 @@ export function TargetSelector({
         </div>
       </div>
 
+      {showMtkRebootMode && (
+        <label className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-muted-foreground">
+            {t("directFlash.mtkRebootMode")}
+          </span>
+          <select
+            className={selectClass}
+            aria-label={t("directFlash.mtkRebootMode")}
+            value={mtkRebootMode}
+            disabled={busy}
+            onChange={(event) =>
+              onMtkRebootModeChange(event.target.value as MtkRebootMode)
+            }
+          >
+            <option value="preloader">
+              {t("directFlash.mtkReboot.preloader")}
+            </option>
+            <option value="download">
+              {t("directFlash.mtkReboot.download")}
+            </option>
+            <option value="manual">{t("directFlash.mtkReboot.manual")}</option>
+          </select>
+        </label>
+      )}
+
       {discovery?.defaultModeGuidance && (
         <p className="rounded bg-muted/50 px-2.5 py-2 text-xs text-muted-foreground">
           {discovery.defaultModeGuidance}
@@ -150,71 +187,99 @@ export function TargetSelector({
             (entry) => entry.targetId === item.id,
           );
           const isRunning = activeTargetId === item.id;
+          const canEnterDownload =
+            Boolean(onEnterDownloadMode) &&
+            item.transport === "adb" &&
+            Boolean(item.serial) &&
+            (item.socVendor === "Unisoc" || item.socVendor === "MediaTek");
           return (
-            <button
+            <div
               key={item.id}
-              type="button"
-              role={batchMode ? "checkbox" : "radio"}
-              aria-checked={selected}
-              disabled={busy}
-              onClick={() =>
-                batchMode ? onToggleBatchId(item.id) : onSelectTargetId(item.id)
-              }
-              className={`grid gap-1 rounded-md border p-2.5 text-left transition-colors ${
+              className={`grid gap-1.5 rounded-md border p-2.5 transition-colors ${
                 selected
                   ? "border-primary bg-primary/5"
                   : "border-border hover:bg-muted/40"
               }`}
             >
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <span className="font-medium">{item.label}</span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {isRunning && (
-                    <Badge variant="secondary">
-                      {t("directFlash.batchRunning")}
+              <button
+                type="button"
+                role={batchMode ? "checkbox" : "radio"}
+                aria-checked={selected}
+                disabled={busy}
+                onClick={() =>
+                  batchMode
+                    ? onToggleBatchId(item.id)
+                    : onSelectTargetId(item.id)
+                }
+                className="grid gap-1 text-left"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="font-medium">{item.label}</span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {isRunning && (
+                      <Badge variant="secondary">
+                        {t("directFlash.batchRunning")}
+                      </Badge>
+                    )}
+                    {outcome && (
+                      <Badge
+                        variant={
+                          outcome.status === "passed"
+                            ? "default"
+                            : "destructive"
+                        }
+                      >
+                        {t(
+                          outcome.status === "passed"
+                            ? "directFlash.historyPassed"
+                            : "directFlash.historyFailed",
+                        )}
+                      </Badge>
+                    )}
+                    <Badge variant={compatVariant(item.compatibility)}>
+                      {t(`directFlash.compat.${item.compatibility}`)}
                     </Badge>
-                  )}
-                  {outcome && (
-                    <Badge
-                      variant={
-                        outcome.status === "passed" ? "default" : "destructive"
-                      }
-                    >
-                      {t(
-                        outcome.status === "passed"
-                          ? "directFlash.historyPassed"
-                          : "directFlash.historyFailed",
-                      )}
+                    <Badge variant="outline">
+                      {t(transitionKey(item.modePlan.transition))}
                     </Badge>
-                  )}
-                  <Badge variant={compatVariant(item.compatibility)}>
-                    {t(`directFlash.compat.${item.compatibility}`)}
-                  </Badge>
-                  <Badge variant="outline">
-                    {t(transitionKey(item.modePlan.transition))}
-                  </Badge>
+                  </div>
                 </div>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {item.modePlan.instruction}
-                {item.modePlan.commandHint ? (
-                  <>
-                    {" "}
-                    <code className="rounded bg-muted px-1 py-0.5 font-mono">
-                      {item.modePlan.commandHint}
-                    </code>
-                  </>
-                ) : null}
-              </p>
-              {item.reasons.length > 0 && (
                 <p className="text-xs text-muted-foreground">
-                  {item.reasons.join(" · ")}
+                  {item.modePlan.instruction}
+                  {item.modePlan.commandHint ? (
+                    <>
+                      {" "}
+                      <code className="rounded bg-muted px-1 py-0.5 font-mono">
+                        {item.modePlan.commandHint}
+                      </code>
+                    </>
+                  ) : null}
                 </p>
+                {item.reasons.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    {item.reasons.join(" · ")}
+                  </p>
+                )}
+                {outcome?.error && (
+                  <p className="text-xs text-destructive">{outcome.error}</p>
+                )}
+              </button>
+              {canEnterDownload && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={busy}
+                    onClick={() =>
+                      onEnterDownloadMode?.(item.serial!, item.socVendor!)
+                    }
+                  >
+                    {t("directFlash.enterDownloadMode")}
+                  </Button>
+                </div>
               )}
-              {outcome?.error && (
-                <p className="text-xs text-destructive">{outcome.error}</p>
-              )}
-            </button>
+            </div>
           );
         })}
 

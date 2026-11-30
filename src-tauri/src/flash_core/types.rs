@@ -109,6 +109,8 @@ pub struct DirectFlashBatchOptions {
     pub wait_adb: bool,
     pub continue_on_error: bool,
     pub port_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub mtk_reboot_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +165,8 @@ pub struct DirectFlashOptions {
     pub reset: bool,
     pub wait_adb: bool,
     pub port_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub mtk_reboot_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

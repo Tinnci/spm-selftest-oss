@@ -325,8 +325,12 @@ Class Name:                 Ports
             ModeTransition::AlreadyReady
         );
         assert_eq!(
+            mtk_disc.targets[1].compatibility,
+            TargetCompatibility::Recommended
+        );
+        assert_eq!(
             mtk_disc.targets[1].mode_plan.transition,
-            ModeTransition::ManualRequired
+            ModeTransition::Automatic
         );
 
         let fb_fw = make_resolved(FlashEngine::Fastboot, true);

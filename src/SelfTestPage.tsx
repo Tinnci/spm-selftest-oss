@@ -26,6 +26,7 @@ import {
   Smartphone,
   Trash2,
   XCircle,
+  Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -159,6 +160,8 @@ export function SelfTestPage({
   shortcutsOpen: controlledShortcutsOpen,
   onShortcutsOpenChange,
   onImportBackup,
+  onOpenDirectFlash,
+  flashingBusy = false,
   captureRequest,
   refreshKey = 0,
 }: {
@@ -173,6 +176,8 @@ export function SelfTestPage({
   shortcutsOpen?: boolean;
   onShortcutsOpenChange?: (open: boolean) => void;
   onImportBackup?: () => void;
+  onOpenDirectFlash?: () => void;
+  flashingBusy?: boolean;
   captureRequest?: { serial: string; note?: string; id: number } | null;
   refreshKey?: number;
 }) {
@@ -1875,10 +1880,24 @@ export function SelfTestPage({
         sidebar={sidebar}
         detail={recordDetail}
         collection={
-          <CollectionDialog
-            collection={collection}
-            finalFocus={collectionFinalFocus}
-          />
+          <div className="selftest-header-collect">
+            {onOpenDirectFlash ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="selftest-collect-trigger"
+                disabled={collection.collecting || flashingBusy}
+                onClick={onOpenDirectFlash}
+              >
+                <Zap className="size-4" aria-hidden="true" />
+                {t("directFlash.open")}
+              </Button>
+            ) : null}
+            <CollectionDialog
+              collection={collection}
+              finalFocus={collectionFinalFocus}
+            />
+          </div>
         }
         checks={
           <ChecksPanel

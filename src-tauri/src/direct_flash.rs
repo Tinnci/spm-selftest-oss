@@ -21,6 +21,7 @@ pub struct DirectFlashCommandRequest {
     auth_path: Option<String>,
     reset: bool,
     wait_adb: bool,
+    mtk_reboot_mode: Option<String>,
     chinese: bool,
 }
 
@@ -37,6 +38,7 @@ pub struct DirectFlashBatchCommandRequest {
     reset: bool,
     wait_adb: bool,
     continue_on_error: bool,
+    mtk_reboot_mode: Option<String>,
     chinese: bool,
 }
 
@@ -144,6 +146,71 @@ pub async fn flash_history_clear() -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(flash_core::history::clear_history)
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_enter_download_mode(
+    app: AppHandle,
+    serial: String,
+    vendor: String,
+    mode: Option<String>,
+    chinese: bool,
+) -> Result<bool, String> {
+    let _guard = super::flashing::FLASH
+        .try_lock()
+        .map_err(|_| "A device operation is already running.")?;
+    if !flash_core::resolve::is_token(&serial) {
+        return Err("Invalid USB device serial.".into());
+    }
+    let adb = flash_core::resolve::resolve_adb().ok_or("ADB was not found.")?;
+    let props =
+        spm_selftest::self_test::run_adb(&adb, &["-s", &serial, "shell", "getprop"]).await?;
+    let actual_vendor =
+        spm_selftest::soc::from_props(&spm_selftest::self_test::parse_getprop_map(&props)).0;
+    if actual_vendor != vendor {
+        return Err(format!(
+            "Device {serial} reported SoC '{actual_vendor}', expected '{vendor}'."
+        ));
+    }
+    let args: Vec<&str> = match vendor.as_str() {
+        "Unisoc" => vec!["-s", &serial, "reboot", "autodloader"],
+        "MediaTek" => {
+            if mode.as_deref() == Some("download") {
+                vec!["-s", &serial, "reboot", "download"]
+            } else {
+                vec!["-s", &serial, "reboot"]
+            }
+        }
+        _ => {
+            return Err(
+                "Download mode reboot is supported for UNISOC and MediaTek ADB devices.".into(),
+            );
+        }
+    };
+    let command = format!("adb {}", args.join(" "));
+    let message = if chinese {
+        format!("确认重启设备 {serial} 进入下载模式？\n{command}")
+    } else {
+        format!("Reboot {serial} into download mode?\n{command}")
+    };
+    let (send, receive) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(message)
+        .title(if chinese {
+            "确认进入下载模式"
+        } else {
+            "Enter download mode"
+        })
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancel)
+        .show(move |confirmed| {
+            let _ = send.send(confirmed);
+        });
+    if !receive.await.unwrap_or(false) {
+        return Ok(false);
+    }
+    spm_selftest::self_test::run_adb(&adb, &args).await?;
+    Ok(true)
 }
 
 fn engine_label(engine: FlashEngine) -> &'static str {
@@ -311,6 +378,7 @@ pub async fn flash_execute_version(
         reset: request.reset,
         wait_adb: request.wait_adb,
         port_timeout_secs: Some(60),
+        mtk_reboot_mode: request.mtk_reboot_mode,
     };
 
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -448,6 +516,7 @@ pub async fn flash_execute_batch(
         wait_adb: request.wait_adb,
         continue_on_error: request.continue_on_error,
         port_timeout_secs: Some(60),
+        mtk_reboot_mode: request.mtk_reboot_mode,
     };
 
     let batch = tauri::async_runtime::spawn_blocking(move || {

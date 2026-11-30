@@ -619,6 +619,8 @@
   "flash.reboot.fastbootd": "Fastbootd",
   "flash.reboot.recovery": "Recovery",
   "flash.reboot.autodloader": "UNISOC 下载模式（autodloader）",
+  "flash.reboot.mtkpreloader": "MTK PreLoader VCOM 模式（adb reboot）",
+  "flash.reboot.mtkdownload": "MTK 下载模式（adb reboot download）",
   "flash.mtkDownload": "SP Flash Tool 的下载模式进入方式由 MTK 板卡和固件决定，请按该机型说明操作。",
   "flash.unisocDownload": "需要当前固件支持 autodloader。ADB 断开后可在 ResearchDownload 检查设备。",
   "flash.rebootAfter": "刷写成功后重启到 Android",
@@ -710,6 +712,12 @@
   "directFlash.historyPassed": "成功",
   "directFlash.historyFailed": "失败",
   "directFlash.historyUsePath": "复用路径",
+  "directFlash.enterDownloadMode": "进入下载模式",
+  "directFlash.enterDownloadSent": "已向 {{serial}} 发送进入下载模式指令，正在等待 COM 口…",
+  "directFlash.mtkRebootMode": "MTK ADB 进下载方式",
+  "directFlash.mtkReboot.preloader": "PreLoader VCOM（adb reboot）",
+  "directFlash.mtkReboot.download": "下载模式（adb reboot download）",
+  "directFlash.mtkReboot.manual": "手动关机插线进模式",
   "directFlash.completed": "已完成 {{file}} 刷写。日志：{{log}}",
   "directFlash.cancelled": "已取消按路径刷写。"
 }

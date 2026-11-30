@@ -497,6 +497,16 @@ export function FlashSettings({
                       {t("flash.reboot.autodloader")}
                     </option>
                   )}
+                  {rebootVendor === "MediaTek" && (
+                    <>
+                      <option value="mtkpreloader">
+                        {t("flash.reboot.mtkpreloader")}
+                      </option>
+                      <option value="mtkdownload">
+                        {t("flash.reboot.mtkdownload")}
+                      </option>
+                    </>
+                  )}
                 </select>
               </label>
               <Button

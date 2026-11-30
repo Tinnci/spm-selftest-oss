@@ -212,7 +212,7 @@ pub fn default_guidance_for(firmware: Option<&ResolvedFirmware>) -> String {
     match fw.engine {
         Some(FlashEngine::Unisoc) => "UNISOC PAC requires Download Mode (SPRD U2S Diag COM port). Connect an ADB-authorized UNISOC device to switch automatically via `adb reboot autodloader`, or power off and hold the download key while plugging in USB."
             .into(),
-        Some(FlashEngine::MtkV5 | FlashEngine::MtkV6) => "MediaTek Scatter/XML requires BROM / PreLoader VCOM mode. Power off the device completely and reconnect USB (holding Vol-/Vol+ if required by the board) when flashing starts."
+        Some(FlashEngine::MtkV5 | FlashEngine::MtkV6) => "MediaTek Scatter/XML requires BROM / PreLoader VCOM mode. Connect an ADB-authorized MediaTek device to reboot automatically into PreLoader/Download VCOM mode, or power off and reconnect USB."
             .into(),
         Some(FlashEngine::Fastboot) => {
             if fw
@@ -367,22 +367,22 @@ pub fn score_and_rank_targets(
                     }
                     (Some(FlashEngine::MtkV5 | FlashEngine::MtkV6), Some(required_mode)) => {
                         if soc_vendor.as_deref() == Some(soc::MEDIATEK) {
-                            let mut score = 75;
+                            let mut score = 85;
                             let mut reasons = vec!["ADB device uses MediaTek SoC".to_owned()];
                             if matches_ignore_ascii(soc_model.as_deref(), pkg_chip) {
-                                score += 15;
+                                score += 10;
                                 reasons.push("SoC chip matches scatter platform".to_owned());
                             }
                             (
-                                TargetCompatibility::Compatible,
+                                TargetCompatibility::Recommended,
                                 score,
                                 reasons,
                                 DownloadModePlan {
                                     current_mode: DeviceMode::AndroidAdb,
                                     required_mode,
-                                    transition: ModeTransition::ManualRequired,
-                                    command_hint: None,
-                                    instruction: "Power off the device completely and reconnect USB (holding Vol-/Vol+ if required) so it enters MediaTek BROM/PreLoader VCOM mode."
+                                    transition: ModeTransition::Automatic,
+                                    command_hint: Some("adb reboot (PreLoader VCOM)".into()),
+                                    instruction: "Will automatically reboot via ADB into MediaTek PreLoader/Download VCOM mode for SP Flash Tool (or use Download/Manual mode if required by the board)."
                                         .into(),
                                 },
                             )

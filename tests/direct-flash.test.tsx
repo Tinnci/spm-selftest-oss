@@ -462,4 +462,119 @@ describe("Direct version flashing", () => {
     });
     await dialog.findByText("Quoted Demo · V1.0");
   });
+
+  it("reboots a MediaTek ADB device into download mode and passes mtkRebootMode on flash", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_enter_download_mode") return true as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [
+            {
+              id: "adb:MTK001",
+              transport: "adb",
+              label: "ADB · MTK001 · MtkPhone",
+              serial: "MTK001",
+              port: null,
+              model: "MtkPhone",
+              product: "MtkPhone",
+              socVendor: "MediaTek",
+              socModel: "MT6768",
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 95,
+              reasons: ["ADB device uses MediaTek SoC"],
+              modePlan: {
+                currentMode: "android_adb",
+                requiredMode: "mtk_vcom",
+                transition: "automatic",
+                commandHint: "adb reboot (PreLoader VCOM)",
+                instruction:
+                  "Will automatically reboot via ADB into MediaTek PreLoader/Download VCOM mode.",
+              },
+            },
+          ],
+          recommendedId: "adb:MTK001",
+          multipleMatches: false,
+          defaultModeGuidance: "MediaTek Scatter requires VCOM mode.",
+        } as T;
+      }
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          normalizedPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          isRemote: false,
+          isArchive: false,
+          engine: "mtk_v5",
+          selectedFile: "MT6768_Android_scatter.txt",
+          summary: "MT6768 · EMMC · Download Only",
+          packageProduct: null,
+          packageChip: "MT6768",
+          candidates: [],
+          daPath: "D:\\Firmware\\MTK_AllInOne_DA.bin",
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_execute_version") {
+        return {
+          engine: "mtk_v5",
+          verified: true,
+          logPath: null,
+          output: "OK",
+          resolvedFile: "MT6768_Android_scatter.txt",
+          port: 7,
+          adbSerial: null,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Direct flash by path" }),
+    );
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+    );
+    await user.type(
+      dialog.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\MT6768_Android_scatter.txt",
+    );
+    await user.click(dialog.getByRole("button", { name: "Inspect" }));
+    await dialog.findByText("MTK V5 · Scatter");
+
+    await user.selectOptions(
+      dialog.getByLabelText("MTK ADB download entry"),
+      "download",
+    );
+    await user.click(
+      dialog.getByRole("button", { name: "Enter download mode" }),
+    );
+    expect(invoke).toHaveBeenCalledWith("flash_enter_download_mode", {
+      serial: "MTK001",
+      vendor: "MediaTek",
+      mode: "download",
+      chinese: false,
+    });
+    await dialog.findByText(/Download mode reboot sent to MTK001/);
+
+    await user.click(dialog.getByRole("button", { name: "Flash version" }));
+    expect(invoke).toHaveBeenCalledWith(
+      "flash_execute_version",
+      expect.objectContaining({
+        request: expect.objectContaining({
+          adbSerial: "MTK001",
+          mtkRebootMode: "download",
+        }),
+      }),
+    );
+  });
 });

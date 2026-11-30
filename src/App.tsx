@@ -10,7 +10,6 @@ import {
   Sun,
   Upload,
   X,
-  Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { BrandMark } from "@/components/brand-mark";
@@ -237,17 +236,6 @@ function AppShell() {
               })}
             </Button>
           ) : null}
-          {desktop() ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t("directFlash.open")}
-              title={t("directFlash.open")}
-              onClick={() => setDirectFlashOpen(true)}
-            >
-              <Zap aria-hidden="true" />
-            </Button>
-          ) : null}
           <Button
             variant={view === "guide" ? "secondary" : "ghost"}
             size="icon-sm"
@@ -364,6 +352,10 @@ function AppShell() {
             shortcutsOpen={shortcutsOpen}
             onShortcutsOpenChange={setShortcutsOpen}
             onImportBackup={() => void handleImportPath()}
+            onOpenDirectFlash={
+              desktop() ? () => setDirectFlashOpen(true) : undefined
+            }
+            flashingBusy={flashingBusy}
             captureRequest={pendingCapture}
             refreshKey={recordsRevision}
           />

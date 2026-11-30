@@ -127,6 +127,6 @@ pub fn wait_for_com_port(
                 timeout.as_secs()
             ));
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(200));
     }
 }

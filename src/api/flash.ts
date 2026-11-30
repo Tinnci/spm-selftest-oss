@@ -131,6 +131,7 @@ export type DirectFlashBatchRequest = {
   reset: boolean;
   waitAdb: boolean;
   continueOnError: boolean;
+  mtkRebootMode?: MtkRebootMode;
   chinese: boolean;
 };
 
@@ -165,6 +166,8 @@ export type FlashHistoryEntry = {
   logPath: string | null;
 };
 
+export type MtkRebootMode = "preloader" | "download" | "manual";
+
 export type DirectFlashRequest = {
   path: string;
   candidate?: string;
@@ -177,6 +180,7 @@ export type DirectFlashRequest = {
   authPath?: string;
   reset: boolean;
   waitAdb: boolean;
+  mtkRebootMode?: MtkRebootMode;
   chinese: boolean;
 };
 
@@ -250,4 +254,18 @@ export function listFlashHistory(): Promise<FlashHistoryEntry[]> {
 
 export function clearFlashHistory(): Promise<void> {
   return call<void>("flash_history_clear");
+}
+
+export function enterDownloadMode(
+  serial: string,
+  vendor: string,
+  mode: string | undefined,
+  chinese: boolean,
+): Promise<boolean> {
+  return call<boolean>("flash_enter_download_mode", {
+    serial,
+    vendor,
+    ...(mode ? { mode } : {}),
+    chinese,
+  });
 }

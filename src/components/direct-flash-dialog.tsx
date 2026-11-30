@@ -12,6 +12,7 @@ import { desktop } from "@/api/transport";
 import {
   clearFlashHistory,
   discoverFlashTargets,
+  enterDownloadMode,
   executeDirectFlash,
   executeDirectFlashBatch,
   listFlashHistory,
@@ -21,6 +22,7 @@ import {
   type BatchTargetSpec,
   type FlashHistoryEntry,
   type FlashProgressEvent,
+  type MtkRebootMode,
   type ResolvedFirmware,
   type TargetDiscovery,
 } from "@/api/flash";
@@ -103,6 +105,8 @@ export function DirectFlashDialog({
   const [continueOnError, setContinueOnError] = useState(true);
   const [batchOutcomes, setBatchOutcomes] = useState<BatchTargetOutcome[]>([]);
   const [manualPort, setManualPort] = useState("");
+  const [mtkRebootMode, setMtkRebootMode] =
+    useState<MtkRebootMode>("preloader");
   const [reset, setReset] = useState(true);
   const [waitAdb, setWaitAdb] = useState(false);
   const [autoCapture, setAutoCapture] = useState(false);
@@ -232,6 +236,27 @@ export function DirectFlashDialog({
     );
   }
 
+  async function handleEnterDownloadMode(serial: string, vendor: string) {
+    setStatus("");
+    try {
+      const mode = vendor === "MediaTek" ? mtkRebootMode : undefined;
+      const sent = await enterDownloadMode(
+        serial,
+        vendor,
+        mode === "manual" ? "preloader" : mode,
+        language === "zh-CN",
+      );
+      if (sent) {
+        setStatus(t("directFlash.enterDownloadSent", { serial }));
+        window.setTimeout(() => {
+          void refreshTargets(path, candidate);
+        }, 1500);
+      }
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   async function handleFlash() {
     if (!resolved?.engine) return;
     setFlashing(true);
@@ -269,6 +294,7 @@ export function DirectFlashDialog({
             reset,
             waitAdb,
             continueOnError,
+            mtkRebootMode,
             chinese: language === "zh-CN",
           },
           (event) => {
@@ -323,6 +349,7 @@ export function DirectFlashDialog({
           ...(authPath.trim() && { authPath: authPath.trim() }),
           reset,
           waitAdb,
+          mtkRebootMode,
           chinese: language === "zh-CN",
         },
         (event) => {
@@ -533,6 +560,14 @@ export function DirectFlashDialog({
             activeTargetId={flashing ? (stageEvent?.targetId ?? null) : null}
             manualPort={manualPort}
             onManualPortChange={setManualPort}
+            showMtkRebootMode={
+              resolved?.engine === "mtk_v5" || resolved?.engine === "mtk_v6"
+            }
+            mtkRebootMode={mtkRebootMode}
+            onMtkRebootModeChange={setMtkRebootMode}
+            onEnterDownloadMode={(serial, vendor) =>
+              void handleEnterDownloadMode(serial, vendor)
+            }
             reset={reset}
             onResetChange={setReset}
             waitAdb={waitAdb}

@@ -619,6 +619,8 @@
   "flash.reboot.fastbootd": "Fastbootd",
   "flash.reboot.recovery": "Recovery",
   "flash.reboot.autodloader": "UNISOC download mode (autodloader)",
+  "flash.reboot.mtkpreloader": "MediaTek PreLoader VCOM (adb reboot)",
+  "flash.reboot.mtkdownload": "MediaTek download mode (adb reboot download)",
   "flash.mtkDownload": "The SP Flash Tool download-mode procedure depends on the MediaTek board and firmware. Follow the device instructions.",
   "flash.unisocDownload": "The firmware must support autodloader. Check for the device in ResearchDownload after ADB disconnects.",
   "flash.rebootAfter": "Reboot into Android after a successful flash",
@@ -710,6 +712,12 @@
   "directFlash.historyPassed": "Passed",
   "directFlash.historyFailed": "Failed",
   "directFlash.historyUsePath": "Use path",
+  "directFlash.enterDownloadMode": "Enter download mode",
+  "directFlash.enterDownloadSent": "Download mode reboot sent to {{serial}}. Waiting for COM port…",
+  "directFlash.mtkRebootMode": "MTK ADB download entry",
+  "directFlash.mtkReboot.preloader": "PreLoader VCOM (adb reboot)",
+  "directFlash.mtkReboot.download": "Download mode (adb reboot download)",
+  "directFlash.mtkReboot.manual": "Manual (power off & reconnect USB)",
   "directFlash.completed": "Flashed {{file}}. Log: {{log}}",
   "directFlash.cancelled": "Direct version flashing canceled."
 }

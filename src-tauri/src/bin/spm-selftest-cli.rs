@@ -151,6 +151,8 @@ enum Commands {
         #[arg(long)]
         wait_adb: bool,
         #[arg(long)]
+        mtk_reboot_mode: Option<String>,
+        #[arg(long)]
         dry_run: bool,
         #[arg(long)]
         yes: bool,
@@ -637,6 +639,7 @@ fn run() -> ExitCode {
             auth,
             no_reset,
             wait_adb,
+            mtk_reboot_mode,
             dry_run,
             yes,
             json,
@@ -745,6 +748,7 @@ fn run() -> ExitCode {
                 reset: !no_reset,
                 wait_adb,
                 port_timeout_secs: Some(60),
+                mtk_reboot_mode,
             };
             let mut emit = |event: FlashProgressEvent| {
                 if !json {

@@ -40,6 +40,7 @@ fn main() {
             direct_flash::flash_pick_path,
             direct_flash::flash_history_list,
             direct_flash::flash_history_clear,
+            direct_flash::flash_enter_download_mode,
             direct_flash::flash_execute_version,
             direct_flash::flash_execute_batch,
             vendor_flash::vendor_flash_engines,

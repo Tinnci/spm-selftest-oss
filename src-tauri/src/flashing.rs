@@ -391,16 +391,19 @@ pub enum RebootTarget {
     Fastbootd,
     Recovery,
     Autodloader,
+    MtkDownload,
+    MtkPreloader,
 }
 
 impl RebootTarget {
     fn argument(&self) -> Option<&'static str> {
         match self {
-            Self::System => None,
+            Self::System | Self::MtkPreloader => None,
             Self::Bootloader => Some("bootloader"),
             Self::Fastbootd => Some("fastboot"),
             Self::Recovery => Some("recovery"),
             Self::Autodloader => Some("autodloader"),
+            Self::MtkDownload => Some("download"),
         }
     }
 
@@ -409,6 +412,13 @@ impl RebootTarget {
             && (*transport != RebootTransport::Adb || vendor != soc::UNISOC)
         {
             return Err("Autodloader requires an authorized UNISOC ADB device.".into());
+        }
+        if matches!(self, Self::MtkDownload | Self::MtkPreloader)
+            && (*transport != RebootTransport::Adb || vendor != soc::MEDIATEK)
+        {
+            return Err(
+                "MediaTek download reboot requires an authorized MediaTek ADB device.".into(),
+            );
         }
         Ok(())
     }
@@ -563,6 +573,28 @@ mod tests {
         );
         assert_eq!(RebootTarget::System.argument(), None);
         assert_eq!(RebootTarget::Fastbootd.argument(), Some("fastboot"));
+        assert!(
+            RebootTarget::MtkPreloader
+                .validate(&RebootTransport::Adb, soc::MEDIATEK)
+                .is_ok()
+        );
+        assert!(
+            RebootTarget::MtkDownload
+                .validate(&RebootTransport::Adb, soc::MEDIATEK)
+                .is_ok()
+        );
+        assert!(
+            RebootTarget::MtkDownload
+                .validate(&RebootTransport::Adb, soc::UNISOC)
+                .is_err()
+        );
+        assert!(
+            RebootTarget::MtkPreloader
+                .validate(&RebootTransport::Fastboot, soc::MEDIATEK)
+                .is_err()
+        );
+        assert_eq!(RebootTarget::MtkPreloader.argument(), None);
+        assert_eq!(RebootTarget::MtkDownload.argument(), Some("download"));
     }
 
     #[test]

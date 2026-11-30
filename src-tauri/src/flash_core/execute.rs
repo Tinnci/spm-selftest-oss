@@ -384,7 +384,60 @@ struct TargetExecutionParams<'a> {
     reset: bool,
     wait_adb: bool,
     port_timeout_secs: Option<u64>,
+    mtk_reboot_mode: Option<&'a str>,
     ctx: Option<(&'a str, usize, usize)>,
+}
+
+fn reboot_mtk_adb_for_download(
+    adb_serial: &str,
+    mtk_reboot_mode: Option<&str>,
+    ctx: Option<(&str, usize, usize)>,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+) -> Result<bool, String> {
+    if mtk_reboot_mode == Some("manual") {
+        return Ok(false);
+    }
+    let adb = resolve_adb().ok_or("ADB was not found.")?;
+    let vendor = adb_vendor_sync(&adb, adb_serial)?;
+    if vendor != soc::MEDIATEK {
+        return Err(format!(
+            "ADB device {adb_serial} reported SoC '{vendor}', expected MediaTek."
+        ));
+    }
+    let use_download = mtk_reboot_mode == Some("download");
+    emit_event(
+        on_progress,
+        FlashStage::Rebooting,
+        if use_download {
+            format!("Rebooting {adb_serial} to MediaTek download mode (`adb reboot download`)…")
+        } else {
+            format!("Rebooting {adb_serial} to trigger MediaTek PreLoader VCOM mode…")
+        },
+        None,
+        None,
+        ctx,
+    );
+    if use_download {
+        run_capture(
+            &adb,
+            &[
+                OsStr::new("-s"),
+                OsStr::new(adb_serial),
+                OsStr::new("reboot"),
+                OsStr::new("download"),
+            ],
+        )?;
+    } else {
+        run_capture(
+            &adb,
+            &[
+                OsStr::new("-s"),
+                OsStr::new(adb_serial),
+                OsStr::new("reboot"),
+            ],
+        )?;
+    }
+    Ok(true)
 }
 
 fn prepare_local_payload(
@@ -602,6 +655,17 @@ fn execute_target_with_payload(
             let port = match params.port {
                 Some(port) if port > 0 => port,
                 _ => {
+                    let baseline = list_com_ports();
+                    let mut prefer_new = false;
+                    if let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        prefer_new = reboot_mtk_adb_for_download(
+                            serial,
+                            params.mtk_reboot_mode,
+                            params.ctx,
+                            on_progress,
+                        )?;
+                    }
                     emit_event(
                         on_progress,
                         FlashStage::WaitingPort,
@@ -611,7 +675,7 @@ fn execute_target_with_payload(
                         params.ctx,
                     );
                     let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
-                    wait_for_com_port(FlashEngine::MtkV5, &[], timeout, false)?.port
+                    wait_for_com_port(FlashEngine::MtkV5, &baseline, timeout, prefer_new)?.port
                 }
             };
             used_port = Some(port);
@@ -652,6 +716,17 @@ fn execute_target_with_payload(
             let port = match params.port {
                 Some(port) if port > 0 => port,
                 _ => {
+                    let baseline = list_com_ports();
+                    let mut prefer_new = false;
+                    if let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
+                    {
+                        prefer_new = reboot_mtk_adb_for_download(
+                            serial,
+                            params.mtk_reboot_mode,
+                            params.ctx,
+                            on_progress,
+                        )?;
+                    }
                     emit_event(
                         on_progress,
                         FlashStage::WaitingPort,
@@ -661,7 +736,7 @@ fn execute_target_with_payload(
                         params.ctx,
                     );
                     let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
-                    wait_for_com_port(FlashEngine::MtkV6, &[], timeout, false)?.port
+                    wait_for_com_port(FlashEngine::MtkV6, &baseline, timeout, prefer_new)?.port
                 }
             };
             used_port = Some(port);
@@ -931,6 +1006,7 @@ pub fn execute_version(
             reset: options.reset,
             wait_adb: options.wait_adb,
             port_timeout_secs: options.port_timeout_secs,
+            mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
             ctx: None,
         },
         on_progress,
@@ -1011,6 +1087,7 @@ pub fn execute_batch(
                 reset: options.reset,
                 wait_adb: options.wait_adb,
                 port_timeout_secs: options.port_timeout_secs,
+                mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
                 ctx,
             },
             on_progress,
