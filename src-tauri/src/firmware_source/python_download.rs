@@ -277,7 +277,7 @@ pub fn configured() -> bool {
     false
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn classify_path_with(
     raw_path: &str,
     python_valid: bool,
@@ -655,7 +655,7 @@ pub async fn download_firmware(
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn within_folder(approved: &std::path::Path, requested: &std::path::Path) -> bool {
     use std::path::Component;
 
