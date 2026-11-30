@@ -27,6 +27,32 @@ function run(dir, script, ...args) {
   );
 }
 
+test("registered desktop commands have permission in the main window", () => {
+  const read = (file) =>
+    readFileSync(new URL(`../src-tauri/${file}`, import.meta.url), "utf8");
+  const handlers = read("src/main.rs").match(
+    /tauri::generate_handler!\[([^\]]+)\]/,
+  );
+  const manifest = read("build.rs").match(/\.commands\(&\[([^\]]+)\]/);
+  assert.ok(handlers && manifest);
+  const declared = new Set(
+    Array.from(manifest[1].matchAll(/"(\w+)"/g), ([, name]) => name),
+  );
+  const { permissions } = JSON.parse(read("capabilities/main.json"));
+  for (const handler of handlers[1]
+    .trim()
+    .split(/\s*,\s*/)
+    .filter(Boolean)) {
+    const name = handler.split("::").at(-1);
+    const permission = `allow-${name.replaceAll("_", "-")}`;
+    assert.ok(declared.has(name), `Missing app manifest command ${name}`);
+    assert.ok(
+      permissions.includes(permission),
+      `Missing main window permission ${permission}`,
+    );
+  }
+});
+
 test("release bump updates manifests and both lockfiles", (t) => {
   const dir = tempDir(t);
   mkdirSync(join(dir, "src-tauri"));
