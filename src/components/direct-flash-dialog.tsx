@@ -271,7 +271,11 @@ export function DirectFlashDialog({
         );
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
     } finally {
       setDownloadProgress(undefined);
       setDownloading(false);
@@ -300,7 +304,11 @@ export function DirectFlashDialog({
         await inspect(path, candidate || undefined);
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
     } finally {
       setScanningTools(false);
     }
@@ -324,7 +332,11 @@ export function DirectFlashDialog({
         await inspect(path, candidate || undefined);
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
     } finally {
       setScanningTools(false);
     }
@@ -505,7 +517,11 @@ export function DirectFlashDialog({
         setStatus(t("directFlash.cancelled"));
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
     } finally {
       setFlashing(false);
       void loadHistoryList();

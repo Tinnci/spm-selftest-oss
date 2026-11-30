@@ -247,6 +247,28 @@ fn accepts_firmware_subfolders_but_rejects_siblings_and_parent_traversal() {
     ));
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+struct HelperError {
+    message: String,
+    #[serde(default)]
+    stage: Option<String>,
+    #[serde(default, rename = "win32Code")]
+    win32_code: Option<u32>,
+}
+
+#[cfg(any(windows, test))]
+impl HelperError {
+    fn format_message(&self) -> String {
+        match (self.stage.as_deref(), self.win32_code) {
+            (Some(stage), Some(code)) => format!("[{stage} / Win32 {code}] {}", self.message),
+            (Some(stage), None) => format!("[{stage}] {}", self.message),
+            (None, Some(code)) => format!("[Win32 {code}] {}", self.message),
+            (None, None) => self.message.clone(),
+        }
+    }
+}
+
 #[cfg(windows)]
 #[derive(Deserialize)]
 struct RemoteStat {
@@ -264,7 +286,7 @@ async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, Str
     #[serde(tag = "kind", rename_all = "snake_case")]
     enum StatEvent {
         Stat(RemoteStat),
-        Error { message: String },
+        Error(HelperError),
     }
 
     let mut command = std::process::Command::new(python);
@@ -297,7 +319,7 @@ async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, Str
     while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
         match serde_json::from_str::<StatEvent>(&line).map_err(|error| error.to_string())? {
             StatEvent::Stat(info) => stat = Some(info),
-            StatEvent::Error { message } => failure = Some(message),
+            StatEvent::Error(error) => failure = Some(error.format_message()),
         }
     }
     if child
@@ -327,7 +349,7 @@ async fn copy(
     enum Event {
         Progress(DownloadProgress),
         Result(DownloadedFirmware),
-        Error { message: String },
+        Error(HelperError),
     }
 
     let mut command = std::process::Command::new(python);
@@ -362,7 +384,7 @@ async fn copy(
                 let _ = progress.send(update);
             }
             Event::Result(downloaded) => result = Some(downloaded),
-            Event::Error { message } => failure = Some(message),
+            Event::Error(error) => failure = Some(error.format_message()),
         }
     }
     if child
@@ -376,4 +398,29 @@ async fn copy(
     }
     Err(failure
         .unwrap_or_else(|| "Firmware downloader exited before verifying the local file.".into()))
+}
+
+#[cfg(test)]
+#[test]
+fn formats_helper_errors_with_stage_and_win32_code() {
+    let open_err: HelperError = serde_json::from_str(
+        r#"{"stage":"open","win32Code":5,"message":"[WinError 5] Access is denied."}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        open_err.format_message(),
+        "[open / Win32 5] [WinError 5] Access is denied."
+    );
+
+    let verify_err: HelperError = serde_json::from_str(
+        r#"{"stage":"verify","message":"The saved file differs from the SMB data stream."}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_err.format_message(),
+        "[verify] The saved file differs from the SMB data stream."
+    );
+
+    let legacy_err: HelperError = serde_json::from_str(r#"{"message":"Legacy error"}"#).unwrap();
+    assert_eq!(legacy_err.format_message(), "Legacy error");
 }

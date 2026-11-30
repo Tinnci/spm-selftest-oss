@@ -2,12 +2,43 @@ import { Channel } from "@tauri-apps/api/core";
 import { call } from "./transport";
 
 export type FirmwareDownloadProgress = { bytes: number; total: number };
+export type FirmwareDownloadStage =
+  "open" | "stat" | "read" | "write" | "verify" | "rename";
+export type FirmwareDownloadErrorDetail = {
+  stage?: FirmwareDownloadStage;
+  win32Code?: number;
+  message: string;
+};
 export type DownloadedFirmware = {
   path: string;
   bytes: number;
   sha256: string;
   cached?: boolean;
 };
+
+export function parseFirmwareDownloadError(
+  raw: unknown,
+): FirmwareDownloadErrorDetail {
+  const text = raw instanceof Error ? raw.message : String(raw ?? "");
+  const stageMatch = text.match(
+    /^\[(open|stat|read|write|verify|rename)(?: \/ Win32 (\d+))?\] ([\s\S]+)$/,
+  );
+  if (stageMatch) {
+    return {
+      stage: stageMatch[1] as FirmwareDownloadStage,
+      win32Code: stageMatch[2] ? Number(stageMatch[2]) : undefined,
+      message: stageMatch[3],
+    };
+  }
+  const codeMatch = text.match(/^\[Win32 (\d+)\] ([\s\S]+)$/);
+  if (codeMatch) {
+    return {
+      win32Code: Number(codeMatch[1]),
+      message: codeMatch[2],
+    };
+  }
+  return { message: text };
+}
 
 export async function firmwareDownloadEnabled(): Promise<boolean> {
   const tools = await call<{ firmware_download?: boolean }>("flash_tools");

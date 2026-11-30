@@ -1,3 +1,4 @@
+import { parseFirmwareDownloadError } from "@/api/flash";
 import { t } from "@/i18n";
 
 const EXACT_MAP: Record<string, string> = {
@@ -87,6 +88,27 @@ const EXACT_MAP: Record<string, string> = {
 };
 
 export function localizeFlashText(raw: string): string {
+  const downloadError = parseFirmwareDownloadError(raw);
+  if (downloadError.stage) {
+    if (downloadError.stage === "open" && downloadError.win32Code === 5) {
+      return t("flash.downloadError.openAccessDenied", {
+        message: downloadError.message,
+      });
+    }
+    const stage = t(`flash.downloadStage.${downloadError.stage}`);
+    if (downloadError.win32Code !== undefined) {
+      return t("flash.downloadError.stageWithCode", {
+        stage,
+        code: downloadError.win32Code,
+        message: downloadError.message,
+      });
+    }
+    return t("flash.downloadError.stageOnly", {
+      stage,
+      message: downloadError.message,
+    });
+  }
+
   const key = EXACT_MAP[raw];
   if (key) return t(key);
 

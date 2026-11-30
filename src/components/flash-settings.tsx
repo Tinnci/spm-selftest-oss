@@ -3,6 +3,7 @@ import { downloadFirmware, type FirmwareDownloadProgress } from "@/api/flash";
 import { call } from "@/api/transport";
 import { copyText } from "@/api/shell";
 import { t, type Language } from "@/i18n";
+import { localizeFlashText } from "@/selftest/flash-i18n";
 import { SettingsGroup } from "@/components/settings-group";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -88,7 +89,11 @@ export function FlashSettings({
     try {
       await operation();
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
     } finally {
       setBusy(false);
     }

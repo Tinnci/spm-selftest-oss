@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import en from "./locales/en.json";
 import zh from "./locales/zh-CN.json";
 import { setLanguage } from "./i18n";
+import { parseFirmwareDownloadError } from "./api/flash";
 import { compactPath, localizeFlashText } from "./selftest/flash-i18n";
 
 describe("translation catalogs", () => {
@@ -64,5 +65,47 @@ describe("translation catalogs", () => {
     expect(singleCompacted.length).toBe(32);
     expect(singleCompacted).toContain("…");
     expect(singleCompacted.endsWith(".zip")).toBe(true);
+  });
+
+  it("parses and localizes staged Win32 download errors", async () => {
+    const openDenied = "[open / Win32 5] [WinError 5] Access is denied.";
+    expect(parseFirmwareDownloadError(openDenied)).toEqual({
+      stage: "open",
+      win32Code: 5,
+      message: "[WinError 5] Access is denied.",
+    });
+
+    const readNetErr =
+      "[read / Win32 64] [WinError 64] The specified network name is no longer available.";
+    expect(parseFirmwareDownloadError(readNetErr)).toEqual({
+      stage: "read",
+      win32Code: 64,
+      message:
+        "[WinError 64] The specified network name is no longer available.",
+    });
+
+    const writeNoCode = "[write] Incomplete write to the local firmware file.";
+    expect(parseFirmwareDownloadError(writeNoCode)).toEqual({
+      stage: "write",
+      win32Code: undefined,
+      message: "Incomplete write to the local firmware file.",
+    });
+
+    await setLanguage("en");
+    expect(localizeFlashText(openDenied)).toContain("Win32 error 5");
+    expect(localizeFlashText(readNetErr)).toContain(
+      "reading source stream (Win32 error 64)",
+    );
+    expect(localizeFlashText(writeNoCode)).toContain("writing local file:");
+
+    await setLanguage("zh-CN");
+    expect(localizeFlashText(openDenied)).toContain("Win32 错误 5");
+    expect(localizeFlashText(readNetErr)).toContain(
+      "读取源数据流阶段失败（Win32 错误 64）",
+    );
+    expect(localizeFlashText(writeNoCode)).toContain(
+      "写入本机临时文件阶段失败",
+    );
+    await setLanguage("en");
   });
 });
