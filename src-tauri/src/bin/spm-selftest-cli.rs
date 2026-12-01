@@ -809,10 +809,12 @@ fn run() -> ExitCode {
                         print_json(&result)
                     } else {
                         println!(
-                            "flashed={} engine={:?} verified={} port={}",
+                            "flashed={} engine={:?} exit={} write={:?} adb={:?} port={}",
                             result.resolved_file,
                             result.engine,
-                            result.verified,
+                            result.process_exit_code,
+                            result.write_confirmation,
+                            result.adb_reconnect,
                             result
                                 .port
                                 .map(|p| format!("COM{p}"))

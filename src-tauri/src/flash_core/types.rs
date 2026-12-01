@@ -169,11 +169,30 @@ pub struct DirectFlashOptions {
     pub mtk_reboot_mode: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteConfirmation {
+    Confirmed,
+    Unverified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdbReconnectStatus {
+    Connected,
+    TimedOut,
+    AdbMissing,
+    Skipped,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectFlashResult {
     pub engine: FlashEngine,
     pub verified: bool,
+    pub process_exit_code: i32,
+    pub write_confirmation: WriteConfirmation,
+    pub adb_reconnect: AdbReconnectStatus,
     pub log_path: Option<PathBuf>,
     pub output: String,
     pub resolved_file: String,

@@ -738,6 +738,13 @@ pub async fn vendor_flash_run(
             let _ = fs::remove_dir_all(runtime);
             result
         } else {
+            let _v5_option_guard = if matches!(vendor, Vendor::MtkV5) {
+                Some(spm_selftest::flash_core::resolve::V5OptionIniGuard::apply(
+                    &exe, reset,
+                )?)
+            } else {
+                None
+            };
             run_vendor(&exe, &args, vendor, session.join("console.log"), progress)
         }
     })

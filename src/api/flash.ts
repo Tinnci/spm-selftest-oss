@@ -290,9 +290,17 @@ export type DirectFlashRequest = {
   chinese: boolean;
 };
 
+export type WriteConfirmation = "confirmed" | "unverified";
+
+export type AdbReconnectStatus =
+  "connected" | "timed_out" | "adb_missing" | "skipped";
+
 export type DirectFlashResult = {
   engine: FlashEngine;
   verified: boolean;
+  processExitCode?: number;
+  writeConfirmation?: WriteConfirmation;
+  adbReconnect?: AdbReconnectStatus;
   logPath: string | null;
   output: string;
   resolvedFile: string;

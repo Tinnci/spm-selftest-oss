@@ -579,9 +579,26 @@ export function DirectFlashDialog({
         },
       );
       if (result) {
+        const writeConfirmation =
+          result.writeConfirmation ??
+          (result.verified ? "confirmed" : "unverified");
+        const adbReconnect =
+          result.adbReconnect ?? (result.adbSerial ? "connected" : "skipped");
+        const writeStatus = t(
+          `directFlash.writeConfirmation.${writeConfirmation}`,
+        );
+        const adbStatus =
+          adbReconnect === "connected"
+            ? t("directFlash.adbReconnect.connected", {
+                serial: result.adbSerial ?? "—",
+              })
+            : t(`directFlash.adbReconnect.${adbReconnect}`);
         setStatus(
           t("directFlash.completed", {
             file: result.resolvedFile,
+            exitCode: result.processExitCode ?? 0,
+            writeStatus,
+            adbStatus,
             log: result.logPath ?? "—",
           }),
         );

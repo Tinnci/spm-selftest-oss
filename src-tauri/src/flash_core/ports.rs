@@ -143,6 +143,76 @@ pub fn matches_engine_port(port: &ComPortInfo, engine: FlashEngine) -> bool {
     }
 }
 
+pub fn select_com_port_candidate(
+    engine: FlashEngine,
+    current: &[ComPortInfo],
+    baseline: &[ComPortInfo],
+    prefer_new: bool,
+) -> Result<Option<ComPortInfo>, String> {
+    let matching: Vec<&ComPortInfo> = current
+        .iter()
+        .filter(|port| matches_engine_port(port, engine))
+        .collect();
+    if prefer_new {
+        let new_ports: Vec<&ComPortInfo> = matching
+            .into_iter()
+            .filter(|port| !baseline.iter().any(|old| old.port == port.port))
+            .collect();
+        return match new_ports.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some((*only).clone())),
+            many => {
+                let list: Vec<&str> = many.iter().map(|port| port.name.as_str()).collect();
+                Err(format!(
+                    "Multiple new download COM ports appeared ({}). Specify an explicit COM port to avoid flashing the wrong device.",
+                    list.join(", ")
+                ))
+            }
+        };
+    }
+    match matching.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some((*only).clone())),
+        many => {
+            let list: Vec<&str> = many.iter().map(|port| port.name.as_str()).collect();
+            Err(format!(
+                "Multiple matching download COM ports detected ({}). Specify an explicit COM port to avoid flashing the wrong device.",
+                list.join(", ")
+            ))
+        }
+    }
+}
+
+pub fn com_port_timeout_error(
+    engine: FlashEngine,
+    current: &[ComPortInfo],
+    baseline: &[ComPortInfo],
+    prefer_new: bool,
+    timeout: Duration,
+) -> String {
+    if prefer_new {
+        let reused: Vec<&str> = current
+            .iter()
+            .filter(|port| {
+                matches_engine_port(port, engine)
+                    && baseline.iter().any(|old| old.port == port.port)
+            })
+            .map(|port| port.name.as_str())
+            .collect();
+        if !reused.is_empty() {
+            return format!(
+                "Unresolved download COM port handoff after {}s: matching port(s) ({}) were already present before reboot (or the device reused a COM number) and could not be tied to the selected phone. Reconnect the device or specify an explicit COM port.",
+                timeout.as_secs(),
+                reused.join(", ")
+            );
+        }
+    }
+    format!(
+        "Timed out after {}s waiting for a download COM port. Close other download tools (ResearchDownload / SP Flash Tool), check USB drivers, and reconnect the cable.",
+        timeout.as_secs()
+    )
+}
+
 pub fn wait_for_com_port(
     engine: FlashEngine,
     baseline: &[ComPortInfo],
@@ -160,6 +230,7 @@ pub fn wait_for_com_port(
     };
     let mut last_nums = initial_nums;
     let mut last_pnp = Instant::now() - Duration::from_secs(1);
+    let mut last_current = Vec::new();
 
     loop {
         let now_nums = list_com_port_numbers();
@@ -171,24 +242,19 @@ pub fn wait_for_com_port(
             let current = list_com_ports();
             last_nums = now_nums;
             last_pnp = Instant::now();
-            if let Some(found) = current.iter().find(|port| {
-                matches_engine_port(port, engine)
-                    && (!prefer_new || !baseline.iter().any(|old| old.port == port.port))
-            }) {
-                return Ok(found.clone());
-            }
-            if !prefer_new
-                && let Some(found) = current
-                    .iter()
-                    .find(|port| matches_engine_port(port, engine))
+            if let Some(found) = select_com_port_candidate(engine, &current, baseline, prefer_new)?
             {
-                return Ok(found.clone());
+                return Ok(found);
             }
+            last_current = current;
         }
         if Instant::now() >= deadline {
-            return Err(format!(
-                "Timed out after {}s waiting for a download COM port. Close other download tools (ResearchDownload / SP Flash Tool), check USB drivers, and reconnect the cable.",
-                timeout.as_secs()
+            return Err(com_port_timeout_error(
+                engine,
+                &last_current,
+                baseline,
+                prefer_new,
+                timeout,
             ));
         }
         std::thread::sleep(Duration::from_millis(80));

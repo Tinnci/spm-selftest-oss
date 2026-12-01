@@ -777,4 +777,149 @@ Class Name:                 Ports
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn v6_reboot_synthesizes_and_validates_schema_attributes() {
+        let path = std::env::temp_dir().join(format!("spm-core-v6-{}.xml", std::process::id()));
+        let source = quick_xml::escape::escape(path.to_string_lossy()).into_owned();
+        let base = format!(
+            r#"<cflashtool-config><general><connect-args com_port_name="COM5"/></general><commands><WRITE-PARTITIONS><source-file file_type="LOCAL_FILE" file_name="{source}"/><flash_list><pt name="boot"/></flash_list></WRITE-PARTITIONS></commands></cflashtool-config>"#
+        );
+        fs::write(&path, &base).unwrap();
+
+        let synthesized = resolve::v6_reboot(&base, true).unwrap();
+        assert!(synthesized.contains(r#"<REBOOT version="1.0" action="WARM-RESET"/>"#));
+        assert!(resolve::validate_v6(&synthesized, "COM5").is_ok());
+
+        let custom = base.replace(
+            "</commands>",
+            r#"<REBOOT version="2.0" action="COLD-RESET"/></commands>"#,
+        );
+        let preserved = resolve::v6_reboot(&custom, true).unwrap();
+        assert!(preserved.contains(r#"<REBOOT version="2.0" action="COLD-RESET"/>"#));
+        assert!(resolve::validate_v6(&preserved, "COM5").is_ok());
+
+        let stripped = resolve::v6_reboot(&custom, false).unwrap();
+        assert_eq!(stripped, base);
+        assert!(resolve::validate_v6(&stripped, "COM5").is_ok());
+
+        let bare_reboot = base.replace("</commands>", "<REBOOT/></commands>");
+        assert!(resolve::validate_v6(&bare_reboot, "COM5").is_err());
+        let lowercase_action = base.replace(
+            "</commands>",
+            r#"<REBOOT version="1.0" action="warm-reset"/></commands>"#,
+        );
+        assert!(resolve::validate_v6(&lowercase_action, "COM5").is_err());
+        let bad_version = base.replace(
+            "</commands>",
+            r#"<REBOOT version="abc" action="WARM-RESET"/></commands>"#,
+        );
+        assert!(resolve::validate_v6(&bad_version, "COM5").is_err());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn com_port_selection_rejects_ambiguous_ports_and_reports_unresolved_handoff() {
+        let port = |num: u16, hint: &str| ComPortInfo {
+            port: num,
+            name: format!("COM{num}"),
+            description: format!("Demo {hint} Port (COM{num})"),
+            vendor_hint: Some(hint.to_owned()),
+        };
+
+        let single = vec![port(11, "unisoc")];
+        assert_eq!(
+            ports::select_com_port_candidate(FlashEngine::Unisoc, &single, &[], false)
+                .unwrap()
+                .unwrap()
+                .port,
+            11
+        );
+
+        let multiple = vec![port(11, "unisoc"), port(12, "unisoc")];
+        let err = ports::select_com_port_candidate(FlashEngine::Unisoc, &multiple, &[], false)
+            .unwrap_err();
+        assert!(err.contains("COM11") && err.contains("COM12"));
+
+        let baseline = vec![port(11, "mtk")];
+        let after_reboot_ambiguous = vec![port(11, "mtk"), port(14, "mtk"), port(15, "mtk")];
+        let new_err = ports::select_com_port_candidate(
+            FlashEngine::MtkV6,
+            &after_reboot_ambiguous,
+            &baseline,
+            true,
+        )
+        .unwrap_err();
+        assert!(new_err.contains("COM14") && new_err.contains("COM15"));
+
+        let single_new = vec![port(11, "mtk"), port(14, "mtk")];
+        assert_eq!(
+            ports::select_com_port_candidate(FlashEngine::MtkV6, &single_new, &baseline, true)
+                .unwrap()
+                .unwrap()
+                .port,
+            14
+        );
+
+        let reused_only = vec![port(11, "mtk")];
+        assert!(
+            ports::select_com_port_candidate(FlashEngine::MtkV6, &reused_only, &baseline, true)
+                .unwrap()
+                .is_none()
+        );
+        let timeout_msg = ports::com_port_timeout_error(
+            FlashEngine::MtkV6,
+            &reused_only,
+            &baseline,
+            true,
+            std::time::Duration::from_secs(60),
+        );
+        assert!(timeout_msg.contains("Unresolved download COM port handoff"));
+        assert!(timeout_msg.contains("COM11"));
+    }
+
+    #[test]
+    fn v5_option_ini_sets_and_restores_auto_reboot() {
+        let initial = b"[General]\r\nShowWelcome=false\r\n[Download]\r\nAutoRebootAfterDL=false\r\nBaudRate=921600\r\n";
+        let enabled = resolve::update_v5_option_ini(initial, true);
+        assert_eq!(
+            enabled,
+            b"[General]\r\nShowWelcome=false\r\n[Download]\r\nAutoRebootAfterDL=true\r\nBaudRate=921600\r\n"
+        );
+        let disabled = resolve::update_v5_option_ini(&enabled, false);
+        assert_eq!(disabled, initial);
+
+        let without_key = b"[Download]\r\nBaudRate=921600\r\n";
+        let inserted = resolve::update_v5_option_ini(without_key, true);
+        assert_eq!(
+            inserted,
+            b"[Download]\r\nAutoRebootAfterDL=true\r\nBaudRate=921600\r\n"
+        );
+
+        let dir = std::env::temp_dir().join(format!("spm-v5-option-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("flash_tool.exe");
+        fs::write(&exe, b"").unwrap();
+        let option_ini = dir.join("option.ini");
+
+        fs::write(&option_ini, initial).unwrap();
+        {
+            let _guard = resolve::V5OptionIniGuard::apply(&exe, true).unwrap();
+            let active = fs::read_to_string(&option_ini).unwrap();
+            assert!(active.contains("AutoRebootAfterDL=true"));
+        }
+        assert_eq!(fs::read(&option_ini).unwrap(), initial);
+
+        fs::remove_file(&option_ini).unwrap();
+        {
+            let _guard = resolve::V5OptionIniGuard::apply(&exe, true).unwrap();
+            let active = fs::read_to_string(&option_ini).unwrap();
+            assert!(active.contains("[Download]\r\nAutoRebootAfterDL=true"));
+        }
+        assert!(!option_ini.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

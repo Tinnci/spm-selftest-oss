@@ -1320,6 +1320,110 @@ pub fn v5_config(
     )
 }
 
+pub fn update_v5_option_ini(original: &[u8], reset: bool) -> Vec<u8> {
+    let desired = if reset {
+        b"true".as_slice()
+    } else {
+        b"false".as_slice()
+    };
+    let mut updated = Vec::with_capacity(original.len() + 48);
+    let mut replaced = false;
+    for line in original.split_inclusive(|byte| *byte == b'\n') {
+        let trimmed = line.trim_ascii();
+        if let Some(equals) = trimmed.iter().position(|byte| *byte == b'=')
+            && trimmed[..equals]
+                .trim_ascii_end()
+                .eq_ignore_ascii_case(b"AutoRebootAfterDL")
+        {
+            if !replaced {
+                let ending: &[u8] = if line.ends_with(b"\r\n") {
+                    b"\r\n"
+                } else if line.ends_with(b"\n") {
+                    b"\n"
+                } else {
+                    b""
+                };
+                updated.extend_from_slice(b"AutoRebootAfterDL=");
+                updated.extend_from_slice(desired);
+                updated.extend_from_slice(ending);
+                replaced = true;
+            }
+            continue;
+        }
+        updated.extend_from_slice(line);
+    }
+    if replaced {
+        return updated;
+    }
+
+    updated.clear();
+    for line in original.split_inclusive(|byte| *byte == b'\n') {
+        updated.extend_from_slice(line);
+        if !replaced && line.trim_ascii().eq_ignore_ascii_case(b"[Download]") {
+            if !line.ends_with(b"\n") {
+                updated.extend_from_slice(b"\r\n");
+            }
+            updated.extend_from_slice(b"AutoRebootAfterDL=");
+            updated.extend_from_slice(desired);
+            updated.extend_from_slice(b"\r\n");
+            replaced = true;
+        }
+    }
+    if replaced {
+        return updated;
+    }
+
+    if !original.is_empty() && !original.ends_with(b"\n") {
+        updated.extend_from_slice(b"\r\n");
+    }
+    updated.extend_from_slice(b"[Download]\r\nAutoRebootAfterDL=");
+    updated.extend_from_slice(desired);
+    updated.extend_from_slice(b"\r\n");
+    updated
+}
+
+pub struct V5OptionIniGuard {
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+}
+
+impl V5OptionIniGuard {
+    pub fn apply(exe: &Path, reset: bool) -> Result<Self, String> {
+        let dir = exe
+            .parent()
+            .ok_or("Missing SP Flash Tool V5 installation directory.")?;
+        let path = dir.join("option.ini");
+        let original = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(format!(
+                    "Could not read {} for AutoRebootAfterDL: {error}",
+                    path.display()
+                ));
+            }
+        };
+        let next = update_v5_option_ini(original.as_deref().unwrap_or(b""), reset);
+        fs::write(&path, next).map_err(|error| {
+            format!(
+                "Could not update {} for AutoRebootAfterDL: {error}",
+                path.display()
+            )
+        })?;
+        Ok(Self { path, original })
+    }
+}
+
+impl Drop for V5OptionIniGuard {
+    fn drop(&mut self) {
+        if let Some(bytes) = &self.original {
+            let _ = fs::write(&self.path, bytes);
+        } else {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 fn research_profile(original: &[u8], reset: bool) -> Result<Vec<u8>, String> {
     let settings = [
         (b"PowerOff".as_slice(), if reset { b'0' } else { b'1' }),

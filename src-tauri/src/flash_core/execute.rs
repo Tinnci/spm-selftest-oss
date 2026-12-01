@@ -10,16 +10,16 @@ use crate::{self_test, soc};
 use super::cache::{self, CacheEntry, CacheLogEvent};
 use super::ports::{list_com_ports, wait_for_com_port};
 use super::resolve::{
-    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, extract_zip_safely, find_mtk_companion_files,
-    is_token, normalize_path, parse_scatter_summary, resolve_adb, resolve_fastboot,
-    resolve_vendor_engine, resolve_version, rewrite_v6_port, small_text_file, stage_research_tool,
-    v5_config, v6_rebase_paths, v6_reboot, validate_fastboot_images, validate_scatter_images,
-    validate_v6, verify_pac_full,
+    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, extract_zip_safely,
+    find_mtk_companion_files, is_token, normalize_path, parse_scatter_summary, resolve_adb,
+    resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port, small_text_file,
+    stage_research_tool, v5_config, v6_rebase_paths, v6_reboot, validate_fastboot_images,
+    validate_scatter_images, validate_v6, verify_pac_full,
 };
 use super::types::{
-    BatchTargetOutcome, BatchTargetSpec, DirectFlashBatchOptions, DirectFlashBatchResult,
-    DirectFlashOptions, DirectFlashResult, FlashEngine, FlashProgressEvent, FlashStage,
-    ResolvedFirmware,
+    AdbReconnectStatus, BatchTargetOutcome, BatchTargetSpec, DirectFlashBatchOptions,
+    DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FlashEngine, FlashProgressEvent,
+    FlashStage, ResolvedFirmware, WriteConfirmation,
 };
 
 #[derive(Debug, Clone)]
@@ -282,7 +282,7 @@ fn run_vendor_streaming(
     log_path: &Path,
     ctx: Option<(&str, usize, usize)>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
-) -> Result<(bool, String), String> {
+) -> Result<(i32, bool, String), String> {
     let log = File::create(log_path).map_err(|error| error.to_string())?;
     let mut cmd = Command::new(exe);
     cmd.args(args)
@@ -346,7 +346,7 @@ fn run_vendor_streaming(
                     log_path.display()
                 ));
             }
-            return Ok((verified, tail.join("\n")));
+            return Ok((status.code().unwrap_or(0), verified, tail.join("\n")));
         }
         std::thread::sleep(Duration::from_millis(350));
     }
@@ -631,7 +631,7 @@ fn execute_target_with_payload(
         .clone()
         .unwrap_or_else(|| resolved.input_path.clone());
 
-    let (verified, output) = match engine {
+    let (process_exit_code, verified, output) = match engine {
         FlashEngine::Unisoc => {
             let pac_path = if local_root.is_file() {
                 local_root.to_path_buf()
@@ -815,6 +815,7 @@ fn execute_target_with_payload(
                 None,
                 params.ctx,
             );
+            let _v5_option_guard = V5OptionIniGuard::apply(&exe, params.reset)?;
             let args = vec![OsString::from("-i"), config_path.into_os_string()];
             run_vendor_streaming(&exe, &args, engine, &log_path, params.ctx, on_progress)?
         }
@@ -1040,12 +1041,18 @@ fn execute_target_with_payload(
                 }
             }
             fs::write(&log_path, outputs.join("\n")).map_err(|error| error.to_string())?;
-            (true, outputs.join("\n"))
+            (0, true, outputs.join("\n"))
         }
     };
 
+    let write_confirmation = if verified {
+        WriteConfirmation::Confirmed
+    } else {
+        WriteConfirmation::Unverified
+    };
     let mut final_adb_serial = None;
     let mut final_output = output;
+    let mut adb_reconnect = AdbReconnectStatus::Skipped;
     if params.wait_adb && params.reset {
         let expected_serial = params
             .adb_serial
@@ -1063,8 +1070,12 @@ fn execute_target_with_payload(
                     params.ctx,
                 );
                 match wait_for_adb_device(&adb, expected_serial, Duration::from_secs(90)) {
-                    Ok(serial) => final_adb_serial = Some(serial),
+                    Ok(serial) => {
+                        final_adb_serial = Some(serial);
+                        adb_reconnect = AdbReconnectStatus::Connected;
+                    }
                     Err(note) => {
+                        adb_reconnect = AdbReconnectStatus::TimedOut;
                         if !final_output.is_empty() {
                             final_output.push('\n');
                         }
@@ -1073,6 +1084,7 @@ fn execute_target_with_payload(
                 }
             }
             None => {
+                adb_reconnect = AdbReconnectStatus::AdbMissing;
                 if !final_output.is_empty() {
                     final_output.push('\n');
                 }
@@ -1095,6 +1107,9 @@ fn execute_target_with_payload(
     Ok(DirectFlashResult {
         engine,
         verified,
+        process_exit_code,
+        write_confirmation,
+        adb_reconnect,
         log_path: Some(log_path),
         output: final_output,
         resolved_file: resolved_label,

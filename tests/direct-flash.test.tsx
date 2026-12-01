@@ -1007,4 +1007,143 @@ describe("Direct version flashing", () => {
       expect.anything(),
     );
   });
+
+  it("keeps post-flash reboot enabled for MTK V5 and displays separated result statuses", async () => {
+    mockIPC(() => undefined);
+    const scatterPath = String.raw`D:\Firmware\MT6768_Android_scatter.txt`;
+    const pacPath = String.raw`D:\Firmware\sample_build.pac`;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_tools") return { firmware_download: false } as T;
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [
+              {
+                id: "com:COM7",
+                transport: "com_port",
+                label: "Download COM7",
+                serial: null,
+                port: 7,
+                model: null,
+                product: null,
+                socVendor: null,
+                socModel: null,
+                unlocked: null,
+                userspace: null,
+                compatibility: "compatible",
+                score: 80,
+                reasons: [],
+                modePlan: {
+                  currentMode: "mtk_vcom",
+                  requiredMode: "mtk_vcom",
+                  transition: "already_ready",
+                  commandHint: null,
+                  instruction: "Ready to flash directly on COM7.",
+                },
+              },
+            ],
+            recommendedId: "com:COM7",
+            multipleMatches: false,
+            defaultModeGuidance: "",
+          } as T;
+        }
+        if (command === "flash_resolve_version") {
+          const p = String(args?.path ?? "");
+          const isMtkV5 = p === scatterPath;
+          return {
+            inputPath: p,
+            normalizedPath: p,
+            isRemote: false,
+            isArchive: false,
+            engine: isMtkV5 ? "mtk_v5" : "unisoc",
+            selectedFile: isMtkV5
+              ? "MT6768_Android_scatter.txt"
+              : "sample_build.pac",
+            summary: isMtkV5 ? "MT6768 · EMMC" : "UNISOC PAC",
+            candidates: [],
+            daPath: isMtkV5
+              ? String.raw`D:\Firmware\MTK_AllInOne_DA.bin`
+              : null,
+            authPath: null,
+            partitions: [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_execute_version") {
+          return {
+            engine: "unisoc",
+            verified: true,
+            processExitCode: 0,
+            writeConfirmation: "confirmed",
+            adbReconnect: "timed_out",
+            logPath: String.raw`C:\logs\flash.log`,
+            output: "Download Result = Passed;",
+            resolvedFile: "sample_build.pac",
+            port: 7,
+            adbSerial: null,
+          } as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, scatterPath);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+
+    await screen.findByText("MT6768 · EMMC");
+    await waitFor(() => {
+      const rebootCheckbox = screen.getByRole("checkbox", {
+        name: "Reboot device after flashing",
+      });
+      expect(rebootCheckbox.getAttribute("aria-disabled")).not.toBe("true");
+      expect(rebootCheckbox.getAttribute("aria-checked")).toBe("true");
+      expect(
+        (
+          screen.getByRole("button", {
+            name: "Flash version",
+          }) as HTMLButtonElement
+        ).disabled,
+      ).toBe(false);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "flash_execute_version",
+        expect.objectContaining({
+          request: expect.objectContaining({
+            reset: true,
+            waitAdb: false,
+          }),
+        }),
+      );
+    });
+
+    await user.clear(input);
+    await user.type(input, pacPath);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await waitFor(() => {
+      expect(screen.getByText("UNISOC PAC")).toBeTruthy();
+    });
+
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    await screen.findByText(
+      /Flashed sample_build\.pac · Process exit: 0 · Vendor write confirmed · ADB reconnect timed out/,
+    );
+  });
 });
