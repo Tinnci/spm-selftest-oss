@@ -97,6 +97,7 @@ describe("translation catalogs", () => {
 
     await setLanguage("en");
     expect(localizeFlashText(openDenied)).toContain("Win32 error 5");
+    expect(localizeFlashText(openDenied)).toContain("Windows denied access");
     expect(localizeFlashText(readNetErr)).toContain(
       "reading source stream (Win32 error 64)",
     );
@@ -104,6 +105,7 @@ describe("translation catalogs", () => {
 
     await setLanguage("zh-CN");
     expect(localizeFlashText(openDenied)).toContain("Win32 错误 5");
+    expect(localizeFlashText(openDenied)).toContain("Windows 拒绝读取此文件");
     expect(localizeFlashText(readNetErr)).toContain(
       "读取源数据流阶段失败（Win32 错误 64）",
     );

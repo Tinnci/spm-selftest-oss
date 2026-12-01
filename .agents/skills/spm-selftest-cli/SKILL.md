@@ -5,12 +5,14 @@ description: Operate spm-selftest-cli for Android device diagnostics, SPM compli
 
 # spm-selftest-cli
 
-Use this skill when automating Android device inspection, IR/MR/SMR/LR self-test captures, build comparisons, SPM compliance reviews/exports, direct firmware flashing (local, UNC, SMB, or `.zip`), or flash audit history via `spm-selftest-cli`.
+Use this skill when automating Android device inspection, IR/MR/SMR/LR self-test captures, build comparisons, SPM compliance reviews/exports, direct firmware flashing (local or cached firmware files), or flash audit history via `spm-selftest-cli`.
+
+> **SMB / UNC firmware note:** `spm-selftest-cli` inspects local and cached firmware paths directly. If Windows blocks direct UNC/SMB reads (Win32 error 5 / `remote_smb_unsupported`), download and verify the firmware via the **SPM Self-Test desktop app** first, then pass the resulting local cached path to `spm-selftest-cli`.
 
 ## Binary Discovery
 
 Locate the CLI binary in this order:
-1. `spm-selftest-cli` on `PATH` (or inside an extracted portable release folder).
+1. `spm-selftest-cli` on `PATH` (or inside an extracted portable release folder, which also includes `skills/spm-selftest-cli/SKILL.md` for opt-in installation).
 2. `src-tauri/target/release/spm-selftest-cli.exe` (or `spm-selftest-cli` on Linux/macOS).
 3. `src-tauri/target/debug/spm-selftest-cli.exe` (or `spm-selftest-cli` on Linux/macOS).
 4. If missing in a source checkout, build it with:
@@ -21,10 +23,10 @@ npm run cli:build
 
 ## Agent Safety & Execution Rules
 
-1. **Always pass `--json`** so output is structured and machine-parseable.
-2. **Always run `doctor --json` first** to confirm `adb` availability and connected device serials.
+1. **Always pass `--json`** so output and argument errors are structured (`stderr` receives JSON errors and NDJSON flash progress events; `stdout` remains clean final JSON).
+2. **Always run `doctor --json` first** to confirm `adb` availability (`exit 0`, no `error`) and connected device serials.
 3. **Always run `flash "<PATH>" --dry-run --json` before flashing** to inspect `engine_available`, `candidates`, `targets`, and `mode_plan`.
-4. **Never pass `--yes` to `flash` without explicit user approval.** Whenever multiple compatible targets exist, pass an explicit `--serial`, `--fastboot-serial`, or `--port`.
+4. **Never pass `--yes` to `flash` without explicit user authorization for that specific firmware and target device.** Always pass an explicit `--serial`, `--fastboot-serial`, or `--port`.
 5. **Never pass `--force` to `export`** unless the user explicitly asks to bypass the SPM review gate.
 6. **Parse exit codes strictly:**
    - `0` — Success

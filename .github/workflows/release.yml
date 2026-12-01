@@ -293,6 +293,9 @@ jobs:
           }
           New-Item -ItemType Directory -Path $bundleDir | Out-Null
           Copy-Item "$target/spm-selftest.exe", "$target/spm-selftest-cli.exe", "docs/WINDOWS.md", LICENSE, NOTICE $bundleDir
+          $skillDest = Join-Path $bundleDir "skills/spm-selftest-cli"
+          New-Item -ItemType Directory -Force -Path $skillDest | Out-Null
+          Copy-Item ".agents/skills/spm-selftest-cli/*" $skillDest -Recurse
           Copy-Item "$target/spm-selftest.exe" $portable
           npx tauri signer sign --app-version $version $portable
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

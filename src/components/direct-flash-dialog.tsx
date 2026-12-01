@@ -19,10 +19,12 @@ import {
   executeDirectFlash,
   executeDirectFlashBatch,
   firmwareDownloadEnabled,
+  getDownloaderConfig,
   listFlashHistory,
   pickFlashPath,
   resolveFirmwareVersion,
   routeFirmwarePath,
+  saveDownloaderConfig,
   scanFlashTools,
   type BatchTargetOutcome,
   type BatchTargetSpec,
@@ -142,6 +144,9 @@ export function DirectFlashDialog({
   const [remoteRoute, setRemoteRoute] = useState<FirmwarePathRoute | null>(
     null,
   );
+  const [approvingRoot, setApprovingRoot] = useState(false);
+  const [approvedRootBanner, setApprovedRootBanner] = useState(false);
+  const [approveRootError, setApproveRootError] = useState("");
   const [status, setStatus] = useState("");
   const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -224,6 +229,8 @@ export function DirectFlashDialog({
       setResolving(true);
       setInspectedState(null);
       setRemoteRoute(null);
+      setApprovedRootBanner(false);
+      setApproveRootError("");
       setInspectError("");
       setStatus("");
       setCapturedSerial(null);
@@ -284,6 +291,8 @@ export function DirectFlashDialog({
       setDiscovery(null);
       setInspectedState(null);
       setRemoteRoute(null);
+      setApprovedRootBanner(false);
+      setApproveRootError("");
       setCandidate("");
       setInspectError("");
       setStatus("");
@@ -313,6 +322,8 @@ export function DirectFlashDialog({
     setDownloading(true);
     setCachedHit(false);
     setRemoteRoute(null);
+    setApprovedRootBanner(false);
+    setApproveRootError("");
     setInspectError("");
     setStatus("");
     setDownloadProgress({ bytes: 0, total: 0, phase: "checking_source" });
@@ -596,7 +607,34 @@ export function DirectFlashDialog({
     }
   }
 
-  const busy = resolving || downloading || flashing || collecting;
+  async function handleApproveSuggestedRoot(suggestedRoot: string) {
+    setApprovingRoot(true);
+    setApproveRootError("");
+    try {
+      const current = await getDownloaderConfig();
+      const mergedRoots = current.approvedRoots.includes(suggestedRoot)
+        ? current.approvedRoots
+        : [...current.approvedRoots, suggestedRoot];
+      await saveDownloaderConfig(current.pythonPath ?? null, mergedRoots);
+      setCanDownload(true);
+      const nextRoute = await routeFirmwarePath(path.trim());
+      if (nextRoute) {
+        setRemoteRoute(nextRoute);
+      }
+      setApprovedRootBanner(true);
+    } catch (error) {
+      setApproveRootError(
+        localizeFlashText(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
+    } finally {
+      setApprovingRoot(false);
+    }
+  }
+
+  const busy =
+    resolving || downloading || flashing || collecting || approvingRoot;
   const showDownload =
     canDownload && /(?:\\\\|\/\/)[^\\/]+[\\/]/.test(path) && !resolved;
   const targetReady = batchMode
@@ -708,6 +746,8 @@ export function DirectFlashDialog({
                         setResolved(null);
                         setInspectedState(null);
                         setRemoteRoute(null);
+                        setApprovedRootBanner(false);
+                        setApproveRootError("");
                         setCandidate("");
                         setCachedHit(false);
                         setInspectError("");
@@ -774,11 +814,18 @@ export function DirectFlashDialog({
                 )}
                 {remoteRoute?.action === "remote_download" && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-                    <span className="min-w-0 flex-1 break-words text-muted-foreground">
-                      {t("directFlash.route.downloadReady", {
-                        root: remoteRoute.matchedRoot ?? "",
-                      })}
-                    </span>
+                    <div className="grid min-w-0 flex-1 gap-1">
+                      {approvedRootBanner && (
+                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                          {t("directFlash.trustFolder.added")}
+                        </span>
+                      )}
+                      <span className="min-w-0 break-words text-muted-foreground">
+                        {t("directFlash.route.downloadReady", {
+                          root: remoteRoute.matchedRoot ?? "",
+                        })}
+                      </span>
+                    </div>
                     <Button
                       variant="default"
                       size="sm"
@@ -806,20 +853,74 @@ export function DirectFlashDialog({
                     </Button>
                   </div>
                 )}
-                {remoteRoute?.action === "remote_unconfigured" && (
-                  <p
-                    role="alert"
-                    className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
-                  >
-                    {remoteRoute.reason === "missing_python"
-                      ? t("directFlash.route.missingPython", {
-                          root: remoteRoute.matchedRoot ?? "",
-                        })
-                      : remoteRoute.reason === "no_roots_configured"
-                        ? t("directFlash.route.noRootsConfigured")
-                        : t("directFlash.route.unapprovedRoot")}
-                  </p>
-                )}
+                {remoteRoute?.action === "remote_unconfigured" &&
+                  (remoteRoute.reason === "no_roots_configured" ||
+                    remoteRoute.reason === "unapproved_root") &&
+                  remoteRoute.suggestedRoot && (
+                    <div className="grid gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5 text-xs">
+                      <p className="font-medium">
+                        {t("directFlash.trustFolder.title")}
+                      </p>
+                      <code
+                        className="min-w-0 max-w-full truncate rounded bg-muted px-2 py-1 font-mono"
+                        title={remoteRoute.suggestedRoot}
+                      >
+                        {compactPath(remoteRoute.suggestedRoot, 64)}
+                      </code>
+                      <p className="text-muted-foreground">
+                        {t("directFlash.trustFolder.body")}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="default"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() =>
+                            void handleApproveSuggestedRoot(
+                              remoteRoute.suggestedRoot!,
+                            )
+                          }
+                        >
+                          {t("directFlash.trustFolder.add")}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => {
+                            setRemoteRoute(null);
+                            setApproveRootError("");
+                          }}
+                        >
+                          {t("directFlash.trustFolder.cancel")}
+                        </Button>
+                        {approveRootError && (
+                          <span className="min-w-0 flex-1 break-words text-destructive">
+                            {approveRootError}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                {remoteRoute?.action === "remote_unconfigured" &&
+                  !(
+                    (remoteRoute.reason === "no_roots_configured" ||
+                      remoteRoute.reason === "unapproved_root") &&
+                    remoteRoute.suggestedRoot
+                  ) && (
+                    <p
+                      role="alert"
+                      className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
+                    >
+                      {remoteRoute.reason === "missing_python"
+                        ? t("directFlash.route.missingPython", {
+                            root: remoteRoute.matchedRoot ?? "",
+                          })
+                        : remoteRoute.reason === "no_roots_configured"
+                          ? t("directFlash.route.noRootsConfigured")
+                          : t("directFlash.route.unapprovedRoot")}
+                    </p>
+                  )}
                 {!remoteRoute && showDownload && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
                     <span className="text-muted-foreground">

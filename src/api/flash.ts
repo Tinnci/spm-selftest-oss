@@ -60,6 +60,7 @@ export type FirmwarePathRoute = {
   normalizedPath: string;
   reason?: FirmwarePathRouteReason | null;
   matchedRoot?: string | null;
+  suggestedRoot?: string | null;
 };
 export type DownloaderConfigOverview = {
   pythonPath: string | null;

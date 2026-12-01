@@ -264,16 +264,26 @@ fn record_line(record: &SelfTestRecord) -> String {
 }
 
 fn parse_cli() -> Result<Cli, ExitCode> {
+    let wants_json = std::env::args_os().any(|arg| arg == "--json");
     match Cli::try_parse() {
         Ok(cli) => Ok(cli),
         Err(error) => {
             let code = match error.kind() {
                 clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion => {
+                    let _ = error.print();
                     EXIT_OK
                 }
-                _ => EXIT_USAGE,
+                _ if wants_json => {
+                    return Err(fail(
+                        SelfTestError::with_message("invalid_arguments", error.to_string()),
+                        EXIT_USAGE,
+                    ));
+                }
+                _ => {
+                    let _ = error.print();
+                    EXIT_USAGE
+                }
             };
-            let _ = error.print();
             Err(ExitCode::from(code))
         }
     }
@@ -300,8 +310,12 @@ fn run() -> ExitCode {
     match cli.command {
         Commands::Doctor { adb, json } => {
             let env = runtime.block_on(self_test_env(adb));
+            let code = if env.adb_found && env.error.is_none() {
+                EXIT_OK
+            } else {
+                EXIT_ENV
+            };
             if json {
-                let code = if env.adb_found { EXIT_OK } else { EXIT_ENV };
                 println!("{}", serde_json::to_string_pretty(&env).unwrap_or_default());
                 ExitCode::from(code)
             } else {
@@ -326,11 +340,7 @@ fn run() -> ExitCode {
                         );
                     }
                 }
-                if env.adb_found {
-                    ExitCode::from(EXIT_OK)
-                } else {
-                    ExitCode::from(EXIT_ENV)
-                }
+                ExitCode::from(code)
             }
         }
         Commands::Capture {
@@ -660,10 +670,19 @@ fn run() -> ExitCode {
             let resolved = match resolve_version(&path, candidate.as_deref(), desktop.as_deref()) {
                 Ok(resolved) => resolved,
                 Err(error) => {
-                    return fail(
-                        SelfTestError::with_message("flash_resolve", error),
-                        EXIT_USAGE,
-                    );
+                    let trimmed = path.trim();
+                    let is_remote_smb = trimmed.starts_with(r"\\") || trimmed.starts_with("smb://");
+                    let (code, message) = if is_remote_smb {
+                        (
+                            "remote_smb_unsupported",
+                            format!(
+                                "spm-selftest-cli requires a local or cached firmware file for direct inspection ({error}). Download the SMB firmware in the SPM Self-Test desktop app first, then pass the cached local path."
+                            ),
+                        )
+                    } else {
+                        ("flash_resolve", error)
+                    };
+                    return fail(SelfTestError::with_message(code, message), EXIT_USAGE);
                 }
             };
             if dry_run {
@@ -761,7 +780,11 @@ fn run() -> ExitCode {
                 mtk_reboot_mode,
             };
             let mut emit = |event: FlashProgressEvent| {
-                if !json {
+                if json {
+                    if let Ok(line) = serde_json::to_string(&event) {
+                        eprintln!("{line}");
+                    }
+                } else {
                     eprintln!("[{:?}] {}", event.stage, event.message);
                 }
             };

@@ -51,3 +51,13 @@ fn missing_record_is_a_usage_error() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn unknown_flag_with_json_emits_structured_stderr_json() {
+    let output = cli(&["--unknown-flag", "--json"]);
+    assert_eq!(output.status.code(), Some(5));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let parsed: serde_json::Value =
+        serde_json::from_str(stderr.trim()).expect("stderr should be valid JSON");
+    assert_eq!(parsed["code"], "invalid_arguments");
+}

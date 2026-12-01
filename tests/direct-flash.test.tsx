@@ -910,4 +910,101 @@ describe("Direct version flashing", () => {
       path: local,
     });
   });
+
+  it("offers inline SMB folder approval and shows Download and inspect locally after saving", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    const remote = String.raw`\\fileserver\firmware-share\project_a\sample_build_v1.zip`;
+    const suggestedRoot = String.raw`\\fileserver\firmware-share\project_a`;
+    const approvedRoots: string[] = [];
+
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_tools") return { firmware_download: false } as T;
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_discover_targets") {
+          return { targets: [], multipleMatches: false } as T;
+        }
+        if (command === "flash_downloader_config_get") {
+          return {
+            pythonPath: null,
+            resolvedPython: "Embedded CPython 3.13.17",
+            pythonValid: true,
+            embeddedPython: true,
+            approvedRoots: [...approvedRoots],
+            configured: approvedRoots.length > 0,
+          } as T;
+        }
+        if (command === "flash_downloader_config_save") {
+          const roots = (args?.approvedRoots as string[] | undefined) ?? [];
+          approvedRoots.splice(0, approvedRoots.length, ...roots);
+          return {
+            pythonPath: null,
+            resolvedPython: "Embedded CPython 3.13.17",
+            pythonValid: true,
+            embeddedPython: true,
+            approvedRoots: [...approvedRoots],
+            configured: approvedRoots.length > 0,
+          } as T;
+        }
+        if (command === "flash_route_path") {
+          const p = String(args?.path ?? "");
+          if (p === remote) {
+            if (approvedRoots.includes(suggestedRoot)) {
+              return {
+                action: "remote_download",
+                normalizedPath: remote,
+                reason: null,
+                matchedRoot: suggestedRoot,
+                suggestedRoot: null,
+              } as T;
+            }
+            return {
+              action: "remote_unconfigured",
+              normalizedPath: remote,
+              reason: "no_roots_configured",
+              matchedRoot: null,
+              suggestedRoot,
+            } as T;
+          }
+        }
+        return undefined as T;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, remote);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+
+    await screen.findByText(
+      "Add this folder as a trusted SMB firmware source?",
+    );
+    expect(invoke).not.toHaveBeenCalledWith(
+      "flash_resolve_version",
+      expect.anything(),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Add this folder" }));
+
+    await screen.findByText("Trusted folder added");
+    await screen.findByRole("button", { name: "Download and inspect locally" });
+    expect(invoke).toHaveBeenCalledWith("flash_downloader_config_save", {
+      pythonPath: null,
+      approvedRoots: [suggestedRoot],
+    });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "download_firmware",
+      expect.anything(),
+    );
+  });
 });

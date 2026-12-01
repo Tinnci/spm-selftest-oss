@@ -35,6 +35,7 @@ pub struct FirmwarePathRoute {
     pub normalized_path: String,
     pub reason: Option<String>,
     pub matched_root: Option<String>,
+    pub suggested_root: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -293,6 +294,7 @@ fn classify_path_with(
             normalized_path,
             reason: None,
             matched_root: None,
+            suggested_root: None,
         });
     }
 
@@ -306,6 +308,7 @@ fn classify_path_with(
             normalized_path,
             reason: None,
             matched_root: None,
+            suggested_root: None,
         });
     };
     let looks_like_firmware = !trailing_sep
@@ -320,15 +323,23 @@ fn classify_path_with(
             normalized_path,
             reason: None,
             matched_root: None,
+            suggested_root: None,
         });
     }
 
+    let suggested_root = Some(
+        folder
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .to_owned(),
+    );
     if approved_roots.is_empty() {
         return Ok(FirmwarePathRoute {
             action: "remote_unconfigured".into(),
             normalized_path,
             reason: Some("no_roots_configured".into()),
             matched_root: None,
+            suggested_root,
         });
     }
     let Some(matched) = approved_roots
@@ -340,6 +351,7 @@ fn classify_path_with(
             normalized_path,
             reason: Some("unapproved_root".into()),
             matched_root: None,
+            suggested_root,
         });
     };
     let matched_root = Some(matched.to_string_lossy().into_owned());
@@ -349,6 +361,7 @@ fn classify_path_with(
             normalized_path,
             reason: Some("missing_python".into()),
             matched_root,
+            suggested_root: None,
         });
     }
     Ok(FirmwarePathRoute {
@@ -356,6 +369,7 @@ fn classify_path_with(
         normalized_path,
         reason: None,
         matched_root,
+        suggested_root: None,
     })
 }
 
@@ -392,6 +406,7 @@ pub fn flash_route_path(path: String) -> Result<FirmwarePathRoute, String> {
             normalized_path: normalized.to_string_lossy().into_owned(),
             reason: None,
             matched_root: None,
+            suggested_root: None,
         })
     }
 }
@@ -914,6 +929,10 @@ fn routes_local_remote_directory_and_unconfigured_paths_without_smb_io() {
         classify_path_with(r"\\fileserver\firmware-share-old\rom.zip", true, &roots).unwrap();
     assert_eq!(unapproved.action, "remote_unconfigured");
     assert_eq!(unapproved.reason.as_deref(), Some("unapproved_root"));
+    assert_eq!(
+        unapproved.suggested_root.as_deref(),
+        Some(r"\\fileserver\firmware-share-old")
+    );
 
     let missing_py =
         classify_path_with(r"\\fileserver\firmware-share\team\rom.zip", false, &roots).unwrap();
@@ -924,6 +943,10 @@ fn routes_local_remote_directory_and_unconfigured_paths_without_smb_io() {
         classify_path_with(r"\\fileserver\firmware-share\team\rom.zip", true, &[]).unwrap();
     assert_eq!(no_roots.action, "remote_unconfigured");
     assert_eq!(no_roots.reason.as_deref(), Some("no_roots_configured"));
+    assert_eq!(
+        no_roots.suggested_root.as_deref(),
+        Some(r"\\fileserver\firmware-share\team")
+    );
 }
 
 #[cfg(test)]

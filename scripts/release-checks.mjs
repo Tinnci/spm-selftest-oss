@@ -309,6 +309,7 @@ test("release workflow embeds pinned CPython 3.13.17 on Windows", () => {
   );
   assert.match(workflow, /scripts\/fetch-embed-python\.mjs/);
   assert.match(workflow, /SPM_EMBEDDED_PYTHON_ZIP=/);
+  assert.match(workflow, /\.agents\/skills\/spm-selftest-cli/);
 
   const script = readFileSync(
     new URL("./fetch-embed-python.mjs", import.meta.url),
