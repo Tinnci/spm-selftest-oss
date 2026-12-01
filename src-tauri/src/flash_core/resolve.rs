@@ -1171,6 +1171,71 @@ pub fn v6_reboot(config: &str, enabled: bool) -> Result<String, String> {
     String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
 }
 
+pub fn v6_effective_reboot_action(xml: &str, enabled: bool) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    let rewritten = v6_reboot(xml, true).ok()?;
+    let mut reader = quick_xml::Reader::from_str(&rewritten);
+    loop {
+        match reader.read_event().ok()? {
+            quick_xml::events::Event::Empty(tag) | quick_xml::events::Event::Start(tag)
+                if tag.name().as_ref() == "REBOOT" =>
+            {
+                for attr in tag.attributes().flatten() {
+                    if attr.key.as_ref() == "action" {
+                        let val = attr
+                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            .ok()?;
+                        return Some(val.into_owned());
+                    }
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn resolved_local_package_file(resolved: &ResolvedFirmware) -> Option<PathBuf> {
+    if resolved.is_archive || resolved.is_remote {
+        return None;
+    }
+    if resolved.normalized_path.is_file() {
+        return Some(resolved.normalized_path.clone());
+    }
+    let rel = resolved.selected_file.as_deref()?;
+    Some(resolved.normalized_path.join(rel))
+}
+
+pub fn v6_reboot_action_note(
+    resolved: &ResolvedFirmware,
+    reset: bool,
+    chinese: bool,
+) -> Option<String> {
+    if resolved.engine != Some(FlashEngine::MtkV6) || !reset {
+        return None;
+    }
+    let xml_path = resolved_local_package_file(resolved)?;
+    let xml = small_text_file(&xml_path).ok()?;
+    let action = v6_effective_reboot_action(&xml, true)?;
+    if action == "DISCONNECT" {
+        Some(if chinese {
+            "MTK V6 REBOOT 动作：DISCONNECT（由固件包指定；仅断开连接，不会自动重启）".into()
+        } else {
+            "MTK V6 REBOOT action: DISCONNECT (supplied by package; disconnects without rebooting)"
+                .into()
+        })
+    } else {
+        Some(if chinese {
+            format!("MTK V6 REBOOT 动作：{action}")
+        } else {
+            format!("MTK V6 REBOOT action: {action}")
+        })
+    }
+}
+
 fn rebase_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     let relative = path.strip_prefix(from).ok()?;
     relative
@@ -1541,6 +1606,134 @@ pub fn research_storage_summary(desktop_dir: Option<&Path>, chinese: bool) -> Op
     let profile = exe.parent()?.join("Setting").join("ResearchDownload.ini");
     let bytes = fs::read(profile).ok()?;
     Some(summarize_research_storage(&bytes, chinese))
+}
+
+pub fn summarize_v5_scatter_storage(scatter_text: &str, chinese: bool) -> String {
+    let mut active: Vec<String> = Vec::new();
+    for partition in scatter_text.split("- partition_index:").skip(1) {
+        let field = |name: &str| {
+            partition.lines().find_map(|line| {
+                let (key, value) = line.trim().split_once(':')?;
+                (key == name).then(|| value.trim().trim_matches(['"', '\'']))
+            })
+        };
+        if field("is_download").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
+            continue;
+        }
+        let Some(file_name) = field("file_name") else {
+            continue;
+        };
+        if file_name.is_empty() || file_name.eq_ignore_ascii_case("NONE") {
+            continue;
+        }
+        if let Some(name) = field("partition_name") {
+            let lower = name.to_ascii_lowercase();
+            if (lower == "userdata" || lower == "metadata")
+                && !active.iter().any(|item| item.eq_ignore_ascii_case(name))
+            {
+                active.push(name.to_owned());
+            }
+        }
+    }
+    if active.is_empty() {
+        if chinese {
+            "存储摘要：MTK V5 Download Only 未启用 userdata/metadata 下载".into()
+        } else {
+            "Storage: MTK V5 Download Only does not enable userdata/metadata".into()
+        }
+    } else if chinese {
+        format!(
+            "存储摘要：MTK V5 Download Only 包含 {}（可能覆盖用户数据）",
+            active.join(", ")
+        )
+    } else {
+        format!(
+            "Storage: MTK V5 Download Only includes {} (may overwrite user data)",
+            active.join(", ")
+        )
+    }
+}
+
+pub fn summarize_v6_xml_storage(xml: &str, chinese: bool) -> String {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut in_flash_list = false;
+    let mut total_pts = 0_usize;
+    let mut active: Vec<String> = Vec::new();
+    while let Ok(event) = reader.read_event() {
+        match event {
+            quick_xml::events::Event::Start(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = true;
+            }
+            quick_xml::events::Event::End(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = false;
+            }
+            quick_xml::events::Event::Empty(tag) | quick_xml::events::Event::Start(tag)
+                if in_flash_list && tag.name().as_ref() == "pt" =>
+            {
+                total_pts += 1;
+                for attr in tag.attributes().flatten() {
+                    if attr.key.as_ref() == "name"
+                        && let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    {
+                        let name = val.into_owned();
+                        let lower = name.to_ascii_lowercase();
+                        if (lower == "userdata" || lower == "metadata")
+                            && !active.iter().any(|item| item.eq_ignore_ascii_case(&name))
+                        {
+                            active.push(name);
+                        }
+                    }
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !active.is_empty() {
+        if chinese {
+            format!(
+                "存储摘要：MTK V6 WRITE-PARTITIONS 包含 {}（可能覆盖用户数据）",
+                active.join(", ")
+            )
+        } else {
+            format!(
+                "Storage: MTK V6 WRITE-PARTITIONS includes {} (may overwrite user data)",
+                active.join(", ")
+            )
+        }
+    } else if total_pts > 0 {
+        if chinese {
+            "存储摘要：MTK V6 WRITE-PARTITIONS 未列出 userdata/metadata".into()
+        } else {
+            "Storage: MTK V6 WRITE-PARTITIONS does not list userdata/metadata".into()
+        }
+    } else if chinese {
+        "存储摘要：MTK V6 分区列表由 flash-xml 决定（请确认是否包含 userdata）".into()
+    } else {
+        "Storage: MTK V6 partition list comes from flash-xml (verify whether userdata is included)"
+            .into()
+    }
+}
+
+pub fn package_storage_summary(
+    resolved: &ResolvedFirmware,
+    desktop_dir: Option<&Path>,
+    chinese: bool,
+) -> Option<String> {
+    match resolved.engine {
+        Some(FlashEngine::Unisoc) => research_storage_summary(desktop_dir, chinese),
+        Some(FlashEngine::MtkV5) => {
+            let scatter = resolved_local_package_file(resolved)?;
+            let text = small_text_file(&scatter).ok()?;
+            Some(summarize_v5_scatter_storage(&text, chinese))
+        }
+        Some(FlashEngine::MtkV6) => {
+            let xml_path = resolved_local_package_file(resolved)?;
+            let text = small_text_file(&xml_path).ok()?;
+            Some(summarize_v6_xml_storage(&text, chinese))
+        }
+        _ => None,
+    }
 }
 
 pub fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<PathBuf, String> {

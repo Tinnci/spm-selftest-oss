@@ -608,6 +608,11 @@ pub async fn vendor_flash_run(
                 ),
                 None => None,
             };
+            let scatter_text = small_text(&firmware)?;
+            let storage_note = spm_selftest::flash_core::resolve::summarize_v5_scatter_storage(
+                &scatter_text,
+                chinese,
+            );
             (
                 Some(v5_config(
                     &chip,
@@ -617,7 +622,7 @@ pub async fn vendor_flash_run(
                     &da,
                     auth.as_deref(),
                 )),
-                format!("{chip} · {storage} · Download Only"),
+                format!("{chip} · {storage} · Download Only\n{storage_note}"),
             )
         }
         Vendor::MtkV6 => {
@@ -636,7 +641,15 @@ pub async fn vendor_flash_run(
             };
             let config = v6_reboot(&config, reset)?;
             validate_v6(&config, &port_name)?;
-            (Some(config), "MTK V6 · WRITE-PARTITIONS".into())
+            let storage_note =
+                spm_selftest::flash_core::resolve::summarize_v6_xml_storage(&config, chinese);
+            let action =
+                spm_selftest::flash_core::resolve::v6_effective_reboot_action(&config, reset);
+            let summary = match action {
+                Some(act) => format!("MTK V6 · WRITE-PARTITIONS · REBOOT={act}\n{storage_note}"),
+                None => format!("MTK V6 · WRITE-PARTITIONS\n{storage_note}"),
+            };
+            (Some(config), summary)
         }
         Vendor::Unisoc => {
             firmware =
@@ -665,6 +678,8 @@ pub async fn vendor_flash_run(
     let restart = match vendor {
         Vendor::Unisoc if reset => "\nReset to Normal",
         Vendor::Unisoc => "\nPower Off",
+        Vendor::MtkV5 if reset => "\nAutoRebootAfterDL=true",
+        Vendor::MtkV5 => "\nAutoRebootAfterDL=false",
         Vendor::MtkV6 if reset => "\nREBOOT",
         _ => "",
     };

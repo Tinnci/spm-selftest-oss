@@ -590,10 +590,23 @@ export function DirectFlashDialog({
         const writeStatus = t(
           `directFlash.writeConfirmation.${writeConfirmation}`,
         );
+        const adbConnectedDetail = [
+          result.adbSerial ?? "—",
+          typeof result.adbBootCompleted === "boolean"
+            ? t(
+                result.adbBootCompleted
+                  ? "directFlash.adbReconnect.booted"
+                  : "directFlash.adbReconnect.booting",
+              )
+            : null,
+          result.adbBuildId ?? null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
         const adbStatus =
           adbReconnect === "connected"
             ? t("directFlash.adbReconnect.connected", {
-                serial: result.adbSerial ?? "—",
+                serial: adbConnectedDetail,
               })
             : t(`directFlash.adbReconnect.${adbReconnect}`);
         const exitCode = result.processExitCode ?? 0;

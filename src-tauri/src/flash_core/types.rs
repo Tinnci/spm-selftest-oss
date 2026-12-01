@@ -198,6 +198,8 @@ pub struct DirectFlashResult {
     pub resolved_file: String,
     pub port: Option<u16>,
     pub adb_serial: Option<String>,
+    pub adb_boot_completed: Option<bool>,
+    pub adb_build_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

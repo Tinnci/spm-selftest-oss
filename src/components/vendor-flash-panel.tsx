@@ -69,7 +69,7 @@ export function VendorFlashPanel({
           vendor,
           port: portNumber,
           useAuth: vendor === "mtk_v5" && useAuth,
-          reset: vendor !== "mtk_v5" && reset,
+          reset,
           chinese: language === "zh-CN",
           ...(sourceFolder && { sourceFolder }),
           ...(firmwareName && { firmwareName }),
@@ -144,17 +144,15 @@ export function VendorFlashPanel({
           {t("vendorFlash.useAuth")}
         </label>
       )}
-      {vendor !== "mtk_v5" && (
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={reset}
-            disabled={running || blocked}
-            onChange={(event) => setReset(event.target.checked)}
-          />
-          {t("vendorFlash.reset")}
-        </label>
-      )}
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={reset}
+          disabled={running || blocked}
+          onChange={(event) => setReset(event.target.checked)}
+        />
+        {t("vendorFlash.reset")}
+      </label>
       <Button
         variant="outline"
         className="justify-self-start"

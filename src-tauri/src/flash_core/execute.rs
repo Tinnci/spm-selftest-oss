@@ -118,6 +118,30 @@ fn adb_vendor_sync(adb: &Path, serial: &str) -> Result<String, String> {
     Ok(soc::from_props(&self_test::parse_getprop_map(&raw)).0)
 }
 
+fn probe_adb_boot_and_build(adb: &Path, serial: &str) -> (Option<bool>, Option<String>) {
+    let Ok(raw) = run_capture(
+        adb,
+        &[
+            OsStr::new("-s"),
+            OsStr::new(serial),
+            OsStr::new("shell"),
+            OsStr::new("getprop"),
+        ],
+    ) else {
+        return (None, None);
+    };
+    let props = self_test::parse_getprop_map(&raw);
+    let boot_completed = props
+        .get("sys.boot_completed")
+        .map(|value| value.trim() == "1");
+    let build_id = props
+        .get("ro.build.display.id")
+        .or_else(|| props.get("ro.build.id"))
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    (boot_completed, build_id)
+}
+
 fn fastboot_devices_sync(fastboot: &Path) -> Result<Vec<String>, String> {
     let raw = run_capture(fastboot, &[OsStr::new("devices")])?;
     Ok(raw
@@ -1096,6 +1120,8 @@ fn execute_target_with_payload(
         WriteConfirmation::Unverified
     };
     let mut final_adb_serial = None;
+    let mut adb_boot_completed = None;
+    let mut adb_build_id = None;
     let mut final_output = output;
     let mut adb_reconnect = AdbReconnectStatus::Skipped;
     if params.wait_adb && params.reset {
@@ -1116,6 +1142,9 @@ fn execute_target_with_payload(
                 );
                 match wait_for_adb_device(&adb, expected_serial, Duration::from_secs(90)) {
                     Ok(serial) => {
+                        let (booted, build_id) = probe_adb_boot_and_build(&adb, &serial);
+                        adb_boot_completed = booted;
+                        adb_build_id = build_id;
                         final_adb_serial = Some(serial);
                         adb_reconnect = AdbReconnectStatus::Connected;
                     }
@@ -1160,6 +1189,8 @@ fn execute_target_with_payload(
         resolved_file: resolved_label,
         port: used_port,
         adb_serial: final_adb_serial,
+        adb_boot_completed,
+        adb_build_id,
     })
 }
 

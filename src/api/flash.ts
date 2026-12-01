@@ -306,6 +306,8 @@ export type DirectFlashResult = {
   resolvedFile: string;
   port: number | null;
   adbSerial: string | null;
+  adbBootCompleted?: boolean | null;
+  adbBuildId?: string | null;
 };
 
 export function resolveFirmwareVersion(

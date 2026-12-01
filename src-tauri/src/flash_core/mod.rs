@@ -922,4 +922,45 @@ Class Name:                 Ports
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn v6_effective_reboot_action_and_mtk_storage_summaries_work() {
+        let base = r#"<cflashtool-config><general><connect-args com_port_name="COM5"/></general><commands><WRITE-PARTITIONS><source-file file_type="LOCAL_FILE" file_name="C:\fw\flash.xml"/><flash_list><pt name="boot"/><pt name="userdata"/></flash_list></WRITE-PARTITIONS></commands></cflashtool-config>"#;
+        assert_eq!(
+            resolve::v6_effective_reboot_action(base, true).as_deref(),
+            Some("WARM-RESET")
+        );
+        assert_eq!(resolve::v6_effective_reboot_action(base, false), None);
+
+        let disconnect_xml = base.replace(
+            "</commands>",
+            r#"<REBOOT version="1.0" action="DISCONNECT"/></commands>"#,
+        );
+        assert_eq!(
+            resolve::v6_effective_reboot_action(&disconnect_xml, true).as_deref(),
+            Some("DISCONNECT")
+        );
+
+        let v6_with_userdata = resolve::summarize_v6_xml_storage(base, false);
+        assert!(v6_with_userdata.contains("userdata"));
+        let v6_no_userdata =
+            resolve::summarize_v6_xml_storage(&base.replace(r#"<pt name="userdata"/>"#, ""), false);
+        assert!(v6_no_userdata.contains("does not list userdata/metadata"));
+        let v6_empty_list = resolve::summarize_v6_xml_storage(
+            r#"<cflashtool-config><commands><WRITE-PARTITIONS/></commands></cflashtool-config>"#,
+            false,
+        );
+        assert!(v6_empty_list.contains("flash-xml"));
+
+        let scatter_with_userdata = "- partition_index: SYS1\n  partition_name: userdata\n  file_name: userdata.img\n  is_download: true\n";
+        assert!(
+            resolve::summarize_v5_scatter_storage(scatter_with_userdata, false)
+                .contains("userdata")
+        );
+        let scatter_without_userdata = "- partition_index: SYS1\n  partition_name: userdata\n  file_name: userdata.img\n  is_download: false\n";
+        assert!(
+            resolve::summarize_v5_scatter_storage(scatter_without_userdata, false)
+                .contains("does not enable userdata/metadata")
+        );
+    }
 }

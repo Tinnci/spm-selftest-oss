@@ -431,11 +431,13 @@ pub async fn flash_execute_version(
         "Auto-detect download COM port".to_owned()
     };
 
-    let storage_note = if engine == FlashEngine::Unisoc {
-        flash_core::resolve::research_storage_summary(desktop.as_deref(), request.chinese)
-    } else {
-        None
-    };
+    let storage_note = flash_core::resolve::package_storage_summary(
+        &resolved,
+        desktop.as_deref(),
+        request.chinese,
+    );
+    let reboot_action_note =
+        flash_core::resolve::v6_reboot_action_note(&resolved, request.reset, request.chinese);
 
     let heading = if request.chinese {
         "确认直接刷写该版本固件？"
@@ -459,6 +461,10 @@ pub async fn flash_execute_version(
             if request.reset { "Yes" } else { "No" }
         )
     };
+    if let Some(note) = reboot_action_note {
+        message.push('\n');
+        message.push_str(&note);
+    }
     if let Some(note) = storage_note {
         message.push('\n');
         message.push_str(&note);

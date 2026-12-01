@@ -1206,4 +1206,101 @@ describe("Direct version flashing", () => {
       path: samplePath,
     });
   });
+
+  it("displays post-flash ADB boot completion and build ID when connected", async () => {
+    mockIPC(() => undefined);
+    const pacPath = String.raw`D:\Firmware\sample_build.pac`;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools") return { firmware_download: false } as T;
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [
+            {
+              id: "com:COM7",
+              transport: "com_port",
+              label: "Download COM7",
+              serial: null,
+              port: 7,
+              model: null,
+              product: null,
+              socVendor: null,
+              socModel: null,
+              unlocked: null,
+              userspace: null,
+              compatibility: "compatible",
+              score: 80,
+              reasons: [],
+              modePlan: {
+                currentMode: "unisoc_download",
+                requiredMode: "unisoc_download",
+                transition: "already_ready",
+                commandHint: null,
+                instruction: "Ready to flash directly on COM7.",
+              },
+            },
+          ],
+          recommendedId: "com:COM7",
+          multipleMatches: false,
+          defaultModeGuidance: "",
+        } as T;
+      }
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: pacPath,
+          normalizedPath: pacPath,
+          isRemote: false,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "sample_build.pac",
+          summary: "UNISOC PAC",
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_execute_version") {
+        return {
+          engine: "unisoc",
+          verified: true,
+          processExitCode: 0,
+          writeConfirmation: "confirmed",
+          adbReconnect: "connected",
+          logPath: String.raw`C:\logs\flash.log`,
+          output: "Download Result = Passed;",
+          resolvedFile: "sample_build.pac",
+          port: 7,
+          adbSerial: "DEV12345",
+          adbBootCompleted: true,
+          adbBuildId: "DEMO_BUILD_V1",
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, pacPath);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC PAC");
+
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    await screen.findByText(
+      /ADB reconnected \(DEV12345 · booted · DEMO_BUILD_V1\)/,
+    );
+  });
 });

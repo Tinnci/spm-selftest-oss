@@ -810,8 +810,17 @@ fn run() -> ExitCode {
                     if json {
                         print_json(&result)
                     } else {
+                        let boot = result
+                            .adb_boot_completed
+                            .map(|v| format!(" boot={v}"))
+                            .unwrap_or_default();
+                        let build = result
+                            .adb_build_id
+                            .as_deref()
+                            .map(|v| format!(" build={v}"))
+                            .unwrap_or_default();
                         println!(
-                            "flashed={} engine={:?} exit={} write={:?} adb={:?} port={}",
+                            "flashed={} engine={:?} exit={} write={:?} adb={:?} port={}{boot}{build}",
                             result.resolved_file,
                             result.engine,
                             result.process_exit_code,
