@@ -80,9 +80,8 @@ function AppShell() {
           const win = getCurrentWindow();
           return win.onCloseRequested((event) => {
             if (!activeWorkRef.current) return;
-            event.preventDefault();
-            if (window.confirm(t("app.confirmCloseBusy"))) {
-              void win.destroy();
+            if (!window.confirm(t("app.confirmCloseBusy"))) {
+              event.preventDefault();
             }
           });
         })
