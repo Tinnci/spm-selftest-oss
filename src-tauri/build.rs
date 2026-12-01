@@ -109,6 +109,7 @@ fn main() {
             "vendor_flash_run",
             "check_firmware_source",
             "download_firmware",
+            "cancel_firmware_download",
             "flash_route_path",
             "flash_downloader_config_get",
             "flash_downloader_config_save",

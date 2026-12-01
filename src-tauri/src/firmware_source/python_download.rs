@@ -1,12 +1,80 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 #[cfg(any(windows, test))]
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, ipc::Channel};
+#[cfg(any(windows, test))]
+use tokio::sync::Notify;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_python.rs"));
+
+#[cfg(any(windows, test))]
+struct DownloadCancelState {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+#[cfg(any(windows, test))]
+impl DownloadCancelState {
+    fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    fn reset(&self) {
+        self.cancelled.store(false, Ordering::SeqCst);
+    }
+
+    fn request(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn wait_cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn download_cancel_state() -> &'static DownloadCancelState {
+    static STATE: OnceLock<DownloadCancelState> = OnceLock::new();
+    STATE.get_or_init(DownloadCancelState::new)
+}
+
+#[cfg(windows)]
+const DOWNLOAD_CANCELLED: &str = "DOWNLOAD_CANCELLED";
+
+#[tauri::command]
+pub fn cancel_firmware_download() -> bool {
+    #[cfg(windows)]
+    {
+        download_cancel_state().request();
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -519,6 +587,7 @@ pub async fn download_firmware(
         use std::time::Instant;
         use tauri_plugin_dialog::DialogExt;
 
+        download_cancel_state().reset();
         let python = resolve_interpreter_for_download()?;
         let auto_cache = use_cache.unwrap_or(path.is_some());
         let (folder, firmware_name) = match (path, folder, firmware_name) {
@@ -565,7 +634,11 @@ pub async fn download_firmware(
                 eta_seconds: None,
             });
             let stat_started = Instant::now();
-            let stat = stat_remote(python.clone(), source.clone()).await?;
+            let stat = match stat_remote(python.clone(), source.clone()).await {
+                Ok(stat) => stat,
+                Err(err) if err == DOWNLOAD_CANCELLED => return Ok(None),
+                Err(err) => return Err(err),
+            };
             let stat_ms = stat_started.elapsed().as_millis() as u64;
             cache::log_event(CacheLogEvent {
                 timestamp: cache::now_iso(),
@@ -614,7 +687,14 @@ pub async fn download_firmware(
             let (root, partial_guard) = cache::prepare_partial_dir(&key, stat.bytes)?;
             let target = partial_guard.path().join("payload").join(name);
             let dl_started = Instant::now();
-            let result = copy(python, source, target, progress.clone()).await?;
+            let result = match copy(python, source, target, progress.clone()).await {
+                Ok(result) => result,
+                Err(err) if err == DOWNLOAD_CANCELLED => return Ok(None),
+                Err(err) => return Err(err),
+            };
+            if download_cancel_state().is_cancelled() {
+                return Ok(None);
+            }
             let dl_ms = dl_started.elapsed().as_millis() as u64;
             let _ = progress.send(DownloadProgress {
                 bytes: result.bytes,
@@ -672,7 +752,11 @@ pub async fn download_firmware(
         if target.exists() {
             return Err("A file with this name already exists in the download folder.".into());
         }
-        copy(python, source, target, progress).await.map(Some)
+        match copy(python, source, target, progress).await {
+            Ok(result) => Ok(Some(result)),
+            Err(err) if err == DOWNLOAD_CANCELLED => Ok(None),
+            Err(err) => Err(err),
+        }
     }
     #[cfg(not(windows))]
     {
@@ -766,6 +850,9 @@ async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, Str
         Error(HelperError),
     }
 
+    if download_cancel_state().is_cancelled() {
+        return Err(DOWNLOAD_CANCELLED.into());
+    }
     let mut command = std::process::Command::new(python);
     command
         .creation_flags(0x0800_0000)
@@ -793,7 +880,19 @@ async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, Str
     let mut lines = BufReader::new(output).lines();
     let mut stat = None;
     let mut failure = None;
-    while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = download_cancel_state().wait_cancelled() => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(DOWNLOAD_CANCELLED.into());
+            }
+            line = lines.next_line() => line.map_err(|error| error.to_string())?,
+        };
+        let Some(line) = next else {
+            break;
+        };
         match serde_json::from_str::<StatEvent>(&line).map_err(|error| error.to_string())? {
             StatEvent::Stat(info) => stat = Some(info),
             StatEvent::Error(error) => failure = Some(error.format_message()),
@@ -829,6 +928,9 @@ async fn copy(
         Error(HelperError),
     }
 
+    if download_cancel_state().is_cancelled() {
+        return Err(DOWNLOAD_CANCELLED.into());
+    }
     let mut command = std::process::Command::new(python);
     command
         .creation_flags(0x0800_0000)
@@ -840,7 +942,7 @@ async fn copy(
             "-c",
             include_str!("python_download.py"),
         ])
-        .args([source, target])
+        .args([source, target.clone()])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -855,7 +957,22 @@ async fn copy(
     let mut lines = BufReader::new(output).lines();
     let mut result = None;
     let mut failure = None;
-    while let Some(line) = lines.next_line().await.map_err(|error| error.to_string())? {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = download_cancel_state().wait_cancelled() => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                let mut part = target.as_os_str().to_os_string();
+                part.push(".part");
+                let _ = fs::remove_file(PathBuf::from(part));
+                return Err(DOWNLOAD_CANCELLED.into());
+            }
+            line = lines.next_line() => line.map_err(|error| error.to_string())?,
+        };
+        let Some(line) = next else {
+            break;
+        };
         match serde_json::from_str::<Event>(&line).map_err(|error| error.to_string())? {
             Event::Progress(update) => {
                 let _ = progress.send(update);
@@ -1051,4 +1168,19 @@ fn download_progress_deserializes_optional_speed_and_eta() {
         serde_json::from_str(r#"{"bytes":512,"total":4096,"phase":"verifying"}"#).unwrap();
     assert_eq!(without_stats.bytes_per_sec, None);
     assert_eq!(without_stats.eta_seconds, None);
+}
+
+#[test]
+fn download_cancel_state_toggles_and_notifies() {
+    let state = download_cancel_state();
+    state.reset();
+    assert!(!state.is_cancelled());
+    state.request();
+    assert!(state.is_cancelled());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    rt.block_on(state.wait_cancelled());
+    state.reset();
+    assert!(!state.is_cancelled());
 }

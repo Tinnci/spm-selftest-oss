@@ -56,6 +56,7 @@ fn main() {
             vendor_flash::vendor_flash_run,
             firmware_source::check_firmware_source,
             firmware_source::python_download::download_firmware,
+            firmware_source::python_download::cancel_firmware_download,
             firmware_source::python_download::flash_route_path,
             firmware_source::python_download::flash_downloader_config_get,
             firmware_source::python_download::flash_downloader_config_save,

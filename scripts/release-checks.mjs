@@ -357,11 +357,28 @@ test("release installer bundles spm-selftest-cli and opt-in agent skill hook", (
     releaseConf.bundle.windows.nsis.installerHooks,
     "./windows/hooks.nsh",
   );
+  assert.equal(
+    releaseConf.bundle.windows.nsis.template,
+    "./windows/installer.nsi",
+  );
   assert.deepEqual(releaseConf.bundle.windows.nsis.languages, [
     "SimpChinese",
     "English",
   ]);
   assert.equal(releaseConf.bundle.windows.nsis.displayLanguageSelector, true);
+
+  const nsisTemplate = readFileSync(
+    new URL("../src-tauri/windows/installer.nsi", import.meta.url),
+    "utf8",
+  );
+  assert.doesNotMatch(nsisTemplate, /DeleteAppDataCheckbox/);
+  assert.doesNotMatch(nsisTemplate, /deleteAppData/);
+  assert.doesNotMatch(nsisTemplate, /\/DELETEAPPDATA/);
+  assert.doesNotMatch(nsisTemplate, /RmDir \/r "\$APPDATA\\\$\{BUNDLEID\}"/);
+  assert.doesNotMatch(
+    nsisTemplate,
+    /RmDir \/r "\$LOCALAPPDATA\\\$\{BUNDLEID\}"/,
+  );
 
   const hooksBytes = readFileSync(
     new URL("../src-tauri/windows/hooks.nsh", import.meta.url),
@@ -370,9 +387,7 @@ test("release installer bundles spm-selftest-cli and opt-in agent skill hook", (
   assert.equal(hooksBytes[1], 0xbb);
   assert.equal(hooksBytes[2], 0xbf);
   const hooks = hooksBytes.toString("utf8");
-  assert.match(hooks, /LangString SPM_AGENT_PROMPT \$\{LANG_ENGLISH\}/);
-  assert.match(hooks, /LangString SPM_AGENT_PROMPT \$\{LANG_SIMPCHINESE\}/);
-  assert.match(hooks, /\$\(SPM_AGENT_PROMPT\)/);
+  assert.match(hooks, /StrCmp \$LANGUAGE 2052/);
   assert.match(hooks, /!macro NSIS_HOOK_POSTINSTALL/);
   assert.match(hooks, /!macro NSIS_HOOK_POSTUNINSTALL/);
   assert.match(hooks, /IfSilent/);

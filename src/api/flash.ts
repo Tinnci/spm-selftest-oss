@@ -109,6 +109,10 @@ export function downloadFirmware(
   return call("download_firmware", { ...source, progress });
 }
 
+export function cancelFirmwareDownload(): Promise<boolean> {
+  return call("cancel_firmware_download");
+}
+
 export type FlashEngine = "unisoc" | "mtk_v5" | "mtk_v6" | "fastboot";
 
 export type FastbootImage = {

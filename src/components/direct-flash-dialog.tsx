@@ -12,6 +12,7 @@ import {
 import { readClipboardText } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import {
+  cancelFirmwareDownload,
   clearFlashHistory,
   configureFlashToolPath,
   discoverFlashTargets,
@@ -121,6 +122,7 @@ export function DirectFlashDialog({
   const [resolving, setResolving] = useState(false);
   const [canDownload, setCanDownload] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [cancellingDownload, setCancellingDownload] = useState(false);
   const [cachedHit, setCachedHit] = useState(false);
   const [downloadProgress, setDownloadProgress] =
     useState<FirmwareDownloadProgress>();
@@ -168,6 +170,7 @@ export function DirectFlashDialog({
   const lastInitialKeyRef = useRef<string | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
+  const downloadCancelledRef = useRef(false);
 
   useEffect(() => {
     onFlashBusyChange?.(flashing || downloading);
@@ -330,6 +333,8 @@ export function DirectFlashDialog({
   }, [open]);
 
   async function downloadAndInspect() {
+    downloadCancelledRef.current = false;
+    setCancellingDownload(false);
     setDownloading(true);
     setCachedHit(false);
     setRemoteRoute(null);
@@ -343,7 +348,12 @@ export function DirectFlashDialog({
         { path: path.trim(), useCache: true },
         setDownloadProgress,
       );
-      if (!downloaded) return;
+      if (!downloaded) {
+        if (downloadCancelledRef.current) {
+          setStatus(t("directFlash.downloadCancelled"));
+        }
+        return;
+      }
       setPath(downloaded.path);
       setCandidate("");
       setCachedHit(Boolean(downloaded.cached));
@@ -376,8 +386,17 @@ export function DirectFlashDialog({
       }
     } finally {
       setDownloadProgress(undefined);
+      setCancellingDownload(false);
       setDownloading(false);
     }
+  }
+
+  async function handleCancelDownload() {
+    downloadCancelledRef.current = true;
+    setCancellingDownload(true);
+    try {
+      await cancelFirmwareDownload();
+    } catch {}
   }
 
   useEffect(() => {
@@ -1012,21 +1031,36 @@ export function DirectFlashDialog({
               <span role="status" className="font-medium">
                 {formatDownloadPhase(downloadProgress)}
               </span>
-              {downloadProgress.total > 0 &&
-                downloadProgress.phase !== "checking_source" &&
-                downloadProgress.phase !== "inspecting" && (
-                  <span className="font-mono text-muted-foreground">
-                    {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
-                    {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
-                    {(() => {
-                      const stats = formatTransferStats(
-                        downloadProgress.bytesPerSec,
-                        downloadProgress.etaSeconds,
-                      );
-                      return stats ? ` · ${stats}` : "";
-                    })()}
-                  </span>
+              <div className="flex items-center gap-2">
+                {downloadProgress.total > 0 &&
+                  downloadProgress.phase !== "checking_source" &&
+                  downloadProgress.phase !== "inspecting" && (
+                    <span className="font-mono text-muted-foreground">
+                      {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
+                      {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
+                      {(() => {
+                        const stats = formatTransferStats(
+                          downloadProgress.bytesPerSec,
+                          downloadProgress.etaSeconds,
+                        );
+                        return stats ? ` · ${stats}` : "";
+                      })()}
+                    </span>
+                  )}
+                {downloading && downloadProgress.phase !== "inspecting" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    disabled={cancellingDownload}
+                    onClick={() => void handleCancelDownload()}
+                  >
+                    {cancellingDownload
+                      ? t("directFlash.cancellingDownload")
+                      : t("directFlash.cancelDownload")}
+                  </Button>
                 )}
+              </div>
             </div>
             {downloadProgress.total > 0 &&
               downloadProgress.phase !== "checking_source" &&

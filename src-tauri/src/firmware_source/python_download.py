@@ -105,8 +105,8 @@ def emit_progress(phase, done, total, rate, eta):
 
 
 def download(source, target):
-    generic_read, share_all, open_existing, normal_file = 0x80000000, 7, 3, 128
-    handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, normal_file, None)
+    generic_read, share_all, open_existing, sequential_scan = 0x80000000, 7, 3, 0x08000080
+    handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, sequential_scan, None)
     if handle == c.c_void_p(-1).value:
         raise_win32("open")
     try:
@@ -129,26 +129,46 @@ def download(source, target):
         with staging_ctx as staging:
             part = Path(staging) / "firmware.partial"
             try:
-                output = part.open("xb")
+                output = part.open("xb", buffering=0)
             except OSError as error:
                 raise StageError("write", str(error), getattr(error, "winerror", None)) from error
-            chunks = queue.Queue(maxsize=4)
+            try:
+                output.truncate(total)
+                output.seek(0)
+            except OSError:
+                pass
+            pool_slots = 4
+            buf_size = 8 * 1024 * 1024
+            free_bufs = queue.Queue(maxsize=pool_slots)
+            filled_bufs = queue.Queue(maxsize=pool_slots)
+            for _ in range(pool_slots):
+                b = c.create_string_buffer(buf_size)
+                free_bufs.put((b, memoryview(b).cast("B")))
             stop_event = threading.Event()
             reader_error = [None]
 
             def reader_worker():
-                buf = c.create_string_buffer(8 * 1024 * 1024)
-                view = memoryview(buf).cast("B")
                 received = w.DWORD()
                 try:
                     while not stop_event.is_set():
-                        checked(kernel.ReadFile(handle, buf, len(buf), c.byref(received), None), "read")
-                        if received.value == 0:
-                            break
-                        data = bytes(view[:received.value])
+                        slot = None
                         while not stop_event.is_set():
                             try:
-                                chunks.put(data, timeout=0.1)
+                                slot = free_bufs.get(timeout=0.1)
+                                break
+                            except queue.Empty:
+                                continue
+                        if slot is None:
+                            break
+                        buf, view = slot
+                        checked(kernel.ReadFile(handle, buf, buf_size, c.byref(received), None), "read")
+                        if received.value == 0:
+                            free_bufs.put(slot)
+                            break
+                        payload = (buf, view, received.value)
+                        while not stop_event.is_set():
+                            try:
+                                filled_bufs.put(payload, timeout=0.1)
                                 break
                             except queue.Full:
                                 continue
@@ -159,7 +179,7 @@ def download(source, target):
                 finally:
                     while True:
                         try:
-                            chunks.put(None, timeout=0.1)
+                            filled_bufs.put(None, timeout=0.1)
                             break
                         except queue.Full:
                             if stop_event.is_set():
@@ -170,26 +190,34 @@ def download(source, target):
             try:
                 with output:
                     while True:
-                        chunk = chunks.get()
-                        if chunk is None:
+                        item = filled_bufs.get()
+                        if item is None:
                             break
-                        before = written
-                        written += len(chunk)
-                        if written > total:
-                            raise StageError("read", "The source grew during the download.")
+                        buf, view, n = item
                         try:
-                            wrote = output.write(chunk)
-                        except OSError as error:
-                            raise StageError("write", str(error), getattr(error, "winerror", None)) from error
-                        if wrote != len(chunk):
-                            raise StageError("write", "Incomplete write to the local firmware file.")
-                        digest.update(chunk)
-                        now = time.monotonic()
-                        if written // step != before // step or (now - last_t) >= 0.5 or written == total:
-                            last_t, last_done, ema_rate, rate, eta = progress_stats(
-                                written, total, started, last_t, last_done, ema_rate
-                            )
-                            emit_progress("downloading", written, total, rate, eta)
+                            before = written
+                            written += n
+                            if written > total:
+                                raise StageError("read", "The source grew during the download.")
+                            offset = 0
+                            chunk_view = view[:n]
+                            while offset < n:
+                                try:
+                                    wrote = output.write(chunk_view[offset:])
+                                except OSError as error:
+                                    raise StageError("write", str(error), getattr(error, "winerror", None)) from error
+                                if wrote is None or wrote <= 0:
+                                    raise StageError("write", "Incomplete write to the local firmware file.")
+                                offset += wrote
+                            digest.update(chunk_view)
+                            now = time.monotonic()
+                            if written // step != before // step or (now - last_t) >= 0.5 or written == total:
+                                last_t, last_done, ema_rate, rate, eta = progress_stats(
+                                    written, total, started, last_t, last_done, ema_rate
+                                )
+                                emit_progress("downloading", written, total, rate, eta)
+                        finally:
+                            free_bufs.put((buf, view))
                     try:
                         output.flush()
                         os.fsync(output.fileno())
@@ -214,14 +242,16 @@ def download(source, target):
             emit("progress", phase="verifying", bytes=0, total=total)
             try:
                 disk_hash = hashlib.sha256()
-                with part.open("rb") as saved:
+                vbuf = bytearray(buf_size)
+                vview = memoryview(vbuf)
+                with part.open("rb", buffering=0) as saved:
                     while True:
-                        block = saved.read(8 * 1024 * 1024)
-                        if not block:
+                        n = saved.readinto(vview)
+                        if not n:
                             break
-                        disk_hash.update(block)
+                        disk_hash.update(vview[:n])
                         v_before = v_done
-                        v_done += len(block)
+                        v_done += n
                         now = time.monotonic()
                         if v_done // v_step != v_before // v_step or (now - v_last_t) >= 0.5 or v_done == total:
                             v_last_t, v_last_done, v_ema, v_rate, v_eta = progress_stats(

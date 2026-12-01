@@ -278,6 +278,7 @@ fn copy_file_with_progress(
     let initial_modified = initial.modified().ok();
     let mut output = File::create(dest)
         .map_err(|error| format!("Could not create {}: {error}", dest.display()))?;
+    let _ = output.set_len(total);
     let mut buffer = vec![0_u8; 4 * 1024 * 1024];
     let mut copied = 0_u64;
     let mut last_percent = 255_u8;

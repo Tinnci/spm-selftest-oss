@@ -44,6 +44,7 @@
     "allow-vendor-flash-run",
     "allow-check-firmware-source",
     "allow-download-firmware",
+    "allow-cancel-firmware-download",
     "allow-flash-route-path",
     "allow-flash-downloader-config-get",
     "allow-flash-downloader-config-save",

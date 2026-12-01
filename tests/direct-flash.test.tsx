@@ -1412,4 +1412,71 @@ describe("Direct version flashing", () => {
     expect(formatTransferStats(524_288, 12)).toBe("512 KB/s · ~12s");
     expect(formatTransferStats(null, null)).toBe("");
   });
+
+  it("lets the user stop an in-progress firmware download", async () => {
+    const uncPath = String.raw`\\files.example.com\Publish\V09\package.zip`;
+    let resolveDownload!: (value: unknown) => void;
+    const downloadPending = new Promise((resolve) => {
+      resolveDownload = resolve;
+    });
+
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools") return { firmware_download: true } as T;
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [],
+          recommendedId: null,
+          multipleMatches: false,
+          defaultModeGuidance: "Connect device",
+        } as T;
+      }
+      if (command === "flash_route_path") {
+        return {
+          action: "download_then_inspect",
+          normalizedPath: uncPath,
+          reason: null,
+          matchedRoot: String.raw`\\files.example.com\Publish`,
+          suggestedRoot: null,
+        } as T;
+      }
+      if (command === "download_firmware") {
+        return (await downloadPending) as T;
+      }
+      if (command === "cancel_firmware_download") {
+        return true as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, uncPath);
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Download and inspect locally",
+      }),
+    );
+
+    const stopBtn = await screen.findByRole("button", {
+      name: "Stop download",
+    });
+    await user.click(stopBtn);
+    expect(invoke).toHaveBeenCalledWith("cancel_firmware_download");
+
+    resolveDownload(null);
+    await screen.findByText("Firmware download stopped.");
+    expect(screen.queryByRole("button", { name: "Stop download" })).toBeNull();
+  });
 });
