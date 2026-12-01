@@ -68,7 +68,6 @@ fn parse_pnputil_bytes(output: &[u8]) -> Vec<ComPortInfo> {
     }
     match std::str::from_utf8(output) {
         Ok(text) => parse_pnputil_ports(text),
-        // A hidden PnPUtil process on Simplified Chinese Windows can emit code page 936.
         Err(_) => parse_pnputil_ports(&encoding_rs::GBK.decode_without_bom_handling(output).0),
     }
 }
