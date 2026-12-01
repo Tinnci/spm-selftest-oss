@@ -508,6 +508,7 @@ fn inspect_zip_entries(
     let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
     let mut candidates = Vec::new();
     let mut images = Vec::new();
+    let mut invalid_errors = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         if entry.is_dir() {
@@ -528,29 +529,33 @@ fn inspect_zip_entries(
         let lower = file_name.to_ascii_lowercase();
         let size = entry.size();
         if lower.ends_with(".pac") {
-            let summary = read_pac_header_info(&mut entry, size)
-                .ok()
-                .map(|info| info.summary());
-            candidates.push(FirmwareCandidate {
-                name: file_name,
-                relative_path: rel_str,
-                engine: FlashEngine::Unisoc,
-                bytes: Some(size),
-                summary,
-            });
+            match read_pac_header_info(&mut entry, size) {
+                Ok(info) => {
+                    candidates.push(FirmwareCandidate {
+                        name: file_name,
+                        relative_path: rel_str,
+                        engine: FlashEngine::Unisoc,
+                        bytes: Some(size),
+                        summary: Some(info.summary()),
+                    });
+                }
+                Err(error) => invalid_errors.push(format!("{file_name}: {error}")),
+            }
         } else if lower.ends_with("_scatter.txt") {
             let mut text = String::new();
             let _ = (&mut entry).take(2 * 1024 * 1024).read_to_string(&mut text);
-            let summary = parse_scatter_summary(&text)
-                .ok()
-                .map(|(chip, storage)| format!("{chip} · {storage} · Download Only"));
-            candidates.push(FirmwareCandidate {
-                name: file_name,
-                relative_path: rel_str,
-                engine: FlashEngine::MtkV5,
-                bytes: Some(size),
-                summary,
-            });
+            match parse_scatter_summary(&text) {
+                Ok((chip, storage)) => {
+                    candidates.push(FirmwareCandidate {
+                        name: file_name,
+                        relative_path: rel_str,
+                        engine: FlashEngine::MtkV5,
+                        bytes: Some(size),
+                        summary: Some(format!("{chip} · {storage} · Download Only")),
+                    });
+                }
+                Err(error) => invalid_errors.push(format!("{file_name}: {error}")),
+            }
         } else if lower.ends_with(".xml") && size <= 2 * 1024 * 1024 {
             let mut text = String::new();
             if (&mut entry)
@@ -574,6 +579,9 @@ fn inspect_zip_entries(
                 relative_path: rel_str,
             });
         }
+    }
+    if candidates.is_empty() && images.is_empty() && !invalid_errors.is_empty() {
+        return Err(invalid_errors.join("; "));
     }
     candidates.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     images.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
@@ -608,6 +616,7 @@ fn inspect_directory(dir: &Path) -> Result<(Vec<FirmwareCandidate>, Vec<Fastboot
     files.sort_by(|left, right| left.0.cmp(&right.0));
     let mut candidates = Vec::new();
     let mut images = Vec::new();
+    let mut invalid_errors = Vec::new();
     for (path, name, bytes) in files {
         let rel = path
             .strip_prefix(dir)
@@ -616,29 +625,34 @@ fn inspect_directory(dir: &Path) -> Result<(Vec<FirmwareCandidate>, Vec<Fastboot
             .replace('\\', "/");
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".pac") {
-            let summary = File::open(&path)
-                .ok()
-                .and_then(|mut file| read_pac_header_info(&mut file, bytes).ok())
-                .map(|info| info.summary());
-            candidates.push(FirmwareCandidate {
-                name,
-                relative_path: rel,
-                engine: FlashEngine::Unisoc,
-                bytes: Some(bytes),
-                summary,
-            });
+            match File::open(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|mut file| read_pac_header_info(&mut file, bytes))
+            {
+                Ok(info) => {
+                    candidates.push(FirmwareCandidate {
+                        name,
+                        relative_path: rel,
+                        engine: FlashEngine::Unisoc,
+                        bytes: Some(bytes),
+                        summary: Some(info.summary()),
+                    });
+                }
+                Err(error) => invalid_errors.push(format!("{name}: {error}")),
+            }
         } else if lower.ends_with("_scatter.txt") {
-            let summary = small_text_file(&path)
-                .ok()
-                .and_then(|text| parse_scatter_summary(&text).ok())
-                .map(|(chip, storage)| format!("{chip} · {storage} · Download Only"));
-            candidates.push(FirmwareCandidate {
-                name,
-                relative_path: rel,
-                engine: FlashEngine::MtkV5,
-                bytes: Some(bytes),
-                summary,
-            });
+            match small_text_file(&path).and_then(|text| parse_scatter_summary(&text)) {
+                Ok((chip, storage)) => {
+                    candidates.push(FirmwareCandidate {
+                        name,
+                        relative_path: rel,
+                        engine: FlashEngine::MtkV5,
+                        bytes: Some(bytes),
+                        summary: Some(format!("{chip} · {storage} · Download Only")),
+                    });
+                }
+                Err(error) => invalid_errors.push(format!("{name}: {error}")),
+            }
         } else if lower.ends_with(".xml") && bytes <= 2 * 1024 * 1024 {
             if let Ok(text) = small_text_file(&path)
                 && is_v6_xml_text(&text)
@@ -658,6 +672,9 @@ fn inspect_directory(dir: &Path) -> Result<(Vec<FirmwareCandidate>, Vec<Fastboot
                 relative_path: rel,
             });
         }
+    }
+    if candidates.is_empty() && images.is_empty() && !invalid_errors.is_empty() {
+        return Err(invalid_errors.join("; "));
     }
     Ok((candidates, images))
 }
@@ -1288,6 +1305,86 @@ fn research_profile(original: &[u8], reset: bool) -> Result<Vec<u8>, String> {
         );
     }
     Ok(updated)
+}
+
+pub fn summarize_research_storage(original: &[u8], chinese: bool) -> String {
+    let text = String::from_utf8_lossy(original);
+    let mut in_options = false;
+    let mut erase_all = None;
+    let mut repartition = None;
+    let mut active_erase_keys: Vec<String> = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_options = trimmed.eq_ignore_ascii_case("[Options]");
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        if in_options {
+            if key.eq_ignore_ascii_case("EraseAll") {
+                erase_all = Some(val.to_owned());
+            } else if key.eq_ignore_ascii_case("Repartition") {
+                repartition = Some(val.to_owned());
+            }
+        }
+        if val == "1" && !key.eq_ignore_ascii_case("EraseAll") {
+            let upper = key.to_ascii_uppercase();
+            if (upper == "USERDATA" || upper.starts_with("ERASE"))
+                && !active_erase_keys
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(key))
+            {
+                active_erase_keys.push(key.to_owned());
+            }
+        }
+    }
+
+    let erase_all_val = erase_all.as_deref().unwrap_or("?");
+    let repartition_val = repartition.as_deref().unwrap_or("?");
+    let may_modify =
+        erase_all_val == "1" || repartition_val == "1" || !active_erase_keys.is_empty();
+
+    if chinese {
+        let mut out = format!("配置摘要：EraseAll={erase_all_val}, Repartition={repartition_val}");
+        if !active_erase_keys.is_empty() {
+            out.push_str(&format!(
+                "，已启用分区/擦除项：{}",
+                active_erase_keys.join(", ")
+            ));
+        }
+        out.push_str(if may_modify {
+            "（可能重新分区或清除用户数据）"
+        } else {
+            "（未启用整片擦除或重分区）"
+        });
+        out
+    } else {
+        let mut out = format!("Profile: EraseAll={erase_all_val}, Repartition={repartition_val}");
+        if !active_erase_keys.is_empty() {
+            out.push_str(&format!(
+                ", active erase/userdata entries: {}",
+                active_erase_keys.join(", ")
+            ));
+        }
+        out.push_str(if may_modify {
+            " (may repartition or erase user data)"
+        } else {
+            " (no full erase or repartition configured)"
+        });
+        out
+    }
+}
+
+pub fn research_storage_summary(desktop_dir: Option<&Path>, chinese: bool) -> Option<String> {
+    let exe = resolve_vendor_engine(FlashEngine::Unisoc, desktop_dir)?;
+    let profile = exe.parent()?.join("Setting").join("ResearchDownload.ini");
+    let bytes = fs::read(profile).ok()?;
+    Some(summarize_research_storage(&bytes, chinese))
 }
 
 pub fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<PathBuf, String> {

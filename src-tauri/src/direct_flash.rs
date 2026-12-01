@@ -431,12 +431,18 @@ pub async fn flash_execute_version(
         "Auto-detect download COM port".to_owned()
     };
 
+    let storage_note = if engine == FlashEngine::Unisoc {
+        flash_core::resolve::research_storage_summary(desktop.as_deref(), request.chinese)
+    } else {
+        None
+    };
+
     let heading = if request.chinese {
         "确认直接刷写该版本固件？"
     } else {
         "Confirm direct firmware version flash?"
     };
-    let message = if request.chinese {
+    let mut message = if request.chinese {
         format!(
             "{heading}\n引擎：{}\n版本：{}\n目标：{}\n刷写后重启：{}",
             engine_label(engine),
@@ -453,6 +459,10 @@ pub async fn flash_execute_version(
             if request.reset { "Yes" } else { "No" }
         )
     };
+    if let Some(note) = storage_note {
+        message.push('\n');
+        message.push_str(&note);
+    }
 
     let (send, receive) = tokio::sync::oneshot::channel();
     app.dialog()

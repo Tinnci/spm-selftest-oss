@@ -691,4 +691,90 @@ Class Name:                 Ports
 
         fs::remove_dir_all(base).unwrap();
     }
+
+    #[test]
+    fn summarizes_research_storage_repartition_and_erase_flags() {
+        let ini = b"[Options]\r\nEraseAll=0\r\nRepartition=1\r\n[Selection]\r\nUSERDATA=1\r\nERASEMETADATA=1\r\n";
+        let en = crate::flash_core::resolve::summarize_research_storage(ini, false);
+        assert!(en.contains("EraseAll=0"));
+        assert!(en.contains("Repartition=1"));
+        assert!(en.contains("USERDATA"));
+        assert!(en.contains("ERASEMETADATA"));
+        assert!(en.contains("may repartition"));
+
+        let zh = crate::flash_core::resolve::summarize_research_storage(ini, true);
+        assert!(zh.contains("EraseAll=0"));
+        assert!(zh.contains("Repartition=1"));
+        assert!(zh.contains("USERDATA"));
+    }
+
+    #[test]
+    fn zip_with_invalid_pac_or_scatter_fails_inspection() {
+        fn stored_zip(name: &str, payload: &[u8]) -> Vec<u8> {
+            let name_bytes = name.as_bytes();
+            let mut out = Vec::new();
+            out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u32.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(payload);
+
+            let cd_offset = out.len() as u32;
+            out.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&20_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u32.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u32.to_le_bytes());
+            out.extend_from_slice(&0_u32.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+
+            let cd_size = (out.len() as u32) - cd_offset;
+            out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out.extend_from_slice(&1_u16.to_le_bytes());
+            out.extend_from_slice(&1_u16.to_le_bytes());
+            out.extend_from_slice(&cd_size.to_le_bytes());
+            out.extend_from_slice(&cd_offset.to_le_bytes());
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            out
+        }
+
+        let dir = std::env::temp_dir().join(format!("spm-bad-zip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let bad_pac_zip = dir.join("bad-pac.zip");
+        fs::write(&bad_pac_zip, stored_zip("broken.pac", b"NOT_A_PAC")).unwrap();
+        assert!(resolve_version(bad_pac_zip.to_str().unwrap(), None, None).is_err());
+
+        let bad_scatter_zip = dir.join("bad-scatter.zip");
+        fs::write(
+            &bad_scatter_zip,
+            stored_zip("MT6768_Android_scatter.txt", b"invalid"),
+        )
+        .unwrap();
+        assert!(resolve_version(bad_scatter_zip.to_str().unwrap(), None, None).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -352,21 +352,53 @@ fn run_vendor_streaming(
     }
 }
 
-fn wait_for_adb_device(adb: &Path, timeout: Duration) -> Result<String, String> {
+fn select_reconnected_adb_device(
+    devices: &[self_test::AdbDevice],
+    expected_serial: Option<&str>,
+) -> Option<String> {
+    let online: Vec<&str> = devices
+        .iter()
+        .filter(|dev| dev.state == "device" && is_token(&dev.serial))
+        .map(|dev| dev.serial.as_str())
+        .collect();
+    if let Some(expected) = expected_serial.map(str::trim).filter(|s| !s.is_empty()) {
+        return online
+            .into_iter()
+            .find(|serial| *serial == expected)
+            .map(str::to_owned);
+    }
+    if online.len() == 1 {
+        return Some(online[0].to_owned());
+    }
+    None
+}
+
+fn wait_for_adb_device(
+    adb: &Path,
+    expected_serial: Option<&str>,
+    timeout: Duration,
+) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
     loop {
-        if let Ok(raw) = run_capture(adb, &[OsStr::new("devices"), OsStr::new("-l")])
-            && let Some(device) = self_test::parse_adb_devices(&raw)
-                .into_iter()
-                .find(|dev| dev.state == "device" && is_token(&dev.serial))
-        {
-            return Ok(device.serial);
+        if let Ok(raw) = run_capture(adb, &[OsStr::new("devices"), OsStr::new("-l")]) {
+            let devices = self_test::parse_adb_devices(&raw);
+            if let Some(serial) = select_reconnected_adb_device(&devices, expected_serial) {
+                return Ok(serial);
+            }
         }
         if Instant::now() >= deadline {
-            return Err(format!(
-                "Timed out after {}s waiting for ADB device after flashing.",
-                timeout.as_secs()
-            ));
+            return Err(
+                match expected_serial.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(expected) => format!(
+                        "Timed out after {}s waiting for ADB device {expected} after flashing.",
+                        timeout.as_secs()
+                    ),
+                    None => format!(
+                        "Timed out after {}s waiting for ADB device after flashing.",
+                        timeout.as_secs()
+                    ),
+                },
+            );
         }
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -805,6 +837,9 @@ fn execute_target_with_payload(
                 None
             };
             let rebased = v6_rebase_paths(&raw_xml, mapping)?;
+            let preflight_xml = rewrite_v6_port(&rebased, "COM1")?;
+            validate_v6(&preflight_xml, "COM1")?;
+            let _ = v6_reboot(&preflight_xml, params.reset)?;
             let port = match params.port {
                 Some(port) if port > 0 => port,
                 _ => {
@@ -1011,17 +1046,42 @@ fn execute_target_with_payload(
     };
 
     let mut final_adb_serial = None;
+    let mut final_output = output;
     if params.wait_adb && params.reset {
-        let adb = resolve_adb().ok_or("ADB was not found.")?;
-        emit_event(
-            on_progress,
-            FlashStage::WaitingAdb,
-            "Waiting for ADB device to come online…".into(),
-            None,
-            None,
-            params.ctx,
-        );
-        final_adb_serial = Some(wait_for_adb_device(&adb, Duration::from_secs(90))?);
+        let expected_serial = params
+            .adb_serial
+            .or(params.fastboot_serial)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match resolve_adb() {
+            Some(adb) => {
+                emit_event(
+                    on_progress,
+                    FlashStage::WaitingAdb,
+                    "Waiting for ADB device to come online…".into(),
+                    None,
+                    None,
+                    params.ctx,
+                );
+                match wait_for_adb_device(&adb, expected_serial, Duration::from_secs(90)) {
+                    Ok(serial) => final_adb_serial = Some(serial),
+                    Err(note) => {
+                        if !final_output.is_empty() {
+                            final_output.push('\n');
+                        }
+                        final_output.push_str(&note);
+                    }
+                }
+            }
+            None => {
+                if !final_output.is_empty() {
+                    final_output.push('\n');
+                }
+                final_output.push_str(
+                    "Flash succeeded, but ADB was not found for post-flash reconnection.",
+                );
+            }
+        }
     }
 
     emit_event(
@@ -1037,7 +1097,7 @@ fn execute_target_with_payload(
         engine,
         verified,
         log_path: Some(log_path),
-        output,
+        output: final_output,
         resolved_file: resolved_label,
         port: used_port,
         adb_serial: final_adb_serial,
@@ -1228,7 +1288,8 @@ fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::batch_done_percent;
+    use super::{batch_done_percent, select_reconnected_adb_device};
+    use crate::self_test::AdbDevice;
 
     #[test]
     fn computes_monotonic_batch_completion_percent() {
@@ -1238,5 +1299,38 @@ mod tests {
         assert_eq!(batch_done_percent(Some(("d1", 1, 3))), 33);
         assert_eq!(batch_done_percent(Some(("d2", 2, 3))), 66);
         assert_eq!(batch_done_percent(Some(("d3", 3, 3))), 100);
+    }
+
+    #[test]
+    fn post_flash_adb_selection_binds_to_expected_device() {
+        let two_devices = vec![
+            AdbDevice {
+                serial: "DEV_A".into(),
+                state: "device".into(),
+                product: String::new(),
+                model: "A".into(),
+                device: String::new(),
+            },
+            AdbDevice {
+                serial: "DEV_B".into(),
+                state: "device".into(),
+                product: String::new(),
+                model: "B".into(),
+                device: String::new(),
+            },
+        ];
+        assert_eq!(
+            select_reconnected_adb_device(&two_devices, Some("DEV_B")).as_deref(),
+            Some("DEV_B")
+        );
+        assert_eq!(
+            select_reconnected_adb_device(&two_devices, Some("DEV_C")),
+            None
+        );
+        assert_eq!(select_reconnected_adb_device(&two_devices, None), None);
+        assert_eq!(
+            select_reconnected_adb_device(&two_devices[..1], None).as_deref(),
+            Some("DEV_A")
+        );
     }
 }
