@@ -380,6 +380,24 @@
 .selftest-detail-header .settings-actions {
   align-self: flex-start;
 }
+.selftest-split-btn {
+  display: inline-flex;
+  align-items: stretch;
+}
+.selftest-split-btn > .selftest-export-primary {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.selftest-split-btn > .selftest-export-caret {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--primary-foreground) 26%, transparent);
+}
+.selftest-split-btn > [data-slot="button"]:focus-visible {
+  position: relative;
+  z-index: 1;
+}
 .selftest-tabs {
   position: sticky;
   top: calc(var(--selftest-panel-pad) * -1);

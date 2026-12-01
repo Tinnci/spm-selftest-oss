@@ -14,6 +14,7 @@ import {
   ClipboardCheck,
   Copy,
   Download,
+  FileSpreadsheet,
   FileText,
   GitCompare,
   Inbox,
@@ -903,6 +904,13 @@ export function SelfTestPage({
         },
       },
       {
+        id: "export-xlsx",
+        label: t("selftest.exportXlsx"),
+        icon: FileSpreadsheet,
+        separator: true,
+        run: () => handleExport(rec.id, "xlsx"),
+      },
+      {
         id: "export-md",
         label: t("selftest.exportMd"),
         icon: Download,
@@ -914,12 +922,6 @@ export function SelfTestPage({
         label: t("selftest.exportJson"),
         icon: Download,
         run: () => handleExport(rec.id, "json"),
-      },
-      {
-        id: "export-xlsx",
-        label: t("selftest.exportXlsx"),
-        icon: Download,
-        run: () => handleExport(rec.id, "xlsx"),
       },
       {
         id: "export-txt4",
@@ -1177,6 +1179,9 @@ export function SelfTestPage({
     saveMeta: () => {
       if (metaDirty && !savingMeta) void saveMetaDraft();
     },
+    exportExcel: () => {
+      if (detail) void handleExport(detail.id, "xlsx");
+    },
     metaDirty: Boolean(metaDirty),
     visibleTabs,
   });
@@ -1190,6 +1195,9 @@ export function SelfTestPage({
     toggleShortcuts: () => setShortcutsOpen(!shortcutsOpen),
     saveMeta: () => {
       if (metaDirty && !savingMeta) void saveMetaDraft();
+    },
+    exportExcel: () => {
+      if (detail) void handleExport(detail.id, "xlsx");
     },
     metaDirty: Boolean(metaDirty),
     visibleTabs,
@@ -1208,6 +1216,16 @@ export function SelfTestPage({
           event.preventDefault();
           actionRef.current.saveMeta();
         }
+        return;
+      }
+      if (
+        meta &&
+        event.key.toLowerCase() === "e" &&
+        !event.shiftKey &&
+        !event.altKey
+      ) {
+        event.preventDefault();
+        actionRef.current.exportExcel();
         return;
       }
       if (meta && event.key === "Enter") {
@@ -1476,55 +1494,67 @@ export function SelfTestPage({
                 <Copy aria-hidden="true" />
                 {t("selftest.copyMarkdown")}
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button variant="outline" size="sm">
-                      <Download aria-hidden="true" />
-                      {t("selftest.exportMenu")}
-                    </Button>
-                  }
-                />
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem
-                    onClick={() => void handleExport(detail.id, "markdown")}
-                  >
-                    {t("selftest.exportMd")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => void handleExport(detail.id, "json")}
-                  >
-                    {t("selftest.exportJson")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => void handleExport(detail.id, "xlsx")}
-                  >
-                    {t("selftest.exportXlsx")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => void handleExport(detail.id, "csv")}
-                  >
-                    {t("selftest.exportCsv")}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  {(
-                    [
-                      ["bom", "selftest.encodingBom"],
-                      ["utf8", "selftest.encodingUtf8"],
-                      ["gbk", "selftest.encodingGbk"],
-                    ] as const
-                  ).map(([encoding, label]) => (
+              <div className="selftest-split-btn">
+                <Button
+                  variant="default"
+                  size="sm"
+                  className="selftest-export-primary"
+                  title={`${t("selftest.exportXlsx")} (Ctrl+E)`}
+                  onClick={() => void handleExport(detail.id, "xlsx")}
+                >
+                  <FileSpreadsheet aria-hidden="true" />
+                  {t("selftest.exportExcelShort")}
+                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        variant="default"
+                        size="icon-sm"
+                        className="selftest-export-caret"
+                        aria-label={t("selftest.exportMore")}
+                        title={t("selftest.exportMore")}
+                      >
+                        <ChevronDown aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                  <DropdownMenuContent align="end">
                     <DropdownMenuItem
-                      key={encoding}
-                      onClick={() =>
-                        void handleExport(detail.id, "txt4", encoding)
-                      }
+                      onClick={() => void handleExport(detail.id, "markdown")}
                     >
-                      {t("selftest.exportTxt4")} · {t(label)}
+                      {t("selftest.exportMd")}
                     </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+                    <DropdownMenuItem
+                      onClick={() => void handleExport(detail.id, "json")}
+                    >
+                      {t("selftest.exportJson")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onClick={() => void handleExport(detail.id, "csv")}
+                    >
+                      {t("selftest.exportCsv")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {(
+                      [
+                        ["bom", "selftest.encodingBom"],
+                        ["utf8", "selftest.encodingUtf8"],
+                        ["gbk", "selftest.encodingGbk"],
+                      ] as const
+                    ).map(([encoding, label]) => (
+                      <DropdownMenuItem
+                        key={encoding}
+                        onClick={() =>
+                          void handleExport(detail.id, "txt4", encoding)
+                        }
+                      >
+                        {t("selftest.exportTxt4")} · {t(label)}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
               <DropdownMenu>
                 <DropdownMenuTrigger
                   render={

@@ -221,13 +221,7 @@ describe("SelfTestPage", () => {
     const user = userEvent.setup();
     await screen.findByRole("heading", { name: summary.name });
     expect(screen.queryByText("internal")).toBeNull();
-    screen.getByRole("button", { name: "导出" }).focus();
-    await user.keyboard("{Enter}");
-    await user.click(
-      await screen.findByRole("menuitem", {
-        name: "导出 Excel 工作簿 (.xlsx)",
-      }),
-    );
+    await user.click(screen.getByRole("button", { name: "导出 Excel" }));
     expect(selfTestExportFile).toHaveBeenCalledWith(
       summary.id,
       "xlsx",
@@ -240,6 +234,23 @@ describe("SelfTestPage", () => {
         drmColumns: ["section", "content"],
       },
     );
+    selfTestExportFile.mockClear();
+    await user.keyboard("{Control>}e{/Control}");
+    expect(selfTestExportFile).toHaveBeenCalledWith(
+      summary.id,
+      "xlsx",
+      "zh-CN",
+      "bom",
+      {
+        filename: "",
+        sheetNames: ["构建信息", "", "", ""],
+        fields: ["gms", "build"],
+        drmColumns: ["section", "content"],
+      },
+    );
+    screen.getByRole("button", { name: "更多导出格式" }).focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menuitem", { name: "导出 Markdown (.md)" });
   });
 
   it("loads the environment and the newest record", async () => {
