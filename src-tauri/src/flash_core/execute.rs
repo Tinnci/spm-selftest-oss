@@ -837,9 +837,9 @@ fn execute_target_with_payload(
                 None
             };
             let rebased = v6_rebase_paths(&raw_xml, mapping)?;
-            let preflight_xml = rewrite_v6_port(&rebased, "COM1")?;
+            let command_xml = v6_reboot(&rebased, params.reset)?;
+            let preflight_xml = rewrite_v6_port(&command_xml, "COM1")?;
             validate_v6(&preflight_xml, "COM1")?;
-            let _ = v6_reboot(&preflight_xml, params.reset)?;
             let port = match params.port {
                 Some(port) if port > 0 => port,
                 _ => {
@@ -868,9 +868,8 @@ fn execute_target_with_payload(
             };
             used_port = Some(port);
             let port_name = format!("COM{port}");
-            let with_port = rewrite_v6_port(&rebased, &port_name)?;
-            validate_v6(&with_port, &port_name)?;
-            let final_xml = v6_reboot(&with_port, params.reset)?;
+            let final_xml = rewrite_v6_port(&command_xml, &port_name)?;
+            validate_v6(&final_xml, &port_name)?;
             let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
             fs::write(&config_path, final_xml).map_err(|error| error.to_string())?;
             emit_event(

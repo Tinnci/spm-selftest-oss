@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use spm_selftest::flash_core::resolve::{v6_reboot, validate_v6};
 use tauri::{AppHandle, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -159,128 +160,6 @@ fn pac_summary(path: &Path) -> Result<String, String> {
         text(564, 1076),
         count
     ))
-}
-
-fn validate_v6(text: &str, port: &str) -> Result<(), String> {
-    use quick_xml::{Reader, events::Event};
-    let mut xml = Reader::from_str(text);
-    let mut stack = Vec::<String>::new();
-    let mut port_ok = None;
-    let mut writes = 0;
-    let mut commands = 0;
-    let mut valid_root = false;
-    loop {
-        let event = xml.read_event().map_err(|error| error.to_string())?;
-        let empty = matches!(event, Event::Empty(_));
-        match event {
-            Event::Start(e) | Event::Empty(e) => {
-                let name = e.name().as_ref().to_owned();
-                let allowed: &[&str] = match stack.last().map(String::as_str) {
-                    None if !valid_root => &["cflashtool-config"],
-                    Some("cflashtool-config") => &["general", "commands"],
-                    Some("general") => &["connect-args", "runtime-parameter", "log-info"],
-                    Some("connect-args") => &[
-                        "flash-xml",
-                        "auth-file",
-                        "cert-file",
-                        "fmc-file",
-                        "fw-file",
-                        "per-device-cert-file",
-                        "da-file",
-                    ],
-                    Some("commands") => &["WRITE-PARTITIONS", "REBOOT"],
-                    Some("WRITE-PARTITIONS") => &["source-file", "flash_list"],
-                    Some("flash_list") => &["pt"],
-                    _ => &[],
-                };
-                if !allowed.contains(&name.as_str()) {
-                    return Err(
-                        "Use a V6 console XML with WRITE-PARTITIONS and optional REBOOT only."
-                            .into(),
-                    );
-                }
-                if name == "cflashtool-config" {
-                    valid_root = true;
-                }
-                if name == "WRITE-PARTITIONS" {
-                    writes += 1;
-                }
-                if name == "commands" {
-                    commands += 1;
-                }
-                let mut local_file = false;
-                let mut existing_file = false;
-                for attr in e.attributes() {
-                    let attr = attr.map_err(|error| error.to_string())?;
-                    let value = attr
-                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
-                        .map_err(|error| error.to_string())?;
-                    if name == "source-file" && attr.key.as_ref() == "file_type" {
-                        local_file = value == "LOCAL_FILE";
-                    }
-                    if name == "source-file" && attr.key.as_ref() == "file_name" {
-                        let source = Path::new(value.as_ref());
-                        existing_file = source.is_absolute() && source.is_file();
-                    }
-                    if name == "connect-args"
-                        && attr.key.as_ref() == "com_port_name"
-                        && port_ok.replace(value.eq_ignore_ascii_case(port)).is_some()
-                    {
-                        return Err("The V6 configuration may select only one COM port.".into());
-                    }
-                }
-                if name == "source-file" && !(local_file && existing_file) {
-                    return Err("The V6 configuration must use a local source file.".into());
-                }
-                if !empty {
-                    stack.push(name);
-                }
-            }
-            Event::End(_) => {
-                stack.pop().ok_or("Unexpected XML close tag.")?;
-            }
-            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    if !valid_root || port_ok != Some(true) || writes != 1 || commands != 1 || !stack.is_empty() {
-        return Err("V6 configuration must contain one WRITE-PARTITIONS command and match the chosen COM port.".into());
-    }
-    Ok(())
-}
-
-fn v6_reboot(config: &str, enabled: bool) -> Result<String, String> {
-    use quick_xml::{
-        Reader, Writer,
-        events::{BytesStart, Event},
-    };
-
-    let mut reader = Reader::from_str(config);
-    let mut writer = Writer::new(Vec::with_capacity(config.len()));
-    loop {
-        let event = reader.read_event().map_err(|error| error.to_string())?;
-        match &event {
-            Event::Empty(tag) if tag.name().as_ref() == "REBOOT" => continue,
-            Event::Start(tag) if tag.name().as_ref() == "REBOOT" => {
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
-                continue;
-            }
-            Event::End(tag) if enabled && tag.name().as_ref() == "commands" => {
-                writer
-                    .write_event(Event::Empty(BytesStart::new("REBOOT")))
-                    .map_err(|error| error.to_string())?;
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-        writer
-            .write_event(event)
-            .map_err(|error| error.to_string())?;
-    }
-    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
 }
 
 fn scatter_files(scatter: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
@@ -759,11 +638,9 @@ pub async fn vendor_flash_run(
             } else {
                 v6_paths(&config, None)?
             };
+            let config = v6_reboot(&config, reset)?;
             validate_v6(&config, &port_name)?;
-            (
-                Some(v6_reboot(&config, reset)?),
-                "MTK V6 · WRITE-PARTITIONS".into(),
-            )
+            (Some(config), "MTK V6 · WRITE-PARTITIONS".into())
         }
         Vendor::Unisoc => {
             firmware =
@@ -913,21 +790,27 @@ mod tests {
     fn v6_accepts_only_the_selected_port_and_write_commands() {
         let path = std::env::temp_dir().join(format!("spm-v6-{}.xml", std::process::id()));
         let source = quick_xml::escape::escape(path.to_string_lossy()).into_owned();
+        let reboot = r#"<REBOOT version="2.0" action="COLD-RESET"/>"#;
         let config = format!(
-            r#"<cflashtool-config><general><connect-args com_port_name="COM5"/></general><commands><WRITE-PARTITIONS><source-file file_type="LOCAL_FILE" file_name="{source}"/><flash_list><pt name="boot"/></flash_list></WRITE-PARTITIONS><REBOOT/></commands></cflashtool-config>"#
+            r#"<cflashtool-config><general><connect-args com_port_name="COM5"/></general><commands><WRITE-PARTITIONS><source-file file_type="LOCAL_FILE" file_name="{source}"/><flash_list><pt name="boot"/></flash_list></WRITE-PARTITIONS>{reboot}</commands></cflashtool-config>"#
         );
         fs::write(&path, &config).unwrap();
         assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_ok());
-        let moved = config
-            .replace("<REBOOT/>", "")
-            .replace("<commands>", "<commands><REBOOT/>");
+        let without_reboot = config.replace(reboot, "");
+        let moved = without_reboot.replace("<commands>", &format!("<commands>{reboot}"));
         assert_eq!(v6_reboot(&moved, true).unwrap(), config);
-        assert_eq!(
-            v6_reboot(&config, false).unwrap(),
-            config.replace("<REBOOT/>", "")
-        );
+        assert_eq!(v6_reboot(&config, false).unwrap(), without_reboot);
+        let generated = v6_reboot(&without_reboot, true).unwrap();
+        assert!(generated.contains(r#"<REBOOT version="1.0" action="WARM-RESET"/>"#));
+        assert!(validate_v6(&generated, "COM5").is_ok());
+        for invalid in [
+            "<REBOOT/>",
+            r#"<REBOOT version="1.0" action="warm-reset"/>"#,
+        ] {
+            assert!(validate_v6(&config.replace(reboot, invalid), "COM5").is_err());
+        }
         assert!(validate_v6(&small_text(&path).unwrap(), "COM7").is_err());
-        fs::write(&path, config.replace("<REBOOT/>", "<ERASE-FLASH/>")).unwrap();
+        fs::write(&path, config.replace(reboot, "<ERASE-FLASH/>")).unwrap();
         assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_err());
         fs::write(&path, config.replace("LOCAL_FILE", "REMOTE_FILE")).unwrap();
         assert!(validate_v6(&small_text(&path).unwrap(), "COM5").is_err());

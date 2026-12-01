@@ -1004,6 +1004,7 @@ pub fn validate_v6(text: &str, port: &str) -> Result<(), String> {
     let mut port_ok = None;
     let mut writes = 0;
     let mut commands = 0;
+    let mut reboots = 0;
     let mut valid_root = false;
     loop {
         let event = xml.read_event().map_err(|error| error.to_string())?;
@@ -1046,11 +1047,33 @@ pub fn validate_v6(text: &str, port: &str) -> Result<(), String> {
                 }
                 let mut local_file = false;
                 let mut existing_file = false;
+                let mut reboot_version = false;
+                let mut reboot_action = false;
                 for attr in e.attributes() {
                     let attr = attr.map_err(|error| error.to_string())?;
                     let value = attr
                         .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                         .map_err(|error| error.to_string())?;
+                    if name == "REBOOT" {
+                        match attr.key.as_ref() {
+                            "version" => {
+                                let version = value.trim();
+                                let decimal = version.strip_prefix(['+', '-']).unwrap_or(version);
+                                reboot_version = decimal.bytes().any(|byte| byte.is_ascii_digit())
+                                    && decimal
+                                        .bytes()
+                                        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                                    && decimal.bytes().filter(|byte| *byte == b'.').count() <= 1;
+                            }
+                            "action" => {
+                                reboot_action = matches!(
+                                    value.as_ref(),
+                                    "DISCONNECT" | "IMMEDIATE" | "WARM-RESET" | "COLD-RESET"
+                                );
+                            }
+                            _ => return Err("Unexpected attribute on V6 REBOOT.".into()),
+                        }
+                    }
                     if name == "source-file" && attr.key.as_ref() == "file_type" {
                         local_file = value == "LOCAL_FILE";
                     }
@@ -1063,6 +1086,12 @@ pub fn validate_v6(text: &str, port: &str) -> Result<(), String> {
                         && port_ok.replace(value.eq_ignore_ascii_case(port)).is_some()
                     {
                         return Err("The V6 configuration may select only one COM port.".into());
+                    }
+                }
+                if name == "REBOOT" {
+                    reboots += 1;
+                    if reboots != 1 || !reboot_version || !reboot_action {
+                        return Err("V6 REBOOT requires one command with a decimal version and a supported uppercase action.".into());
                     }
                 }
                 if name == "source-file" && !(local_file && existing_file) {
@@ -1094,21 +1123,44 @@ pub fn v6_reboot(config: &str, enabled: bool) -> Result<String, String> {
 
     let mut reader = Reader::from_str(config);
     let mut writer = Writer::new(Vec::with_capacity(config.len()));
+    let mut reboot = None;
+    let mut in_commands = false;
     loop {
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match &event {
-            Event::Empty(tag) if tag.name().as_ref() == "REBOOT" => continue,
-            Event::Start(tag) if tag.name().as_ref() == "REBOOT" => {
-                reader
-                    .read_to_end(tag.name())
-                    .map_err(|error| error.to_string())?;
+            Event::Start(tag) if tag.name().as_ref() == "commands" => in_commands = true,
+            Event::Empty(tag) | Event::Start(tag) if tag.name().as_ref() == "REBOOT" => {
+                if !in_commands {
+                    return Err("V6 REBOOT must appear inside <commands>.".into());
+                }
+                if matches!(event, Event::Start(_))
+                    && !reader
+                        .read_text(tag.name())
+                        .map_err(|error| error.to_string())?
+                        .trim()
+                        .is_empty()
+                {
+                    return Err("V6 REBOOT cannot contain content.".into());
+                }
+                if enabled && reboot.replace(tag.to_owned()).is_some() {
+                    return Err("The V6 configuration may contain only one REBOOT command.".into());
+                }
                 continue;
             }
-            Event::End(tag) if enabled && tag.name().as_ref() == "commands" => {
-                writer
-                    .write_event(Event::Empty(BytesStart::new("REBOOT")))
-                    .map_err(|error| error.to_string())?;
+            Event::End(tag) if tag.name().as_ref() == "commands" => {
+                in_commands = false;
+                if enabled {
+                    let mut command = reboot.take().unwrap_or_else(|| BytesStart::new("REBOOT"));
+                    if command.attributes().next().is_none() {
+                        command.push_attribute(("version", "1.0"));
+                        command.push_attribute(("action", "WARM-RESET"));
+                    }
+                    writer
+                        .write_event(Event::Empty(command))
+                        .map_err(|error| error.to_string())?;
+                }
             }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
             Event::Eof => break,
             _ => {}
         }
