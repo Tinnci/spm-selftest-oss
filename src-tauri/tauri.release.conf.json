@@ -1,6 +1,17 @@
 {
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "resources": {
+      "../.agents/skills/spm-selftest-cli/SKILL.md": "skills/spm-selftest-cli/SKILL.md",
+      "staged-cli/*": "bin/"
+    },
+    "windows": {
+      "nsis": {
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true,
+        "installerHooks": "./windows/hooks.nsh"
+      }
+    }
   }
 }

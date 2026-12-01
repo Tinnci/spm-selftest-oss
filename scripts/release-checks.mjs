@@ -340,3 +340,52 @@ test("release workflow embeds pinned CPython 3.13.17 on Windows", () => {
   assert.match(cutRelease, /skip_ci_check/);
   assert.match(cutRelease, /--workflow ci\.yml/);
 });
+
+test("release installer bundles spm-selftest-cli and opt-in agent skill hook", () => {
+  const releaseConf = JSON.parse(
+    readFileSync(
+      new URL("../src-tauri/tauri.release.conf.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  assert.equal(
+    releaseConf.bundle.resources["../.agents/skills/spm-selftest-cli/SKILL.md"],
+    "skills/spm-selftest-cli/SKILL.md",
+  );
+  assert.equal(releaseConf.bundle.resources["staged-cli/*"], "bin/");
+  assert.equal(
+    releaseConf.bundle.windows.nsis.installerHooks,
+    "./windows/hooks.nsh",
+  );
+  assert.deepEqual(releaseConf.bundle.windows.nsis.languages, [
+    "SimpChinese",
+    "English",
+  ]);
+  assert.equal(releaseConf.bundle.windows.nsis.displayLanguageSelector, true);
+
+  const hooksBytes = readFileSync(
+    new URL("../src-tauri/windows/hooks.nsh", import.meta.url),
+  );
+  assert.equal(hooksBytes[0], 0xef);
+  assert.equal(hooksBytes[1], 0xbb);
+  assert.equal(hooksBytes[2], 0xbf);
+  const hooks = hooksBytes.toString("utf8");
+  assert.match(hooks, /LangString SPM_AGENT_PROMPT \$\{LANG_ENGLISH\}/);
+  assert.match(hooks, /LangString SPM_AGENT_PROMPT \$\{LANG_SIMPCHINESE\}/);
+  assert.match(hooks, /\$\(SPM_AGENT_PROMPT\)/);
+  assert.match(hooks, /!macro NSIS_HOOK_POSTINSTALL/);
+  assert.match(hooks, /!macro NSIS_HOOK_POSTUNINSTALL/);
+  assert.match(hooks, /IfSilent/);
+  assert.match(hooks, /MB_YESNO/);
+  assert.match(hooks, /spm-selftest-cli/);
+  assert.match(hooks, /GetEnvironmentVariable\('Path','User'\)/);
+
+  const workflow = readFileSync(
+    new URL("../.github/workflows/release.yml", import.meta.url),
+    "utf8",
+  );
+  const stageIdx = workflow.indexOf("src-tauri/staged-cli");
+  const tauriActionIdx = workflow.indexOf("tauri-apps/tauri-action");
+  assert.ok(stageIdx > 0);
+  assert.ok(tauriActionIdx > stageIdx);
+});

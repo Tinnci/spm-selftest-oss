@@ -13,6 +13,7 @@ import App from "../src/App";
 import { DirectFlashDialog } from "../src/components/direct-flash-dialog";
 import { call } from "../src/api/transport";
 import { setLanguage } from "../src/i18n";
+import { formatTransferStats } from "../src/selftest/flash-i18n";
 import { setTheme } from "../src/theme";
 
 vi.mock("../src/api/transport", () => ({
@@ -1302,5 +1303,11 @@ describe("Direct version flashing", () => {
     await screen.findByText(
       /ADB reconnected \(DEV12345 · booted · DEMO_BUILD_V1\)/,
     );
+  });
+
+  it("formats transfer speed and ETA cleanly", () => {
+    expect(formatTransferStats(40_265_318, 102)).toBe("38.4 MB/s · ~1m 42s");
+    expect(formatTransferStats(524_288, 12)).toBe("512 KB/s · ~12s");
+    expect(formatTransferStats(null, null)).toBe("");
   });
 });

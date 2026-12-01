@@ -83,6 +83,10 @@ pub struct FlashProgressEvent {
     pub target_id: Option<String>,
     pub target_index: Option<usize>,
     pub target_total: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_per_sec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eta_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

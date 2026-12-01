@@ -888,6 +888,19 @@ fn build_bundle_resolution(
 }
 
 pub fn extract_zip_safely(archive_path: &Path, dest: &Path) -> Result<(), String> {
+    extract_zip_safely_with_progress(archive_path, dest, |_, _| {})
+}
+
+pub fn extract_zip_safely_with_progress<F>(
+    archive_path: &Path,
+    dest: &Path,
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
+    use std::io::{Read, Write};
+
     let file = File::open(archive_path).map_err(|error| error.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
     if archive.is_empty() {
@@ -910,6 +923,8 @@ pub fn extract_zip_safely(archive_path: &Path, dest: &Path) -> Result<(), String
         }
     }
     fs::create_dir_all(dest).map_err(|error| error.to_string())?;
+    let mut extracted_bytes = 0_u64;
+    let mut buffer = vec![0_u8; 4 * 1024 * 1024];
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         if entry
@@ -935,7 +950,16 @@ pub fn extract_zip_safely(archive_path: &Path, dest: &Path) -> Result<(), String
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }
             let mut out = File::create(&target).map_err(|error| error.to_string())?;
-            std::io::copy(&mut entry, &mut out).map_err(|error| error.to_string())?;
+            loop {
+                let count = entry.read(&mut buffer).map_err(|error| error.to_string())?;
+                if count == 0 {
+                    break;
+                }
+                out.write_all(&buffer[..count])
+                    .map_err(|error| error.to_string())?;
+                extracted_bytes = extracted_bytes.saturating_add(count as u64);
+                on_progress(extracted_bytes, total_bytes);
+            }
         }
     }
     Ok(())

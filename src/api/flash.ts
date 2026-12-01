@@ -12,6 +12,8 @@ export type FirmwareDownloadProgress = {
   bytes: number;
   total: number;
   phase?: FirmwareDownloadPhase;
+  bytesPerSec?: number | null;
+  etaSeconds?: number | null;
 };
 export type FirmwareDownloadStage =
   "open" | "stat" | "read" | "write" | "verify" | "rename";
@@ -216,6 +218,8 @@ export type FlashProgressEvent = {
   targetId?: string | null;
   targetIndex?: number | null;
   targetTotal?: number | null;
+  bytesPerSec?: number | null;
+  etaSeconds?: number | null;
 };
 
 export type BatchTargetSpec = {

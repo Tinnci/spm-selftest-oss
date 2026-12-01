@@ -10,7 +10,7 @@ use crate::{self_test, soc};
 use super::cache::{self, CacheEntry, CacheLogEvent};
 use super::ports::{list_com_ports, wait_for_com_port};
 use super::resolve::{
-    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, extract_zip_safely,
+    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, extract_zip_safely_with_progress,
     find_mtk_companion_files, is_token, normalize_path, parse_scatter_summary, resolve_adb,
     resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port, small_text_file,
     stage_research_tool, v5_config, v6_rebase_paths, v6_reboot, validate_fastboot_images,
@@ -55,6 +55,44 @@ impl Drop for StagingDir {
     }
 }
 
+fn compute_transfer_stats(done: u64, total: u64, started: Instant) -> (Option<u64>, Option<u64>) {
+    let elapsed = started.elapsed().as_secs_f64();
+    if elapsed < 0.05 || done == 0 {
+        return (None, None);
+    }
+    let rate = (done as f64 / elapsed).round() as u64;
+    if rate == 0 {
+        return (None, None);
+    }
+    let eta = if total > done {
+        Some(((total - done) as f64 / rate as f64).round() as u64)
+    } else {
+        Some(0)
+    };
+    (Some(rate), eta)
+}
+
+fn emit_transfer_event(
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+    stage: FlashStage,
+    message: String,
+    percent: Option<u8>,
+    bytes_per_sec: Option<u64>,
+    eta_seconds: Option<u64>,
+) {
+    on_progress(FlashProgressEvent {
+        stage,
+        message,
+        percent,
+        log_line: None,
+        target_id: None,
+        target_index: None,
+        target_total: None,
+        bytes_per_sec,
+        eta_seconds,
+    });
+}
+
 fn emit_event(
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
     stage: FlashStage,
@@ -71,6 +109,8 @@ fn emit_event(
         target_id: ctx.map(|(id, _, _)| id.to_owned()),
         target_index: ctx.map(|(_, idx, _)| idx),
         target_total: ctx.map(|(_, _, total)| total),
+        bytes_per_sec: None,
+        eta_seconds: None,
     });
 }
 
@@ -241,6 +281,7 @@ fn copy_file_with_progress(
     let mut buffer = vec![0_u8; 4 * 1024 * 1024];
     let mut copied = 0_u64;
     let mut last_percent = 255_u8;
+    let started = Instant::now();
     loop {
         let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
         if count == 0 {
@@ -254,13 +295,14 @@ fn copy_file_with_progress(
             let percent = ratio.min(100) as u8;
             if percent != last_percent && (percent.is_multiple_of(5) || percent == 100) {
                 last_percent = percent;
-                emit_event(
+                let (bytes_per_sec, eta_seconds) = compute_transfer_stats(copied, total, started);
+                emit_transfer_event(
                     on_progress,
                     FlashStage::Staging,
                     format!("Staging {} ({percent}%)", source.display()),
                     Some(percent),
-                    None,
-                    None,
+                    bytes_per_sec,
+                    eta_seconds,
                 );
             }
         }
@@ -624,7 +666,30 @@ fn prepare_local_payload(
             let _input_lease = cache::protect_path(&local_root);
             let (root, partial_guard) = cache::prepare_partial_dir(&key, size.saturating_mul(2))?;
             let payload_dir = partial_guard.path().join("payload");
-            extract_zip_safely(&local_root, &payload_dir)?;
+            let mut last_pct = 255_u8;
+            let mut last_tick = started;
+            extract_zip_safely_with_progress(&local_root, &payload_dir, |done, total| {
+                let pct = done
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .map(|r| r.min(100) as u8)
+                    .unwrap_or(0);
+                if (pct != last_pct && (pct.is_multiple_of(5) || pct == 100))
+                    || last_tick.elapsed() >= Duration::from_millis(500)
+                {
+                    last_pct = pct;
+                    last_tick = Instant::now();
+                    let (rate, eta) = compute_transfer_stats(done, total, started);
+                    emit_transfer_event(
+                        on_progress,
+                        FlashStage::Extracting,
+                        format!("Extracting firmware archive ({pct}%)…"),
+                        Some(pct),
+                        rate,
+                        eta,
+                    );
+                }
+            })?;
             let cached_bytes = cache::dir_size_bytes(&payload_dir);
             let file_name = local_root
                 .file_name()
@@ -665,7 +730,31 @@ fn prepare_local_payload(
             None,
         );
         let extracted = staging.path().join("extracted");
-        extract_zip_safely(&local_root, &extracted)?;
+        let extract_started = Instant::now();
+        let mut last_pct = 255_u8;
+        let mut last_tick = extract_started;
+        extract_zip_safely_with_progress(&local_root, &extracted, |done, total| {
+            let pct = done
+                .saturating_mul(100)
+                .checked_div(total)
+                .map(|r| r.min(100) as u8)
+                .unwrap_or(0);
+            if (pct != last_pct && (pct.is_multiple_of(5) || pct == 100))
+                || last_tick.elapsed() >= Duration::from_millis(500)
+            {
+                last_pct = pct;
+                last_tick = Instant::now();
+                let (rate, eta) = compute_transfer_stats(done, total, extract_started);
+                emit_transfer_event(
+                    on_progress,
+                    FlashStage::Extracting,
+                    format!("Extracting firmware archive ({pct}%)…"),
+                    Some(pct),
+                    rate,
+                    eta,
+                );
+            }
+        })?;
         local_root = extracted;
     }
 

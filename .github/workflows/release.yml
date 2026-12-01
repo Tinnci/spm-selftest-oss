@@ -241,6 +241,25 @@ jobs:
           node scripts/fetch-embed-python.mjs "$arch" "$dest"
           echo "SPM_EMBEDDED_PYTHON_ZIP=$dest" >> "$GITHUB_ENV"
 
+      - name: Build and stage spm-selftest-cli
+        shell: bash
+        env:
+          RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
+          SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
+          SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
+          SPM_FIRMWARE_PYTHON: ${{ vars.SPM_FIRMWARE_PYTHON }}
+          SPM_FIRMWARE_DOWNLOAD_FOLDERS: ${{ vars.SPM_FIRMWARE_DOWNLOAD_FOLDERS }}
+        run: |
+          cargo build --release --locked --manifest-path src-tauri/Cargo.toml --bin spm-selftest-cli
+          mkdir -p src-tauri/staged-cli
+          ext=""
+          if [ "${RUNNER_OS}" = "Windows" ]; then
+            ext=".exe"
+          fi
+          cp "src-tauri/target/release/spm-selftest-cli${ext}" "src-tauri/staged-cli/spm-selftest-cli${ext}"
+
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f
         env:
           GITHUB_TOKEN: ${{ github.token }}

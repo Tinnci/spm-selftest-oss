@@ -41,6 +41,7 @@ import { t, type Language } from "@/i18n";
 import {
   compactPath,
   formatDownloadPhase,
+  formatTransferStats,
   localizeFlashText,
 } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
@@ -987,6 +988,13 @@ export function DirectFlashDialog({
                   <span className="font-mono text-muted-foreground">
                     {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
                     {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
+                    {(() => {
+                      const stats = formatTransferStats(
+                        downloadProgress.bytesPerSec,
+                        downloadProgress.etaSeconds,
+                      );
+                      return stats ? ` · ${stats}` : "";
+                    })()}
                   </span>
                 )}
             </div>
@@ -1122,12 +1130,25 @@ export function DirectFlashDialog({
     <>
       {stageEvent && (
         <div className="grid gap-1 text-sm">
-          <p role="status">
-            {stageEvent.targetIndex && stageEvent.targetTotal
-              ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
-              : ""}
-            {localizeFlashText(stageEvent.message)}
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p role="status">
+              {stageEvent.targetIndex && stageEvent.targetTotal
+                ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
+                : ""}
+              {localizeFlashText(stageEvent.message)}
+            </p>
+            {(() => {
+              const stats = formatTransferStats(
+                stageEvent.bytesPerSec,
+                stageEvent.etaSeconds,
+              );
+              return stats ? (
+                <span className="font-mono text-xs text-muted-foreground">
+                  {stats}
+                </span>
+              ) : null;
+            })()}
+          </div>
           {stageEvent.percent !== null && (
             <Progress value={stageEvent.percent} />
           )}

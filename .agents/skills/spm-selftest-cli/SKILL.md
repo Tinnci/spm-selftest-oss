@@ -12,7 +12,7 @@ Use this skill when automating Android device inspection, IR/MR/SMR/LR self-test
 ## Binary Discovery
 
 Locate the CLI binary in this order:
-1. `spm-selftest-cli` on `PATH` (or inside an extracted portable release folder, which also includes `skills/spm-selftest-cli/SKILL.md` for opt-in installation).
+1. `spm-selftest-cli` on `PATH` (or inside an extracted portable release folder, which also includes `skills/spm-selftest-cli/SKILL.md` for opt-in installation). On Windows, the NSIS setup installer also offers an opt-in prompt to add `$INSTDIR\bin\spm-selftest-cli.exe` to user `PATH` and install `SKILL.md` to `%USERPROFILE%\.agents\skills\spm-selftest-cli\SKILL.md` (silently refreshed on auto-updates if already installed, and cleaned up on uninstall).
 2. `src-tauri/target/release/spm-selftest-cli.exe` (or `spm-selftest-cli` on Linux/macOS).
 3. `src-tauri/target/debug/spm-selftest-cli.exe` (or `spm-selftest-cli` on Linux/macOS).
 4. If missing in a source checkout, build it with:
@@ -23,9 +23,9 @@ npm run cli:build
 
 ## Agent Safety & Execution Rules
 
-1. **Always pass `--json`** so output and argument errors are structured (`stderr` receives JSON errors and NDJSON flash progress events; `stdout` remains clean final JSON).
+1. **Always pass `--json`** so output and argument errors are structured (`stderr` receives JSON errors and NDJSON flash progress events with optional `bytesPerSec` and `etaSeconds` during staging/extraction; `stdout` remains clean final JSON).
 2. **Always run `doctor --json` first** to confirm `adb` availability (`exit 0`, no `error`) and connected device serials.
-3. **Always run `flash "<PATH>" --dry-run --json` before flashing** to inspect `engine_available`, `candidates`, `targets`, and `mode_plan`.
+3. **Always run `flash "<PATH>" --dry-run --json` before flashing** to inspect `engine_available`, `candidates`, `targets`, `mode_plan`, `storageSummary`, and `v6RebootAction`.
 4. **Never pass `--yes` to `flash` without explicit user authorization for that specific firmware and target device.** Always pass an explicit `--serial`, `--fastboot-serial`, or `--port`.
 5. **Never pass `--force` to `export`** unless the user explicitly asks to bypass the SPM review gate.
 6. **Parse exit codes strictly:**
@@ -41,6 +41,7 @@ npm run cli:build
 
 ```bash
 spm-selftest-cli doctor --json
+spm-selftest-cli capabilities --json
 ```
 
 ### 2. Safe Direct Flash
@@ -81,6 +82,7 @@ spm-selftest-cli capture --serial <SN> --type ir|mr|smr|lr \
 
 spm-selftest-cli list [--type ir|mr|smr|lr] [--result pass|warn|error] [--model <NAME>] --json
 spm-selftest-cli diff <LEFT_ID> <RIGHT_ID> --json
+spm-selftest-cli rename <ID> <NEW_NAME> --json
 spm-selftest-cli launcher --serial <SN> [--adb <PATH>] --json
 ```
 
@@ -110,6 +112,6 @@ When `flash --dry-run --json` reports `engine_available: false`, run `spm-selfte
 Return a concise summary containing:
 - Command executed and exit code
 - Target device serial or COM port
-- Record ID or flash result (`resolved_file`, `engine`, `verified`, `port`)
+- Record ID or flash result (`resolved_file`, `engine`, `verified`, `processExitCode`, `writeConfirmation`, `adbReconnect`, `adbBootCompleted`, `adbBuildId`, `port`)
 - Any blocking compliance checks, warnings, or missing-engine hints
 - Output artifact or flash log path

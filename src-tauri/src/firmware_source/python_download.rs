@@ -38,12 +38,16 @@ pub struct FirmwarePathRoute {
     pub suggested_root: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadProgress {
     bytes: u64,
     total: u64,
     #[serde(default)]
     phase: Option<String>,
+    #[serde(default, rename = "bytesPerSec")]
+    bytes_per_sec: Option<u64>,
+    #[serde(default, rename = "etaSeconds")]
+    eta_seconds: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -557,6 +561,8 @@ pub async fn download_firmware(
                 bytes: 0,
                 total: 0,
                 phase: Some("checking_source".into()),
+                bytes_per_sec: None,
+                eta_seconds: None,
             });
             let stat_started = Instant::now();
             let stat = stat_remote(python.clone(), source.clone()).await?;
@@ -583,6 +589,8 @@ pub async fn download_firmware(
                     bytes: hit.source_size,
                     total: hit.source_size,
                     phase: Some("cache_hit".into()),
+                    bytes_per_sec: None,
+                    eta_seconds: None,
                 });
                 return Ok(Some(DownloadedFirmware {
                     path: hit.payload_path,
@@ -612,6 +620,8 @@ pub async fn download_firmware(
                 bytes: result.bytes,
                 total: result.bytes,
                 phase: Some("saving_cache".into()),
+                bytes_per_sec: None,
+                eta_seconds: None,
             });
             let now = cache::now_iso();
             let committed = cache::commit_entry(
@@ -1026,4 +1036,19 @@ fn extracts_embedded_python_zip_into_versioned_dir_and_reuses_ready_marker() {
     let exe2 = extract_embedded_python_in(&base, &zip_bytes, "3.13.17").unwrap();
     assert_eq!(exe1, exe2);
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn download_progress_deserializes_optional_speed_and_eta() {
+    let with_stats: DownloadProgress = serde_json::from_str(
+        r#"{"bytes":1024,"total":4096,"phase":"downloading","bytesPerSec":40265318,"etaSeconds":75}"#,
+    )
+    .unwrap();
+    assert_eq!(with_stats.bytes_per_sec, Some(40_265_318));
+    assert_eq!(with_stats.eta_seconds, Some(75));
+
+    let without_stats: DownloadProgress =
+        serde_json::from_str(r#"{"bytes":512,"total":4096,"phase":"verifying"}"#).unwrap();
+    assert_eq!(without_stats.bytes_per_sec, None);
+    assert_eq!(without_stats.eta_seconds, None);
 }

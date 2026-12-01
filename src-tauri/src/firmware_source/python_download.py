@@ -4,8 +4,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import sys
 import tempfile
+import threading
+import time
 
 
 def emit(kind, **fields):
@@ -72,6 +75,35 @@ def stat_only(source):
         kernel.CloseHandle(handle)
 
 
+def progress_stats(done, total, started, last_t, last_done, ema_rate):
+    now = time.monotonic()
+    dt = now - last_t
+    delta = done - last_done
+    if dt > 0.05 and delta > 0:
+        inst = delta / dt
+        ema_rate = inst if ema_rate is None else (0.35 * inst + 0.65 * ema_rate)
+    elif ema_rate is None:
+        elapsed = now - started
+        if elapsed > 0.05 and done > 0:
+            ema_rate = done / elapsed
+    rate = int(ema_rate) if ema_rate and ema_rate > 0 else None
+    eta = None
+    if rate and total > done:
+        eta = int(round((total - done) / rate))
+    elif total == done:
+        eta = 0
+    return now, done, ema_rate, rate, eta
+
+
+def emit_progress(phase, done, total, rate, eta):
+    fields = {"phase": phase, "bytes": done, "total": total}
+    if rate is not None:
+        fields["bytesPerSec"] = rate
+    if eta is not None:
+        fields["etaSeconds"] = eta
+    emit("progress", **fields)
+
+
 def download(source, target):
     generic_read, share_all, open_existing, normal_file = 0x80000000, 7, 3, 128
     handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, normal_file, None)
@@ -83,12 +115,13 @@ def download(source, target):
         if total <= 0:
             raise StageError("stat", "The firmware file is empty.")
         emit("progress", phase="downloading", bytes=0, total=total)
-        buffer = c.create_string_buffer(8 * 1024 * 1024)
-        view = memoryview(buffer).cast("B")
-        received = w.DWORD()
         digest = hashlib.sha256()
         written = 0
-        step = 32 * 1024 * 1024
+        step = 16 * 1024 * 1024
+        started = time.monotonic()
+        last_t = started
+        last_done = 0
+        ema_rate = None
         try:
             staging_ctx = tempfile.TemporaryDirectory(prefix=".spm-download-", dir=target.parent)
         except OSError as error:
@@ -99,37 +132,103 @@ def download(source, target):
                 output = part.open("xb")
             except OSError as error:
                 raise StageError("write", str(error), getattr(error, "winerror", None)) from error
-            with output:
-                while True:
-                    checked(kernel.ReadFile(handle, buffer, len(buffer), c.byref(received), None), "read")
-                    if received.value == 0:
-                        break
-                    chunk = view[:received.value]
-                    before = written
-                    written += len(chunk)
-                    if written > total:
-                        raise StageError("read", "The source grew during the download.")
+            chunks = queue.Queue(maxsize=4)
+            stop_event = threading.Event()
+            reader_error = [None]
+
+            def reader_worker():
+                buf = c.create_string_buffer(8 * 1024 * 1024)
+                view = memoryview(buf).cast("B")
+                received = w.DWORD()
+                try:
+                    while not stop_event.is_set():
+                        checked(kernel.ReadFile(handle, buf, len(buf), c.byref(received), None), "read")
+                        if received.value == 0:
+                            break
+                        data = bytes(view[:received.value])
+                        while not stop_event.is_set():
+                            try:
+                                chunks.put(data, timeout=0.1)
+                                break
+                            except queue.Full:
+                                continue
+                except StageError as error:
+                    reader_error[0] = error
+                except (OSError, ValueError) as error:
+                    reader_error[0] = StageError("read", str(error), getattr(error, "winerror", None))
+                finally:
+                    while True:
+                        try:
+                            chunks.put(None, timeout=0.1)
+                            break
+                        except queue.Full:
+                            if stop_event.is_set():
+                                break
+
+            reader = threading.Thread(target=reader_worker, daemon=True)
+            reader.start()
+            try:
+                with output:
+                    while True:
+                        chunk = chunks.get()
+                        if chunk is None:
+                            break
+                        before = written
+                        written += len(chunk)
+                        if written > total:
+                            raise StageError("read", "The source grew during the download.")
+                        try:
+                            wrote = output.write(chunk)
+                        except OSError as error:
+                            raise StageError("write", str(error), getattr(error, "winerror", None)) from error
+                        if wrote != len(chunk):
+                            raise StageError("write", "Incomplete write to the local firmware file.")
+                        digest.update(chunk)
+                        now = time.monotonic()
+                        if written // step != before // step or (now - last_t) >= 0.5 or written == total:
+                            last_t, last_done, ema_rate, rate, eta = progress_stats(
+                                written, total, started, last_t, last_done, ema_rate
+                            )
+                            emit_progress("downloading", written, total, rate, eta)
                     try:
-                        wrote = output.write(chunk)
+                        output.flush()
+                        os.fsync(output.fileno())
                     except OSError as error:
                         raise StageError("write", str(error), getattr(error, "winerror", None)) from error
-                    if wrote != len(chunk):
-                        raise StageError("write", "Incomplete write to the local firmware file.")
-                    digest.update(chunk)
-                    if written // step != before // step or written == total:
-                        emit("progress", phase="downloading", bytes=written, total=total)
-                try:
-                    output.flush()
-                    os.fsync(output.fileno())
-                except OSError as error:
-                    raise StageError("write", str(error), getattr(error, "winerror", None)) from error
+            except BaseException:
+                stop_event.set()
+                reader.join(timeout=2.0)
+                raise
+            reader.join()
+            if reader_error[0] is not None:
+                raise reader_error[0]
             if written != total or source_state(handle) != initial:
                 raise StageError("read", "The source changed or ended early during the download.")
             expected = digest.hexdigest()
-            emit("progress", phase="verifying", bytes=written, total=total)
+            v_started = time.monotonic()
+            v_last_t = v_started
+            v_last_done = 0
+            v_ema = None
+            v_done = 0
+            v_step = 32 * 1024 * 1024
+            emit("progress", phase="verifying", bytes=0, total=total)
             try:
+                disk_hash = hashlib.sha256()
                 with part.open("rb") as saved:
-                    disk_digest = hashlib.file_digest(saved, "sha256").hexdigest()
+                    while True:
+                        block = saved.read(8 * 1024 * 1024)
+                        if not block:
+                            break
+                        disk_hash.update(block)
+                        v_before = v_done
+                        v_done += len(block)
+                        now = time.monotonic()
+                        if v_done // v_step != v_before // v_step or (now - v_last_t) >= 0.5 or v_done == total:
+                            v_last_t, v_last_done, v_ema, v_rate, v_eta = progress_stats(
+                                v_done, total, v_started, v_last_t, v_last_done, v_ema
+                            )
+                            emit_progress("verifying", v_done, total, v_rate, v_eta)
+                disk_digest = disk_hash.hexdigest()
                 saved_size = part.stat().st_size
             except OSError as error:
                 raise StageError("verify", str(error), getattr(error, "winerror", None)) from error

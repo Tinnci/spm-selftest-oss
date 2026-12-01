@@ -39,6 +39,10 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    Capabilities {
+        #[arg(long)]
+        json: bool,
+    },
     Capture {
         #[arg(long)]
         serial: String,
@@ -341,6 +345,44 @@ fn run() -> ExitCode {
                     }
                 }
                 ExitCode::from(code)
+            }
+        }
+        Commands::Capabilities { json } => {
+            let payload = serde_json::json!({
+                "schemaVersion": 1,
+                "cliVersion": env!("CARGO_PKG_VERSION"),
+                "engines": ["unisoc", "mtk_v5", "mtk_v6", "fastboot"],
+                "exitCodes": {
+                    "ok": EXIT_OK,
+                    "env": EXIT_ENV,
+                    "execution": EXIT_CAPTURE,
+                    "complianceOrGate": EXIT_BLOCKED,
+                    "usageOrAmbiguous": EXIT_USAGE
+                },
+                "commands": [
+                    "doctor",
+                    "capabilities",
+                    "capture",
+                    "list",
+                    "diff",
+                    "rename",
+                    "review",
+                    "export",
+                    "backup",
+                    "import",
+                    "launcher",
+                    "flash",
+                    "flash-history",
+                    "tools"
+                ]
+            });
+            if json {
+                print_json(&payload)
+            } else {
+                println!("schema=1 cli={}", env!("CARGO_PKG_VERSION"));
+                println!("engines=unisoc,mtk_v5,mtk_v6,fastboot");
+                println!("exit_codes=0:ok,2:env,3:execution,4:gate,5:usage");
+                ExitCode::from(EXIT_OK)
             }
         }
         Commands::Capture {
@@ -687,10 +729,20 @@ fn run() -> ExitCode {
             };
             if dry_run {
                 let discovery = discover_targets(Some(&resolved));
+                let storage_summary = spm_selftest::flash_core::resolve::package_storage_summary(
+                    &resolved,
+                    desktop.as_deref(),
+                    false,
+                );
+                let v6_reboot_action = spm_selftest::flash_core::resolve::v6_reboot_action_note(
+                    &resolved, !no_reset, false,
+                );
                 if json {
                     return print_json(&serde_json::json!({
                         "firmware": resolved,
                         "discovery": discovery,
+                        "storageSummary": storage_summary,
+                        "v6RebootAction": v6_reboot_action,
                     }));
                 }
                 println!(
@@ -704,6 +756,12 @@ fn run() -> ExitCode {
                 );
                 if let Some(summary) = resolved.summary {
                     println!("summary={summary}");
+                }
+                if let Some(storage) = storage_summary {
+                    println!("storage={storage}");
+                }
+                if let Some(reboot_note) = v6_reboot_action {
+                    println!("v6_reboot={reboot_note}");
                 }
                 for item in resolved.candidates {
                     println!("candidate={} ({:?})", item.relative_path, item.engine);
@@ -989,4 +1047,96 @@ fn run() -> ExitCode {
 
 fn main() -> ExitCode {
     run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn skill_doc_matches_cli_commands_and_exit_codes() {
+        let skill_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../.agents/skills/spm-selftest-cli/SKILL.md");
+        let skill = std::fs::read_to_string(&skill_path).expect("read SKILL.md");
+        for sub in Cli::command().get_subcommands() {
+            let name = sub.get_name();
+            if name == "help" {
+                continue;
+            }
+            assert!(
+                skill.contains(name),
+                "SKILL.md is missing CLI subcommand '{name}'"
+            );
+        }
+        for required in [
+            "`0`",
+            "`2`",
+            "`3`",
+            "`4`",
+            "`5`",
+            "--json",
+            "--dry-run",
+            "storageSummary",
+            "v6RebootAction",
+            "processExitCode",
+            "writeConfirmation",
+            "adbReconnect",
+            "adbBootCompleted",
+            "adbBuildId",
+            "bytesPerSec",
+            "etaSeconds",
+        ] {
+            assert!(
+                skill.contains(required),
+                "SKILL.md is missing documented contract token '{required}'"
+            );
+        }
+
+        for argv in [
+            vec!["spm-selftest-cli", "doctor", "--json"],
+            vec!["spm-selftest-cli", "capabilities", "--json"],
+            vec![
+                "spm-selftest-cli",
+                "flash",
+                "demo.pac",
+                "--dry-run",
+                "--json",
+            ],
+            vec![
+                "spm-selftest-cli",
+                "flash-history",
+                "--limit",
+                "20",
+                "--json",
+            ],
+            vec!["spm-selftest-cli", "tools", "--scan", "--json"],
+            vec![
+                "spm-selftest-cli",
+                "capture",
+                "--serial",
+                "SN1",
+                "--type",
+                "ir",
+                "--json",
+            ],
+            vec!["spm-selftest-cli", "list", "--json"],
+            vec!["spm-selftest-cli", "rename", "ID1", "NEW_NAME", "--json"],
+            vec!["spm-selftest-cli", "review", "ID1", "--json"],
+            vec![
+                "spm-selftest-cli",
+                "export",
+                "ID1",
+                "--format",
+                "md",
+                "--json",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&argv).is_ok(),
+                "Failed to parse documented CLI invocation: {:?}",
+                argv
+            );
+        }
+    }
 }

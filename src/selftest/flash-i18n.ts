@@ -291,3 +291,28 @@ export function formatDownloadPhase(
           });
   }
 }
+
+export function formatTransferStats(
+  bytesPerSec?: number | null,
+  etaSeconds?: number | null,
+): string {
+  const parts: string[] = [];
+  if (bytesPerSec && bytesPerSec > 0) {
+    if (bytesPerSec >= 1024 * 1024) {
+      parts.push(`${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`);
+    } else {
+      parts.push(`${Math.max(1, Math.round(bytesPerSec / 1024))} KB/s`);
+    }
+  }
+  if (etaSeconds !== null && etaSeconds !== undefined && etaSeconds >= 0) {
+    const rounded = Math.round(etaSeconds);
+    if (rounded >= 60) {
+      const mins = Math.floor(rounded / 60);
+      const secs = rounded % 60;
+      parts.push(`~${mins}m ${secs}s`);
+    } else {
+      parts.push(`~${rounded}s`);
+    }
+  }
+  return parts.join(" · ");
+}
