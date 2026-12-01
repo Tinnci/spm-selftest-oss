@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   BookOpen,
@@ -13,6 +13,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { BrandMark } from "@/components/brand-mark";
 import { WindowControls } from "@/components/window-controls";
 import { ContextMenuProvider } from "@/components/context-menu";
@@ -61,6 +62,42 @@ function AppShell() {
     "backup" | "firmware" | "tool" | null
   >(null);
   const update = useDesktopUpdate();
+  const activeWorkRef = useRef(false);
+  activeWorkRef.current = busy || flashingBusy;
+
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!activeWorkRef.current) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    let unlisten: (() => void) | undefined;
+    let active = true;
+    if (desktop()) {
+      void import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) => {
+          const win = getCurrentWindow();
+          return win.onCloseRequested((event) => {
+            if (!activeWorkRef.current) return;
+            event.preventDefault();
+            if (window.confirm(t("app.confirmCloseBusy"))) {
+              void win.destroy();
+            }
+          });
+        })
+        .then((fn) => {
+          if (active) unlisten = fn;
+          else fn();
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      unlisten?.();
+    };
+  }, []);
 
   const updatePreferences = useCallback(
     (changes: Parameters<typeof savePreferences>[0]) => {
@@ -331,12 +368,20 @@ function AppShell() {
               aria-pressed={view === "flash"}
               title={t("directFlash.title")}
               onClick={() =>
-                setView((current) =>
-                  current === "flash" ? "selftest" : "flash",
-                )
+                setView((current) => {
+                  if (current === "flash") {
+                    setDirectFlashAutoStart(false);
+                    return "selftest";
+                  }
+                  return "flash";
+                })
               }
             >
-              <Zap aria-hidden="true" />
+              {flashingBusy ? (
+                <Spinner aria-hidden="true" />
+              ) : (
+                <Zap aria-hidden="true" />
+              )}
               {t("directFlash.navLabel")}
             </Button>
           ) : null}
@@ -450,6 +495,15 @@ function AppShell() {
             toolsRevision={toolsRevision}
             onEngineMissingChange={setDirectFlashMissingTool}
             onFlashBusyChange={setFlashingBusy}
+            onBackgroundNotice={(ok, message) => {
+              (ok ? toast.success : toast.error)(message, {
+                timeout: 6000,
+                action: {
+                  label: t("directFlash.viewProgress"),
+                  onClick: () => setView("flash"),
+                },
+              });
+            }}
             onCaptureDevice={(serial, note) => {
               setDirectFlashPath(undefined);
               setView("selftest");
@@ -457,20 +511,15 @@ function AppShell() {
             }}
           />
         ) : null}
-        {view === "guide" ? (
-          <div className="window-scroll">
-            <main id="main-content" tabIndex={-1} className="page-content">
-              <WelcomeGuide
-                onStart={() => {
-                  updatePreferences({ guideDismissed: true });
-                  setView("selftest");
-                }}
-                onOpenSettings={() => setSettings(true)}
-              />
-            </main>
-          </div>
-        ) : view === "selftest" ? (
+        <div
+          className={
+            view === "selftest" ? "app-mode-view" : "app-mode-view is-inactive"
+          }
+          aria-hidden={view !== "selftest" || undefined}
+          inert={view !== "selftest"}
+        >
           <SelfTestPage
+            active={view === "selftest"}
             onActivity={setBusy}
             recordTags={preferences.recordTags}
             xlsx={preferences.xlsx}
@@ -487,6 +536,19 @@ function AppShell() {
             captureRequest={pendingCapture}
             refreshKey={recordsRevision}
           />
+        </div>
+        {view === "guide" ? (
+          <div className="window-scroll app-mode-view">
+            <main id="main-content" tabIndex={-1} className="page-content">
+              <WelcomeGuide
+                onStart={() => {
+                  updatePreferences({ guideDismissed: true });
+                  setView("selftest");
+                }}
+                onOpenSettings={() => setSettings(true)}
+              />
+            </main>
+          </div>
         ) : null}
       </div>
 

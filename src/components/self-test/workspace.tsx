@@ -3,12 +3,14 @@ import { useTranslation } from "react-i18next";
 import { WorkspaceHeading } from "../workspace-heading";
 
 export function SelfTestWorkspace({
+  active = true,
   notice,
   sidebar,
   detail,
   collection,
   checks,
 }: {
+  active?: boolean;
   notice: ReactNode;
   sidebar: ReactNode;
   detail: ReactNode;
@@ -18,8 +20,8 @@ export function SelfTestWorkspace({
   const { t } = useTranslation();
   return (
     <main
-      id="main-content"
-      tabIndex={-1}
+      id={active ? "main-content" : undefined}
+      tabIndex={active ? -1 : undefined}
       className="window-scroll selftest-page"
       aria-label={t("nav.selftest")}
     >

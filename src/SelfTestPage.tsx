@@ -151,6 +151,7 @@ function splitTags(value: string): string[] {
 }
 
 export function SelfTestPage({
+  active = true,
   onActivity,
   recordTags = DEFAULT_RECORD_TAGS,
   xlsx = DEFAULT_XLSX,
@@ -167,6 +168,7 @@ export function SelfTestPage({
   captureRequest,
   refreshKey = 0,
 }: {
+  active?: boolean;
   onActivity?: (busy: boolean) => void;
   recordTags?: RecordTagVisibility;
   xlsx?: XlsxPreferences;
@@ -370,6 +372,7 @@ export function SelfTestPage({
   const collection = useSelfTestCollection({
     loadingRecords,
     blocked: savingMeta || checking,
+    paused: !active || Boolean(flashingBusy),
     onDeviceConnected: (device) => {
       toast.info(
         t("selftest.deviceConnected", {
@@ -1204,6 +1207,7 @@ export function SelfTestPage({
   };
 
   useEffect(() => {
+    if (!active) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.key.toLowerCase() === "k") {
@@ -1291,7 +1295,7 @@ export function SelfTestPage({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [filteredRecords, selectedId]);
+  }, [active, filteredRecords, selectedId]);
 
   const sidebar = (
     <RecordSidebar
@@ -1899,6 +1903,7 @@ export function SelfTestPage({
   return (
     <>
       <SelfTestWorkspace
+        active={active}
         notice={
           <>
             {!desktop() ? (

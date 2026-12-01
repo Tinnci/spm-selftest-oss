@@ -492,9 +492,30 @@ h1 {
   font-weight: 400;
 }
 .app-body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
+}
+.app-mode-view {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.window-scroll.app-mode-view {
+  display: block;
+}
+.app-mode-view.is-inactive {
+  content-visibility: hidden;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+@supports not (content-visibility: hidden) {
+  .app-mode-view.is-inactive {
+    display: none;
+  }
 }
 .app-body .window-scroll {
   flex: 1;

@@ -367,4 +367,26 @@ describe("App shell", () => {
         .value,
     ).toBe("Build");
   });
+
+  it("preserves Self-Test state and pauses shortcuts when switching modes", async () => {
+    render(<App />);
+    const user = userEvent.setup();
+    const search = screen.getByRole<HTMLInputElement>("textbox", {
+      name: "Filter by model / build / serial / note",
+    });
+    await user.type(search, "helio");
+    expect(search.value).toBe("helio");
+
+    await user.click(screen.getByRole("button", { name: "Guide" }));
+    await screen.findByRole("heading", { name: "Welcome to SPM Self-Test" });
+    await user.keyboard("n");
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "SPM Self-Test" }));
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Filter by model / build / serial / note",
+      }).value,
+    ).toBe("helio");
+  });
 });

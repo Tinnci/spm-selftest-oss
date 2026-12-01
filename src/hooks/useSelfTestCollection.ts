@@ -13,11 +13,13 @@ import { useAdbEnv } from "./useAdbEnv";
 export function useSelfTestCollection({
   loadingRecords,
   blocked,
+  paused = false,
   onCaptured,
   onDeviceConnected,
 }: {
   loadingRecords: boolean;
   blocked: boolean;
+  paused?: boolean;
   onCaptured: (record: SelfTestRecord, fromDialog: boolean) => Promise<void>;
   onDeviceConnected?: (device: AdbDevice) => void;
 }) {
@@ -32,7 +34,7 @@ export function useSelfTestCollection({
     note: "",
   });
   const adb = useAdbEnv({
-    busy: collecting || loadingRecords,
+    busy: collecting || loadingRecords || paused,
     onError: setError,
     onDeviceConnected,
   });

@@ -97,6 +97,7 @@ export function DirectFlashDialog({
   toolsRevision = 0,
   onEngineMissingChange,
   onFlashBusyChange,
+  onBackgroundNotice,
   onFlashed,
   onCaptureDevice,
 }: {
@@ -111,6 +112,7 @@ export function DirectFlashDialog({
   toolsRevision?: number;
   onEngineMissingChange?: (missing: boolean) => void;
   onFlashBusyChange?: (busy: boolean) => void;
+  onBackgroundNotice?: (ok: boolean, message: string) => void;
   onFlashed?: () => void;
   onCaptureDevice?: (serial: string, note?: string) => void;
 }) {
@@ -163,10 +165,13 @@ export function DirectFlashDialog({
   } | null>(null);
   const inspectTokenRef = useRef(0);
   const autoStartedSeqRef = useRef(-1);
+  const lastInitialKeyRef = useRef<string | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   useEffect(() => {
-    onFlashBusyChange?.(flashing);
-  }, [flashing, onFlashBusyChange]);
+    onFlashBusyChange?.(flashing || downloading);
+  }, [flashing, downloading, onFlashBusyChange]);
 
   useEffect(() => {
     onEngineMissingChange?.(
@@ -288,8 +293,10 @@ export function DirectFlashDialog({
   useEffect(() => {
     if (!open) return;
     void loadHistoryList();
-    if (initialPath?.trim()) {
-      const trimmed = initialPath.trim();
+    const trimmed = initialPath?.trim();
+    const initialKey = trimmed ? `${initialPathSeq}:${trimmed}` : null;
+    if (trimmed && initialKey !== lastInitialKeyRef.current) {
+      lastInitialKeyRef.current = initialKey;
       setPath(trimmed);
       setResolved(null);
       setDiscovery(null);
@@ -353,12 +360,20 @@ export function DirectFlashDialog({
           }),
         );
       }
+      if (!openRef.current) {
+        onBackgroundNotice?.(true, t("directFlash.backgroundDownloadDone"));
+      }
     } catch (error) {
-      setStatus(
-        localizeFlashText(
-          error instanceof Error ? error.message : String(error),
-        ),
+      const msg = localizeFlashText(
+        error instanceof Error ? error.message : String(error),
       );
+      setStatus(msg);
+      if (!openRef.current) {
+        onBackgroundNotice?.(
+          false,
+          t("directFlash.backgroundFailed", { message: msg }),
+        );
+      }
     } finally {
       setDownloadProgress(undefined);
       setDownloading(false);
@@ -535,6 +550,9 @@ export function DirectFlashDialog({
             }),
           );
           onFlashed?.();
+          if (!openRef.current) {
+            onBackgroundNotice?.(true, t("directFlash.backgroundFlashDone"));
+          }
         } else {
           setStatus(t("directFlash.cancelled"));
         }
@@ -628,15 +646,23 @@ export function DirectFlashDialog({
           }
         }
         onFlashed?.();
+        if (!openRef.current) {
+          onBackgroundNotice?.(true, t("directFlash.backgroundFlashDone"));
+        }
       } else {
         setStatus(t("directFlash.cancelled"));
       }
     } catch (error) {
-      setStatus(
-        localizeFlashText(
-          error instanceof Error ? error.message : String(error),
-        ),
+      const msg = localizeFlashText(
+        error instanceof Error ? error.message : String(error),
       );
+      setStatus(msg);
+      if (!openRef.current) {
+        onBackgroundNotice?.(
+          false,
+          t("directFlash.backgroundFailed", { message: msg }),
+        );
+      }
     } finally {
       setFlashing(false);
       void loadHistoryList();
@@ -1204,7 +1230,15 @@ export function DirectFlashDialog({
 
   if (mode === "workspace") {
     return (
-      <div className={open ? "window-scroll" : "hidden"}>
+      <div
+        className={
+          open
+            ? "window-scroll app-mode-view"
+            : "window-scroll app-mode-view is-inactive"
+        }
+        aria-hidden={!open || undefined}
+        inert={!open}
+      >
         <main
           id={open ? "main-content" : undefined}
           tabIndex={open ? -1 : undefined}
