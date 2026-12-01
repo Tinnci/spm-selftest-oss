@@ -31,7 +31,11 @@ function TooltipContent({
 }: TooltipPrimitive.Popup.Props & { sideOffset?: number }) {
   return (
     <TooltipPrimitive.Portal>
-      <TooltipPrimitive.Positioner sideOffset={sideOffset} className="z-70">
+      <TooltipPrimitive.Positioner
+        sideOffset={sideOffset}
+        collisionPadding={8}
+        className="z-70"
+      >
         <TooltipPrimitive.Popup
           data-slot="tooltip-content"
           className={cn(

@@ -434,7 +434,7 @@ export function FlashSettings({
           </Button>
         )}
         {catalog && catalog.links.length > 0 && (
-          <ul className="max-h-56 space-y-1 overflow-auto">
+          <ul className="space-y-1">
             {catalog.links.map(({ name, url }) => (
               <li key={url} className="flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate text-sm" title={url}>

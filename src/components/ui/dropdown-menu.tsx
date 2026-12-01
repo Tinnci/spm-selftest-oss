@@ -37,11 +37,12 @@ function DropdownMenuContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
+        collisionPadding={8}
       >
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
           className={cn(
-            "z-50 max-h-(--available-height) w-(--anchor-width) min-w-36 origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-[10px] border border-[color-mix(in_srgb,var(--foreground)_12%,var(--line))] bg-popover p-1 text-[13px] text-popover-foreground shadow-[var(--popup-shadow)] outline-none",
+            "z-50 max-h-(--available-height) w-max min-w-[max(9rem,var(--anchor-width))] max-w-[min(320px,var(--available-width))] origin-(--transform-origin) overflow-x-hidden overflow-y-auto rounded-[10px] border border-[color-mix(in_srgb,var(--foreground)_12%,var(--line))] bg-popover p-1 text-[13px] text-popover-foreground shadow-[var(--popup-shadow)] outline-none",
             className,
           )}
           {...props}

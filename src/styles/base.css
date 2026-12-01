@@ -1,6 +1,8 @@
 @custom-variant dark (&:is(.dark *));
 :root {
-  font-family: "Geist Variable", "Segoe UI Variable", "Microsoft YaHei", system-ui, sans-serif;
+  font-family:
+    "Geist Variable", "Segoe UI Variable", "Microsoft YaHei", system-ui,
+    sans-serif;
   color: var(--foreground);
   background: var(--background);
   font-synthesis: none;
@@ -78,6 +80,11 @@ h1 {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    interpolate-size: allow-keywords;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -580,6 +587,22 @@ h1 {
   top: var(--settings-top);
   translate: -50% 0;
   max-height: calc(100dvh - var(--settings-top) - 16px);
+}
+.direct-flash-dialog[data-slot="dialog-content"] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.direct-flash-grid {
+  display: grid;
+  align-items: start;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+}
+@container (min-width: 900px) {
+  .direct-flash-grid {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  }
 }
 .workspace-dialog-title {
   padding-right: 32px;

@@ -28,7 +28,7 @@ export function FlashHistoryPanel({
   }
 
   return (
-    <div className="grid gap-2 rounded-md border p-3 text-xs">
+    <div className="grid gap-2 text-xs">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 font-medium text-sm">
           <History aria-hidden="true" size={14} />
@@ -39,11 +39,11 @@ export function FlashHistoryPanel({
           {t("directFlash.historyClear")}
         </Button>
       </div>
-      <div className="grid max-h-48 gap-1.5 overflow-auto">
+      <div className="divide-y overflow-hidden rounded-md border">
         {entries.map((entry) => (
           <div
             key={entry.id}
-            className="grid gap-1 rounded border bg-muted/20 p-2"
+            className="grid gap-1 px-3 py-2 hover:bg-muted/30"
           >
             <div className="flex flex-wrap items-center justify-between gap-1">
               <div className="flex flex-wrap items-center gap-1.5">

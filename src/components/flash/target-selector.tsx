@@ -115,7 +115,7 @@ export function TargetSelector({
     .join(" · ");
 
   return (
-    <div className="grid gap-2.5 rounded-md border p-3 text-sm">
+    <div className="grid gap-2 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-medium">{t("directFlash.targetLabel")}</span>
         <div className="flex flex-wrap items-center gap-2">
@@ -169,7 +169,7 @@ export function TargetSelector({
         </label>
       )}
 
-      {discovery?.defaultModeGuidance && (
+      {targets.length === 0 && discovery?.defaultModeGuidance && (
         <p className="rounded bg-muted/50 px-2.5 py-2 text-xs text-muted-foreground">
           {localizeFlashText(discovery.defaultModeGuidance)}
         </p>
@@ -182,7 +182,7 @@ export function TargetSelector({
       )}
 
       <div
-        className="grid max-h-56 gap-2 overflow-auto"
+        className="divide-y overflow-hidden rounded-md border"
         role={batchMode ? "group" : "radiogroup"}
         aria-label={t("directFlash.targetLabel")}
       >
@@ -202,10 +202,8 @@ export function TargetSelector({
           return (
             <div
               key={item.id}
-              className={`grid gap-1.5 rounded-md border p-2.5 transition-colors ${
-                selected
-                  ? "border-primary bg-primary/5"
-                  : "border-border hover:bg-muted/40"
+              className={`flex items-start justify-between gap-2 px-3 py-2 transition-colors ${
+                selected ? "bg-primary/5" : "hover:bg-muted/40"
               }`}
             >
               <button
@@ -218,38 +216,34 @@ export function TargetSelector({
                     ? onToggleBatchId(item.id)
                     : onSelectTargetId(item.id)
                 }
-                className="grid gap-1 text-left"
+                className="grid min-w-0 flex-1 gap-1 text-left"
               >
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-medium">{item.label}</span>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {isRunning && (
-                      <Badge variant="secondary">
-                        {t("directFlash.batchRunning")}
-                      </Badge>
-                    )}
-                    {outcome && (
-                      <Badge
-                        variant={
-                          outcome.status === "passed"
-                            ? "default"
-                            : "destructive"
-                        }
-                      >
-                        {t(
-                          outcome.status === "passed"
-                            ? "directFlash.historyPassed"
-                            : "directFlash.historyFailed",
-                        )}
-                      </Badge>
-                    )}
-                    <Badge variant={compatVariant(item.compatibility)}>
-                      {t(`directFlash.compat.${item.compatibility}`)}
+                  {isRunning && (
+                    <Badge variant="secondary">
+                      {t("directFlash.batchRunning")}
                     </Badge>
-                    <Badge variant="outline">
-                      {t(transitionKey(item.modePlan.transition))}
+                  )}
+                  {outcome && (
+                    <Badge
+                      variant={
+                        outcome.status === "passed" ? "default" : "destructive"
+                      }
+                    >
+                      {t(
+                        outcome.status === "passed"
+                          ? "directFlash.historyPassed"
+                          : "directFlash.historyFailed",
+                      )}
                     </Badge>
-                  </div>
+                  )}
+                  <Badge variant={compatVariant(item.compatibility)}>
+                    {t(`directFlash.compat.${item.compatibility}`)}
+                  </Badge>
+                  <Badge variant="outline">
+                    {t(transitionKey(item.modePlan.transition))}
+                  </Badge>
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {localizeFlashText(item.modePlan.instruction)}
@@ -261,12 +255,11 @@ export function TargetSelector({
                       </code>
                     </>
                   ) : null}
+                  {item.compatibility !== "recommended" &&
+                    item.reasons.length > 0 && (
+                      <> · {item.reasons.map(localizeFlashText).join(" · ")}</>
+                    )}
                 </p>
-                {item.reasons.length > 0 && (
-                  <p className="text-xs text-muted-foreground">
-                    {item.reasons.map(localizeFlashText).join(" · ")}
-                  </p>
-                )}
                 {outcome?.error && (
                   <p className="break-words text-xs text-destructive">
                     {outcome.error}
@@ -274,19 +267,18 @@ export function TargetSelector({
                 )}
               </button>
               {canEnterDownload && (
-                <div className="flex justify-end">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() =>
-                      onEnterDownloadMode?.(item.serial!, item.socVendor!)
-                    }
-                  >
-                    {t("directFlash.enterDownloadMode")}
-                  </Button>
-                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  className="shrink-0"
+                  disabled={busy}
+                  onClick={() =>
+                    onEnterDownloadMode?.(item.serial!, item.socVendor!)
+                  }
+                >
+                  {t("directFlash.enterDownloadMode")}
+                </Button>
               )}
             </div>
           );
@@ -299,10 +291,8 @@ export function TargetSelector({
             aria-checked={selectedTargetId === "auto"}
             disabled={busy}
             onClick={() => onSelectTargetId("auto")}
-            className={`grid gap-0.5 rounded-md border p-2 text-left text-xs transition-colors ${
-              selectedTargetId === "auto"
-                ? "border-primary bg-primary/5"
-                : "border-border hover:bg-muted/40"
+            className={`grid w-full gap-0.5 px-3 py-2 text-left text-xs transition-colors ${
+              selectedTargetId === "auto" ? "bg-primary/5" : "hover:bg-muted/40"
             }`}
           >
             <span className="font-medium">{t("directFlash.targetAuto")}</span>

@@ -5,6 +5,7 @@ import {
   FileArchive,
   FolderOpen,
   History,
+  RefreshCw,
   Smartphone,
   Zap,
 } from "lucide-react";
@@ -86,6 +87,7 @@ function saveRecentPath(path: string): string[] {
 export function DirectFlashDialog({
   open,
   onOpenChange,
+  mode = "dialog",
   language,
   collecting,
   initialPath,
@@ -99,6 +101,7 @@ export function DirectFlashDialog({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  mode?: "dialog" | "workspace";
   language: Language;
   collecting: boolean;
   initialPath?: string;
@@ -667,6 +670,35 @@ export function DirectFlashDialog({
     Boolean(resolved?.engineAvailable) &&
     targetReady &&
     !busy;
+  const activeTargetLabel = manualPort.trim()
+    ? `COM${manualPort.trim()}`
+    : selectedTargetId === "auto"
+      ? t("directFlash.targetAuto")
+      : (discovery?.targets.find((item) => item.id === selectedTargetId)
+          ?.label ?? selectedTargetId);
+  const footerHint = flashing
+    ? stageEvent
+      ? localizeFlashText(stageEvent.message)
+      : t("flash.working")
+    : !resolved
+      ? t("directFlash.footer.inspectFirst")
+      : !resolved.engine
+        ? t("directFlash.footer.chooseCandidate")
+        : !resolved.engineAvailable
+          ? t("directFlash.footer.missingEngine")
+          : !targetReady
+            ? batchMode
+              ? t("directFlash.footer.selectBatchTargets")
+              : t("directFlash.footer.selectTarget")
+            : batchMode
+              ? t("directFlash.footer.readyBatch", {
+                  file: compactPath(resolved.selectedFile ?? path.trim(), 28),
+                  count: batchIds.length,
+                })
+              : t("directFlash.footer.ready", {
+                  file: compactPath(resolved.selectedFile ?? path.trim(), 28),
+                  target: activeTargetLabel,
+                });
 
   useEffect(() => {
     const currentTrimmed = path.trim();
@@ -703,6 +735,498 @@ export function DirectFlashDialog({
     initialPathSeq,
   ]);
 
+  const historyContent = (
+    <FlashHistoryPanel
+      entries={history}
+      busy={busy}
+      onUsePath={(historyPath) => {
+        setPath(historyPath);
+        setHistoryOpen(false);
+        void inspect(historyPath);
+      }}
+      onClear={() =>
+        void clearFlashHistory()
+          .then(() => setHistory([]))
+          .catch(() => {})
+      }
+    />
+  );
+
+  const setupContent = (
+    <>
+      <div className="grid gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="direct-flash-path" className="text-sm font-medium">
+            {t("directFlash.pathLabel")}
+          </label>
+          <div className="flex flex-wrap items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              disabled={busy}
+              onClick={() => void handlePasteLink()}
+            >
+              <ClipboardPaste aria-hidden="true" size={13} />
+              {t("directFlash.pasteLink")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              disabled={busy}
+              onClick={() => void handleBrowse("file")}
+            >
+              <FileArchive aria-hidden="true" size={13} />
+              {t("directFlash.browseFile")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-xs"
+              disabled={busy}
+              onClick={() => void handleBrowse("folder")}
+            >
+              <FolderOpen aria-hidden="true" size={13} />
+              {t("directFlash.browseFolder")}
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Input
+            id="direct-flash-path"
+            className="min-w-[220px] flex-1"
+            value={path}
+            placeholder={t("directFlash.pathPlaceholder")}
+            disabled={busy}
+            onChange={(event) => {
+              setPath(event.target.value);
+              setResolved(null);
+              setInspectedState(null);
+              setRemoteRoute(null);
+              setApprovedRootBanner(false);
+              setApproveRootError("");
+              setCandidate("");
+              setCachedHit(false);
+              setInspectError("");
+              setStatus("");
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                return;
+              }
+              if (event.key === "Enter" && !busy && path.trim()) {
+                event.preventDefault();
+                void inspect(path);
+              }
+            }}
+          />
+          <Button
+            variant="outline"
+            disabled={busy || !path.trim()}
+            onClick={() => void inspect(path)}
+          >
+            {t("directFlash.inspect")}
+          </Button>
+        </div>
+        {inspectError && (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
+          >
+            {inspectError}
+          </p>
+        )}
+        {remoteRoute?.action === "remote_download" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+            <div className="grid min-w-0 flex-1 gap-1">
+              {approvedRootBanner && (
+                <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                  {t("directFlash.trustFolder.added")}
+                </span>
+              )}
+              <span className="min-w-0 break-words text-muted-foreground">
+                {t("directFlash.route.downloadReady", {
+                  root: remoteRoute.matchedRoot ?? "",
+                })}
+              </span>
+            </div>
+            <Button
+              variant="default"
+              size="sm"
+              disabled={busy}
+              onClick={() => void downloadAndInspect()}
+            >
+              <Download aria-hidden="true" size={14} />
+              {t("directFlash.downloadAndInspect")}
+            </Button>
+          </div>
+        )}
+        {remoteRoute?.action === "remote_directory" && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+            <span className="min-w-0 flex-1 break-words text-muted-foreground">
+              {t("directFlash.route.directoryHint")}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleBrowse("file")}
+            >
+              <FileArchive aria-hidden="true" size={14} />
+              {t("directFlash.browseFile")}
+            </Button>
+          </div>
+        )}
+        {remoteRoute?.action === "remote_unconfigured" &&
+          (remoteRoute.reason === "no_roots_configured" ||
+            remoteRoute.reason === "unapproved_root") &&
+          remoteRoute.suggestedRoot && (
+            <div className="grid gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5 text-xs">
+              <p className="font-medium">
+                {t("directFlash.trustFolder.title")}
+              </p>
+              <code
+                className="min-w-0 max-w-full truncate rounded bg-muted px-2 py-1 font-mono"
+                title={remoteRoute.suggestedRoot}
+              >
+                {compactPath(remoteRoute.suggestedRoot, 64)}
+              </code>
+              <p className="text-muted-foreground">
+                {t("directFlash.trustFolder.body")}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant="default"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void handleApproveSuggestedRoot(remoteRoute.suggestedRoot!)
+                  }
+                >
+                  {t("directFlash.trustFolder.add")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => {
+                    setRemoteRoute(null);
+                    setApproveRootError("");
+                  }}
+                >
+                  {t("directFlash.trustFolder.cancel")}
+                </Button>
+                {approveRootError && (
+                  <span className="min-w-0 flex-1 break-words text-destructive">
+                    {approveRootError}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        {remoteRoute?.action === "remote_unconfigured" &&
+          !(
+            (remoteRoute.reason === "no_roots_configured" ||
+              remoteRoute.reason === "unapproved_root") &&
+            remoteRoute.suggestedRoot
+          ) && (
+            <p
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
+            >
+              {remoteRoute.reason === "missing_python"
+                ? t("directFlash.route.missingPython", {
+                    root: remoteRoute.matchedRoot ?? "",
+                  })
+                : remoteRoute.reason === "no_roots_configured"
+                  ? t("directFlash.route.noRootsConfigured")
+                  : t("directFlash.route.unapprovedRoot")}
+            </p>
+          )}
+        {!remoteRoute && showDownload && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+            <span className="text-muted-foreground">
+              {t("directFlash.downloadCacheHint")}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void downloadAndInspect()}
+            >
+              <Download aria-hidden="true" size={14} />
+              {t("directFlash.downloadAndInspect")}
+            </Button>
+          </div>
+        )}
+        {downloadProgress && (
+          <div className="grid gap-1.5 rounded-md border p-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span role="status" className="font-medium">
+                {formatDownloadPhase(downloadProgress)}
+              </span>
+              {downloadProgress.total > 0 &&
+                downloadProgress.phase !== "checking_source" &&
+                downloadProgress.phase !== "inspecting" && (
+                  <span className="font-mono text-muted-foreground">
+                    {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
+                    {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
+                  </span>
+                )}
+            </div>
+            {downloadProgress.total > 0 &&
+              downloadProgress.phase !== "checking_source" &&
+              downloadProgress.phase !== "inspecting" && (
+                <Progress
+                  value={Math.floor(
+                    (downloadProgress.bytes /
+                      Math.max(1, downloadProgress.total)) *
+                      100,
+                  )}
+                  className="h-1.5"
+                />
+              )}
+          </div>
+        )}
+        {!resolved && recentPaths.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-muted-foreground">
+              {t("directFlash.recent")}:
+            </span>
+            {recentPaths.slice(0, 3).map((recent) => (
+              <Button
+                key={recent}
+                variant="ghost"
+                size="sm"
+                className="h-6 max-w-64 truncate px-2 text-xs"
+                disabled={busy}
+                title={recent}
+                onClick={() => {
+                  setPath(recent);
+                  void inspect(recent);
+                }}
+              >
+                {compactPath(recent, 36)}
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {resolved ? (
+        <>
+          <FirmwareSummaryCard
+            resolved={resolved}
+            candidate={candidate}
+            onCandidateChange={(next) => {
+              setCandidate(next);
+              if (next) void inspect(path, next);
+            }}
+            daPath={daPath}
+            onDaPathChange={setDaPath}
+            authPath={authPath}
+            onAuthPathChange={setAuthPath}
+            expectedProduct={expectedProduct}
+            onExpectedProductChange={setExpectedProduct}
+            partition={partition}
+            onPartitionChange={setPartition}
+            onBrowseDa={() => void handleBrowse("da")}
+            onBrowseAuth={() => void handleBrowse("auth")}
+            onScanTools={() => void handleScanTools()}
+            onBrowseToolFile={() => void handleBrowseTool("tool")}
+            onBrowseToolFolder={() => void handleBrowseTool("folder")}
+            scanningTools={scanningTools}
+            cachedHit={cachedHit}
+            busy={busy}
+          />
+
+          <TargetSelector
+            discovery={discovery}
+            selectedTargetId={selectedTargetId}
+            onSelectTargetId={setSelectedTargetId}
+            batchMode={batchMode}
+            onBatchModeChange={(next) => {
+              setBatchMode(next);
+              setBatchOutcomes([]);
+            }}
+            batchIds={batchIds}
+            onToggleBatchId={toggleBatchId}
+            continueOnError={continueOnError}
+            onContinueOnErrorChange={setContinueOnError}
+            batchOutcomes={batchOutcomes}
+            activeTargetId={flashing ? (stageEvent?.targetId ?? null) : null}
+            manualPort={manualPort}
+            onManualPortChange={setManualPort}
+            showMtkRebootMode={
+              resolved.engine === "mtk_v5" || resolved.engine === "mtk_v6"
+            }
+            mtkRebootMode={mtkRebootMode}
+            onMtkRebootModeChange={setMtkRebootMode}
+            onEnterDownloadMode={(serial, vendor) =>
+              void handleEnterDownloadMode(serial, vendor)
+            }
+            autoEnterMode={autoEnterMode}
+            onAutoEnterModeChange={setAutoEnterMode}
+            reset={reset}
+            onResetChange={setReset}
+            waitAdb={waitAdb}
+            onWaitAdbChange={setWaitAdb}
+            autoCapture={autoCapture}
+            onAutoCaptureChange={setAutoCapture}
+            onRefresh={() => void refreshTargets(path, candidate)}
+            busy={busy}
+          />
+        </>
+      ) : (
+        <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+          <span>
+            {(discovery?.targets.length ?? 0) > 0
+              ? t("directFlash.devicesDetected", {
+                  count: discovery!.targets.length,
+                })
+              : t("directFlash.noDevicesDetected")}
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2"
+            disabled={busy}
+            aria-label={t("directFlash.refreshTargets")}
+            title={t("directFlash.refreshTargets")}
+            onClick={() => void refreshTargets(path, candidate)}
+          >
+            <RefreshCw aria-hidden="true" size={14} />
+          </Button>
+        </div>
+      )}
+    </>
+  );
+
+  const activityContent = (
+    <>
+      {stageEvent && (
+        <div className="grid gap-1 text-sm">
+          <p role="status">
+            {stageEvent.targetIndex && stageEvent.targetTotal
+              ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
+              : ""}
+            {localizeFlashText(stageEvent.message)}
+          </p>
+          {stageEvent.percent !== null && (
+            <Progress value={stageEvent.percent} />
+          )}
+        </div>
+      )}
+
+      {status && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="status" className="whitespace-pre-wrap break-all text-sm">
+            {status}
+          </p>
+          {capturedSerial && onCaptureDevice && (
+            <Button
+              size="sm"
+              onClick={() =>
+                onCaptureDevice(
+                  capturedSerial,
+                  resolved?.selectedFile ?? path.trim(),
+                )
+              }
+            >
+              <Smartphone aria-hidden="true" size={14} />
+              {t("directFlash.captureNow")}
+            </Button>
+          )}
+        </div>
+      )}
+
+      {logs.length > 0 && (
+        <pre
+          role="log"
+          aria-label={t("vendorFlash.log")}
+          className={`${mode === "workspace" ? "max-h-72" : "max-h-40"} overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words`}
+        >
+          {logs.join("\n")}
+        </pre>
+      )}
+    </>
+  );
+
+  const flashButton = (
+    <Button disabled={!canFlash} onClick={() => void handleFlash()}>
+      <Zap aria-hidden="true" size={14} />
+      {flashing
+        ? t("flash.working")
+        : batchMode
+          ? t("directFlash.flashBatchAction", {
+              count: batchIds.length,
+            })
+          : t("directFlash.flashAction")}
+    </Button>
+  );
+
+  if (mode === "workspace") {
+    return (
+      <div className={open ? "window-scroll" : "hidden"}>
+        <main
+          className="page-content grid gap-6"
+          aria-label={t("directFlash.title")}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="grid gap-1">
+              <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
+                <Zap aria-hidden="true" size={20} />
+                {t("directFlash.title")}
+              </h1>
+              <p className="text-sm text-muted-foreground">
+                {t("directFlash.description")}
+              </p>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={flashing || downloading}
+              onClick={() => onOpenChange(false)}
+            >
+              {t("guide.returnSelfTest")}
+            </Button>
+          </div>
+
+          <div className="direct-flash-grid">
+            <div className="grid min-w-0 gap-4">
+              {setupContent}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 px-3.5 py-2.5">
+                <span
+                  className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                  title={footerHint}
+                >
+                  {footerHint}
+                </span>
+                {flashButton}
+              </div>
+            </div>
+
+            <div className="grid min-w-0 gap-4">
+              <div
+                aria-live="polite"
+                aria-atomic="false"
+                className={
+                  stageEvent || status || logs.length > 0
+                    ? "grid gap-3 rounded-md border p-3"
+                    : "sr-only"
+                }
+              >
+                {activityContent}
+              </div>
+              {historyContent}
+            </div>
+          </div>
+        </main>
+      </div>
+    );
+  }
+
   return (
     <Dialog
       open={open}
@@ -710,8 +1234,8 @@ export function DirectFlashDialog({
         if (!flashing && !downloading) onOpenChange(next);
       }}
     >
-      <DialogContent className="settings-dialog app-settings-dialog">
-        <DialogHeader>
+      <DialogContent className="settings-dialog app-settings-dialog direct-flash-dialog">
+        <DialogHeader className="shrink-0">
           <div className="flex items-center justify-between gap-2 pr-6">
             <DialogTitle className="flex items-center gap-2">
               <Zap aria-hidden="true" size={16} />
@@ -731,423 +1255,34 @@ export function DirectFlashDialog({
           <DialogDescription>{t("directFlash.description")}</DialogDescription>
         </DialogHeader>
 
-        <div className="grid gap-4">
+        <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto pr-1">
           {historyOpen ? (
-            <FlashHistoryPanel
-              entries={history}
-              busy={busy}
-              onUsePath={(historyPath) => {
-                setPath(historyPath);
-                setHistoryOpen(false);
-                void inspect(historyPath);
-              }}
-              onClear={() =>
-                void clearFlashHistory()
-                  .then(() => setHistory([]))
-                  .catch(() => {})
-              }
-            />
+            historyContent
           ) : (
             <>
-              <div className="grid gap-2">
-                <label className="grid gap-1 text-sm">
-                  {t("directFlash.pathLabel")}
-                  <div className="flex flex-wrap gap-2">
-                    <Input
-                      className="min-w-[220px] flex-1"
-                      value={path}
-                      placeholder={t("directFlash.pathPlaceholder")}
-                      disabled={busy}
-                      onChange={(event) => {
-                        setPath(event.target.value);
-                        setResolved(null);
-                        setInspectedState(null);
-                        setRemoteRoute(null);
-                        setApprovedRootBanner(false);
-                        setApproveRootError("");
-                        setCandidate("");
-                        setCachedHit(false);
-                        setInspectError("");
-                        setStatus("");
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" && !busy && path.trim()) {
-                          event.preventDefault();
-                          void inspect(path);
-                        }
-                      }}
-                    />
-                    <Button
-                      variant="outline"
-                      disabled={busy || !path.trim()}
-                      onClick={() => void inspect(path)}
-                    >
-                      {t("directFlash.inspect")}
-                    </Button>
-                  </div>
-                </label>
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
-                  <span>{t("directFlash.dropZoneHint")}</span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-xs"
-                      disabled={busy}
-                      onClick={() => void handlePasteLink()}
-                    >
-                      <ClipboardPaste aria-hidden="true" size={13} />
-                      {t("directFlash.pasteLink")}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-xs"
-                      disabled={busy}
-                      onClick={() => void handleBrowse("file")}
-                    >
-                      <FileArchive aria-hidden="true" size={13} />
-                      {t("directFlash.browseFile")}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 px-2 text-xs"
-                      disabled={busy}
-                      onClick={() => void handleBrowse("folder")}
-                    >
-                      <FolderOpen aria-hidden="true" size={13} />
-                      {t("directFlash.browseFolder")}
-                    </Button>
-                  </div>
-                </div>
-                {inspectError && (
-                  <p
-                    role="alert"
-                    className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
-                  >
-                    {inspectError}
-                  </p>
-                )}
-                {remoteRoute?.action === "remote_download" && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-                    <div className="grid min-w-0 flex-1 gap-1">
-                      {approvedRootBanner && (
-                        <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                          {t("directFlash.trustFolder.added")}
-                        </span>
-                      )}
-                      <span className="min-w-0 break-words text-muted-foreground">
-                        {t("directFlash.route.downloadReady", {
-                          root: remoteRoute.matchedRoot ?? "",
-                        })}
-                      </span>
-                    </div>
-                    <Button
-                      variant="default"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void downloadAndInspect()}
-                    >
-                      <Download aria-hidden="true" size={14} />
-                      {t("directFlash.downloadAndInspect")}
-                    </Button>
-                  </div>
-                )}
-                {remoteRoute?.action === "remote_directory" && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
-                    <span className="min-w-0 flex-1 break-words text-muted-foreground">
-                      {t("directFlash.route.directoryHint")}
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void handleBrowse("file")}
-                    >
-                      <FileArchive aria-hidden="true" size={14} />
-                      {t("directFlash.browseFile")}
-                    </Button>
-                  </div>
-                )}
-                {remoteRoute?.action === "remote_unconfigured" &&
-                  (remoteRoute.reason === "no_roots_configured" ||
-                    remoteRoute.reason === "unapproved_root") &&
-                  remoteRoute.suggestedRoot && (
-                    <div className="grid gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5 text-xs">
-                      <p className="font-medium">
-                        {t("directFlash.trustFolder.title")}
-                      </p>
-                      <code
-                        className="min-w-0 max-w-full truncate rounded bg-muted px-2 py-1 font-mono"
-                        title={remoteRoute.suggestedRoot}
-                      >
-                        {compactPath(remoteRoute.suggestedRoot, 64)}
-                      </code>
-                      <p className="text-muted-foreground">
-                        {t("directFlash.trustFolder.body")}
-                      </p>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          variant="default"
-                          size="sm"
-                          disabled={busy}
-                          onClick={() =>
-                            void handleApproveSuggestedRoot(
-                              remoteRoute.suggestedRoot!,
-                            )
-                          }
-                        >
-                          {t("directFlash.trustFolder.add")}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={busy}
-                          onClick={() => {
-                            setRemoteRoute(null);
-                            setApproveRootError("");
-                          }}
-                        >
-                          {t("directFlash.trustFolder.cancel")}
-                        </Button>
-                        {approveRootError && (
-                          <span className="min-w-0 flex-1 break-words text-destructive">
-                            {approveRootError}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                {remoteRoute?.action === "remote_unconfigured" &&
-                  !(
-                    (remoteRoute.reason === "no_roots_configured" ||
-                      remoteRoute.reason === "unapproved_root") &&
-                    remoteRoute.suggestedRoot
-                  ) && (
-                    <p
-                      role="alert"
-                      className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
-                    >
-                      {remoteRoute.reason === "missing_python"
-                        ? t("directFlash.route.missingPython", {
-                            root: remoteRoute.matchedRoot ?? "",
-                          })
-                        : remoteRoute.reason === "no_roots_configured"
-                          ? t("directFlash.route.noRootsConfigured")
-                          : t("directFlash.route.unapprovedRoot")}
-                    </p>
-                  )}
-                {!remoteRoute && showDownload && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-                    <span className="text-muted-foreground">
-                      {t("directFlash.downloadCacheHint")}
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => void downloadAndInspect()}
-                    >
-                      <Download aria-hidden="true" size={14} />
-                      {t("directFlash.downloadAndInspect")}
-                    </Button>
-                  </div>
-                )}
-                {downloadProgress && (
-                  <div className="grid gap-1.5 rounded-md border p-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span role="status" className="font-medium">
-                        {formatDownloadPhase(downloadProgress)}
-                      </span>
-                      {downloadProgress.total > 0 &&
-                        downloadProgress.phase !== "checking_source" &&
-                        downloadProgress.phase !== "inspecting" && (
-                          <span className="font-mono text-muted-foreground">
-                            {(downloadProgress.bytes / (1024 * 1024)).toFixed(
-                              1,
-                            )}{" "}
-                            /{" "}
-                            {(downloadProgress.total / (1024 * 1024)).toFixed(
-                              1,
-                            )}{" "}
-                            MB
-                          </span>
-                        )}
-                    </div>
-                    {downloadProgress.total > 0 &&
-                      downloadProgress.phase !== "checking_source" &&
-                      downloadProgress.phase !== "inspecting" && (
-                        <Progress
-                          value={Math.floor(
-                            (downloadProgress.bytes /
-                              Math.max(1, downloadProgress.total)) *
-                              100,
-                          )}
-                          className="h-1.5"
-                        />
-                      )}
-                  </div>
-                )}
-                {recentPaths.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="text-muted-foreground">
-                      {t("directFlash.recent")}:
-                    </span>
-                    {recentPaths.map((recent) => (
-                      <Button
-                        key={recent}
-                        variant="ghost"
-                        size="sm"
-                        className="h-6 max-w-64 truncate px-2 text-xs"
-                        disabled={busy}
-                        title={recent}
-                        onClick={() => {
-                          setPath(recent);
-                          void inspect(recent);
-                        }}
-                      >
-                        {compactPath(recent, 36)}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {resolved && (
-                <FirmwareSummaryCard
-                  resolved={resolved}
-                  candidate={candidate}
-                  onCandidateChange={(next) => {
-                    setCandidate(next);
-                    if (next) void inspect(path, next);
-                  }}
-                  daPath={daPath}
-                  onDaPathChange={setDaPath}
-                  authPath={authPath}
-                  onAuthPathChange={setAuthPath}
-                  expectedProduct={expectedProduct}
-                  onExpectedProductChange={setExpectedProduct}
-                  partition={partition}
-                  onPartitionChange={setPartition}
-                  onBrowseDa={() => void handleBrowse("da")}
-                  onBrowseAuth={() => void handleBrowse("auth")}
-                  onScanTools={() => void handleScanTools()}
-                  onBrowseToolFile={() => void handleBrowseTool("tool")}
-                  onBrowseToolFolder={() => void handleBrowseTool("folder")}
-                  scanningTools={scanningTools}
-                  cachedHit={cachedHit}
-                  busy={busy}
-                />
-              )}
-
-              <TargetSelector
-                discovery={discovery}
-                selectedTargetId={selectedTargetId}
-                onSelectTargetId={setSelectedTargetId}
-                batchMode={batchMode}
-                onBatchModeChange={(next) => {
-                  setBatchMode(next);
-                  setBatchOutcomes([]);
-                }}
-                batchIds={batchIds}
-                onToggleBatchId={toggleBatchId}
-                continueOnError={continueOnError}
-                onContinueOnErrorChange={setContinueOnError}
-                batchOutcomes={batchOutcomes}
-                activeTargetId={
-                  flashing ? (stageEvent?.targetId ?? null) : null
-                }
-                manualPort={manualPort}
-                onManualPortChange={setManualPort}
-                showMtkRebootMode={
-                  resolved?.engine === "mtk_v5" || resolved?.engine === "mtk_v6"
-                }
-                mtkRebootMode={mtkRebootMode}
-                onMtkRebootModeChange={setMtkRebootMode}
-                onEnterDownloadMode={(serial, vendor) =>
-                  void handleEnterDownloadMode(serial, vendor)
-                }
-                autoEnterMode={autoEnterMode}
-                onAutoEnterModeChange={setAutoEnterMode}
-                reset={reset}
-                onResetChange={setReset}
-                waitAdb={waitAdb}
-                onWaitAdbChange={setWaitAdb}
-                autoCapture={autoCapture}
-                onAutoCaptureChange={setAutoCapture}
-                onRefresh={() => void refreshTargets(path, candidate)}
-                busy={busy}
-              />
-
-              {stageEvent && (
-                <div className="grid gap-1 text-sm">
-                  <p role="status">
-                    {stageEvent.targetIndex && stageEvent.targetTotal
-                      ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
-                      : ""}
-                    {localizeFlashText(stageEvent.message)}
-                  </p>
-                  {stageEvent.percent !== null && (
-                    <Progress value={stageEvent.percent} />
-                  )}
-                </div>
-              )}
-
-              {status && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p
-                    role="status"
-                    className="whitespace-pre-wrap break-all text-sm"
-                  >
-                    {status}
-                  </p>
-                  {capturedSerial && onCaptureDevice && (
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        onCaptureDevice(
-                          capturedSerial,
-                          resolved?.selectedFile ?? path.trim(),
-                        )
-                      }
-                    >
-                      <Smartphone aria-hidden="true" size={14} />
-                      {t("directFlash.captureNow")}
-                    </Button>
-                  )}
-                </div>
-              )}
-
-              {logs.length > 0 && (
-                <pre
-                  role="log"
-                  aria-label={t("vendorFlash.log")}
-                  className="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words"
-                >
-                  {logs.join("\n")}
-                </pre>
-              )}
+              {setupContent}
+              {activityContent}
             </>
           )}
         </div>
 
-        <DialogFooter>
-          <Button
-            variant="outline"
-            disabled={flashing || downloading}
-            onClick={() => onOpenChange(false)}
+        <DialogFooter className="shrink-0 flex flex-wrap items-center justify-between gap-2 sm:justify-between">
+          <span
+            className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+            title={footerHint}
           >
-            {t("settings.close")}
-          </Button>
-          <Button disabled={!canFlash} onClick={() => void handleFlash()}>
-            <Zap aria-hidden="true" size={14} />
-            {flashing
-              ? t("flash.working")
-              : batchMode
-                ? t("directFlash.flashBatchAction", { count: batchIds.length })
-                : t("directFlash.flashAction")}
-          </Button>
+            {footerHint}
+          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="outline"
+              disabled={flashing || downloading}
+              onClick={() => onOpenChange(false)}
+            >
+              {t("settings.close")}
+            </Button>
+            {flashButton}
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

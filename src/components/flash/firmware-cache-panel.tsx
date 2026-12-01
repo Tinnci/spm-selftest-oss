@@ -252,7 +252,7 @@ export function FirmwareCachePanel({
       {overview.entries.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t("flashCache.empty")}</p>
       ) : (
-        <ul className="max-h-44 space-y-1 overflow-auto">
+        <ul className="divide-y overflow-hidden rounded-md border">
           {overview.entries.map((entry) => {
             const tooltip = entry.sha256
               ? `${entry.sourcePath} · SHA-256: ${entry.sha256.slice(0, 12)}`
@@ -260,7 +260,7 @@ export function FirmwareCachePanel({
             return (
               <li
                 key={entry.key}
-                className="flex items-center justify-between gap-2 rounded border px-2 py-1 text-xs"
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">

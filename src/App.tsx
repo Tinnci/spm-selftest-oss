@@ -10,6 +10,7 @@ import {
   Sun,
   Upload,
   X,
+  Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { BrandMark } from "@/components/brand-mark";
@@ -38,7 +39,6 @@ function AppShell() {
   useTranslation();
   const toast = useToast();
   const [settings, setSettings] = useState(false);
-  const [directFlashOpen, setDirectFlashOpen] = useState(false);
   const [directFlashPath, setDirectFlashPath] = useState<string>();
   const [directFlashSeq, setDirectFlashSeq] = useState(0);
   const [directFlashAutoStart, setDirectFlashAutoStart] = useState(false);
@@ -49,7 +49,7 @@ function AppShell() {
     id: number;
   } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [view, setView] = useState<"selftest" | "guide">("selftest");
+  const [view, setView] = useState<"selftest" | "flash" | "guide">("selftest");
   const [currentTheme, setCurrentTheme] = useState(themePreference);
   const [preferences, setPreferences] = useState(readPreferences);
   const [version, setVersion] = useState("");
@@ -156,7 +156,7 @@ function AppShell() {
       ) {
         return true;
       }
-      if (directFlashOpen) return true;
+      if (view === "flash") return true;
       const base = path.split(/[\\/]/).pop() ?? "";
       return base !== "" && !base.includes(".");
     };
@@ -188,7 +188,7 @@ function AppShell() {
               void handleToolDrop(toolFile);
               return;
             }
-            if (directFlashOpen && directFlashMissingTool) {
+            if (view === "flash" && directFlashMissingTool) {
               void configureFlashToolPath(first)
                 .then((result) => {
                   setToolsRevision((n) => n + 1);
@@ -210,7 +210,7 @@ function AppShell() {
             if (firmwarePath) {
               setDirectFlashPath(firmwarePath);
               setDirectFlashSeq((n) => n + 1);
-              setDirectFlashOpen(true);
+              setView("flash");
               return;
             }
             const zipPath = paths.find((p) => p.toLowerCase().endsWith(".zip"));
@@ -222,14 +222,14 @@ function AppShell() {
                 if (route && route.action !== "local") {
                   setDirectFlashPath(zipPath);
                   setDirectFlashSeq((n) => n + 1);
-                  setDirectFlashOpen(true);
+                  setView("flash");
                   return;
                 }
                 try {
                   await resolveFirmwareVersion(zipPath);
                   setDirectFlashPath(zipPath);
                   setDirectFlashSeq((n) => n + 1);
-                  setDirectFlashOpen(true);
+                  setView("flash");
                 } catch {
                   await handleImportPath(zipPath);
                 }
@@ -250,7 +250,7 @@ function AppShell() {
   }, [
     handleImportPath,
     handleToolDrop,
-    directFlashOpen,
+    view,
     directFlashMissingTool,
     settings,
     toast,
@@ -278,36 +278,9 @@ function AppShell() {
           setDirectFlashPath(initialPath);
           setDirectFlashAutoStart(Boolean(autoStart));
           setDirectFlashSeq((n) => n + 1);
-          setDirectFlashOpen(true);
+          setView("flash");
         }}
       />
-
-      {desktop() ? (
-        <DirectFlashDialog
-          open={directFlashOpen}
-          onOpenChange={(next) => {
-            setDirectFlashOpen(next);
-            if (!next) {
-              setDirectFlashPath(undefined);
-              setDirectFlashAutoStart(false);
-            }
-          }}
-          language={language}
-          collecting={busy}
-          initialPath={directFlashPath}
-          initialPathSeq={directFlashSeq}
-          autoStart={directFlashAutoStart}
-          toolsRevision={toolsRevision}
-          onEngineMissingChange={setDirectFlashMissingTool}
-          onFlashBusyChange={setFlashingBusy}
-          onCaptureDevice={(serial, note) => {
-            setDirectFlashOpen(false);
-            setDirectFlashPath(undefined);
-            setView("selftest");
-            setPendingCapture({ serial, note, id: Date.now() });
-          }}
-        />
-      ) : null}
 
       <header className="appbar" data-tauri-drag-region>
         <button
@@ -336,6 +309,22 @@ function AppShell() {
               {t("settings.update.available", {
                 version: update.availableVersion,
               })}
+            </Button>
+          ) : null}
+          {desktop() ? (
+            <Button
+              variant={view === "flash" ? "secondary" : "ghost"}
+              size="sm"
+              aria-pressed={view === "flash"}
+              title={t("directFlash.title")}
+              onClick={() =>
+                setView((current) =>
+                  current === "flash" ? "selftest" : "flash",
+                )
+              }
+            >
+              <Zap aria-hidden="true" />
+              {t("directFlash.navLabel")}
             </Button>
           ) : null}
           <Button
@@ -429,6 +418,32 @@ function AppShell() {
       ) : null}
 
       <div className="app-body">
+        {desktop() ? (
+          <DirectFlashDialog
+            mode="workspace"
+            open={view === "flash"}
+            onOpenChange={(next) => {
+              if (!next) {
+                setView("selftest");
+                setDirectFlashPath(undefined);
+                setDirectFlashAutoStart(false);
+              }
+            }}
+            language={language}
+            collecting={busy}
+            initialPath={directFlashPath}
+            initialPathSeq={directFlashSeq}
+            autoStart={directFlashAutoStart}
+            toolsRevision={toolsRevision}
+            onEngineMissingChange={setDirectFlashMissingTool}
+            onFlashBusyChange={setFlashingBusy}
+            onCaptureDevice={(serial, note) => {
+              setDirectFlashPath(undefined);
+              setView("selftest");
+              setPendingCapture({ serial, note, id: Date.now() });
+            }}
+          />
+        ) : null}
         {view === "guide" ? (
           <div className="window-scroll">
             <main className="page-content">
@@ -441,7 +456,7 @@ function AppShell() {
               />
             </main>
           </div>
-        ) : (
+        ) : view === "selftest" ? (
           <SelfTestPage
             onActivity={setBusy}
             recordTags={preferences.recordTags}
@@ -454,14 +469,12 @@ function AppShell() {
             shortcutsOpen={shortcutsOpen}
             onShortcutsOpenChange={setShortcutsOpen}
             onImportBackup={() => void handleImportPath()}
-            onOpenDirectFlash={
-              desktop() ? () => setDirectFlashOpen(true) : undefined
-            }
+            onOpenDirectFlash={desktop() ? () => setView("flash") : undefined}
             flashingBusy={flashingBusy}
             captureRequest={pendingCapture}
             refreshKey={recordsRevision}
           />
-        )}
+        ) : null}
       </div>
 
       {dropKind ? (

@@ -1,5 +1,6 @@
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -119,7 +120,7 @@ describe("Direct version flashing", () => {
       screen.getByRole("button", { name: "Direct flash by path" }),
     );
     const dialog = within(
-      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+      await screen.findByRole("main", { name: "Direct version flashing" }),
     );
     const input = dialog.getByLabelText("Firmware version path");
     await user.type(input, remote);
@@ -232,7 +233,7 @@ describe("Direct version flashing", () => {
       screen.getByRole("button", { name: "Direct flash by path" }),
     );
     const dialog = within(
-      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+      await screen.findByRole("main", { name: "Direct version flashing" }),
     );
     await user.type(
       dialog.getByLabelText("Firmware version path"),
@@ -379,7 +380,7 @@ describe("Direct version flashing", () => {
       screen.getByRole("button", { name: "Direct flash by path" }),
     );
     const dialog = within(
-      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+      await screen.findByRole("main", { name: "Direct version flashing" }),
     );
     await user.type(
       dialog.getByLabelText("Firmware version path"),
@@ -468,13 +469,10 @@ describe("Direct version flashing", () => {
 
     render(<App />);
     const user = userEvent.setup();
-    await user.click(
-      screen.getByRole("button", { name: "Direct flash by path" }),
-    );
+    await user.click(screen.getByRole("button", { name: "Direct Flash" }));
     const dialog = within(
-      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+      await screen.findByRole("main", { name: "Direct version flashing" }),
     );
-    await user.click(dialog.getByRole("button", { name: "Flash history" }));
     await dialog.findByText("SMR.pac");
     await user.click(dialog.getByRole("button", { name: "Use path" }));
     await dialog.findByText("Restored SMR.pac");
@@ -523,7 +521,7 @@ describe("Direct version flashing", () => {
       screen.getByRole("button", { name: "Direct flash by path" }),
     );
     const dialog = within(
-      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+      await screen.findByRole("main", { name: "Direct version flashing" }),
     );
     await user.click(dialog.getByRole("button", { name: "Paste link" }));
     expect(invoke).toHaveBeenCalledWith("flash_resolve_version", {
@@ -611,7 +609,7 @@ describe("Direct version flashing", () => {
       screen.getByRole("button", { name: "Direct flash by path" }),
     );
     const dialog = within(
-      await screen.findByRole("dialog", { name: "Direct version flashing" }),
+      await screen.findByRole("main", { name: "Direct version flashing" }),
     );
     await user.type(
       dialog.getByLabelText("Firmware version path"),
@@ -1145,5 +1143,67 @@ describe("Direct version flashing", () => {
     await screen.findByText(
       /Flashed sample_build\.pac · Process exit: 0 · Vendor write confirmed · ADB reconnect timed out/,
     );
+  });
+
+  it("ignores Enter during IME composition and inspects on normal Enter", async () => {
+    mockIPC(() => undefined);
+    const samplePath = String.raw`D:\Firmware\sample_build.pac`;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools") return { firmware_download: false } as T;
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [],
+          recommendedId: null,
+          multipleMatches: false,
+          defaultModeGuidance: "",
+        } as T;
+      }
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: samplePath,
+          normalizedPath: samplePath,
+          isRemote: false,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "sample_build.pac",
+          summary: "UNISOC PAC",
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, samplePath);
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(invoke).not.toHaveBeenCalledWith(
+      "flash_resolve_version",
+      expect.anything(),
+    );
+
+    fireEvent.keyDown(input, { key: "Enter", isComposing: false });
+    await screen.findByText("UNISOC PAC");
+    expect(invoke).toHaveBeenCalledWith("flash_resolve_version", {
+      path: samplePath,
+    });
   });
 });
