@@ -14,6 +14,74 @@
 }
 body {
   margin: 0;
+  overflow-wrap: break-word;
+}
+:where(a, code) {
+  overflow-wrap: anywhere;
+}
+::selection {
+  background: color-mix(in srgb, var(--primary) 24%, transparent);
+  color: var(--foreground);
+}
+h1,
+h2,
+h3,
+th {
+  text-wrap: balance;
+}
+.welcome-guide p,
+.selftest-empty p,
+.workspace-heading-text > p {
+  text-wrap: pretty;
+}
+[data-slot="textarea"] {
+  resize: vertical;
+  field-sizing: content;
+}
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+.skip-link:focus-visible {
+  position: fixed;
+  top: 10px;
+  left: 12px;
+  z-index: 1000;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: var(--elev-2);
+}
+@media (forced-colors: active) {
+  :where(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [tabindex]
+  ):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+@media (pointer: coarse) {
+  button:not(.selftest-pin-btn),
+  [role="tab"] {
+    min-block-size: 40px;
+  }
 }
 button {
   font: inherit;
@@ -85,14 +153,6 @@ h1 {
 @media (prefers-reduced-motion: no-preference) {
   :root {
     interpolate-size: allow-keywords;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
   }
 }
 @media (max-width: 760px) {
@@ -312,6 +372,7 @@ h1 {
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  scroll-padding-top: 48px;
 }
 .appbar > :last-child:not(.window-controls) {
   margin-right: 24px;
@@ -561,6 +622,7 @@ h1 {
   display: flex;
   align-items: flex-start;
   flex-wrap: wrap;
+  flex-wrap: balance;
   min-width: 0;
   max-width: 100%;
   gap: 8px;
@@ -580,6 +642,7 @@ h1 {
   max-width: min(660px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 20px;
 }
 .app-settings-dialog[data-slot="dialog-content"] {
@@ -645,6 +708,7 @@ h1 {
   height: 16px;
   flex-shrink: 0;
   color: var(--muted-foreground);
+  transition: rotate var(--motion-enter) var(--motion-emphasized);
 }
 .settings-group[open] > summary .settings-group-chevron {
   rotate: 180deg;
@@ -693,6 +757,7 @@ h1 {
 .settings-actions {
   display: flex;
   flex-wrap: wrap;
+  flex-wrap: balance;
   gap: 8px;
 }
 .settings-record-tags,
@@ -729,6 +794,7 @@ h1 {
   display: grid;
   max-height: 15rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
   margin: 4px 0;
   padding: 0 8px;
   border: 1px solid var(--line);
@@ -836,12 +902,8 @@ h1 {
     background-position: -13.2px 0;
   }
 }
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--input) transparent;
-}
-*:hover {
-  scrollbar-color: var(--faint) transparent;
+:root {
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 .window-scroll {
   scrollbar-gutter: stable;

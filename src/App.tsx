@@ -88,6 +88,16 @@ function AppShell() {
   const language = locale();
   const otherLanguage = language === "zh-CN" ? "en" : "zh-CN";
 
+  useEffect(() => {
+    const appTitle = t("app.name");
+    document.title =
+      view === "flash"
+        ? `${t("directFlash.title")} | ${appTitle}`
+        : view === "guide"
+          ? `${t("guide.title")} | ${appTitle}`
+          : appTitle;
+  }, [view, language]);
+
   const handleImportPath = useCallback(
     async (path?: string) => {
       try {
@@ -258,6 +268,9 @@ function AppShell() {
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-link visually-hidden">
+        {t("a11y.skipToContent")}
+      </a>
       <SettingsDialog
         open={settings}
         onOpenChange={setSettings}
@@ -446,7 +459,7 @@ function AppShell() {
         ) : null}
         {view === "guide" ? (
           <div className="window-scroll">
-            <main className="page-content">
+            <main id="main-content" tabIndex={-1} className="page-content">
               <WelcomeGuide
                 onStart={() => {
                   updatePreferences({ guideDismissed: true });

@@ -1,3 +1,15 @@
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 .selftest-field {
   display: flex;
   flex-direction: column;
@@ -352,6 +364,8 @@
 .selftest-detail {
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-top: 52px;
   container-type: inline-size;
   container-name: detail;
 }
@@ -377,8 +391,46 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
   scroll-padding-inline: 16px;
   scrollbar-width: none;
+}
+.selftest-tabs > [role="tab"] {
+  scroll-snap-align: start;
+}
+@supports (animation-timeline: scroll(self inline)) {
+  .selftest-tabs {
+    --fade-size: 2.5rem;
+    scroll-padding-inline: 2.5rem;
+    mask:
+      linear-gradient(black, black) no-clip subtract,
+      linear-gradient(to right, black, transparent) 0 0 / var(--fade-start) 100%
+        no-repeat no-clip,
+      linear-gradient(to right, transparent, black) 100% 0 / var(--fade-end)
+        100% no-repeat no-clip;
+    animation:
+      selftest-reveal-fade-start linear both,
+      selftest-hide-fade-end linear both;
+    animation-timeline: scroll(self inline);
+    animation-range:
+      0 var(--fade-size),
+      calc(100% - var(--fade-size)) 100%;
+  }
+}
+@keyframes selftest-reveal-fade-start {
+  to {
+    --fade-start: var(--fade-size);
+  }
+}
+@keyframes selftest-hide-fade-end {
+  from {
+    --fade-end: var(--fade-size);
+  }
+}
+@media (forced-colors: active) {
+  .selftest-tabs > [role="tab"][aria-selected="true"] {
+    border-block-end: 2px solid Highlight;
+  }
 }
 .selftest-tabs-indicator {
   position: absolute;
@@ -1510,6 +1562,10 @@
 .selftest-mono-item:hover {
   background: var(--muted);
 }
+.selftest-mono-item:nth-child(n + 25) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}
 .selftest-mono-item-text {
   min-width: 0;
   word-break: break-all;
@@ -1521,9 +1577,16 @@
   transition: opacity 120ms ease;
 }
 .selftest-mono-item:hover .selftest-mono-item-icon,
+.selftest-mono-item:focus-within .selftest-mono-item-icon,
 .selftest-mono-item:focus-visible .selftest-mono-item-icon,
 .selftest-mono-item.is-copied .selftest-mono-item-icon {
   opacity: 1;
+}
+@media (hover: none) {
+  .selftest-mono-item-icon,
+  .selftest-pin-btn {
+    opacity: 1;
+  }
 }
 .selftest-mono-item.is-copied .selftest-mono-item-icon {
   color: var(--ok);
@@ -1600,6 +1663,7 @@
     background 120ms ease;
 }
 .selftest-record-card:hover .selftest-pin-btn,
+.selftest-record-card:focus-within .selftest-pin-btn,
 .selftest-pin-btn:focus-visible,
 .selftest-pin-btn.is-pinned {
   opacity: 1;
@@ -1735,7 +1799,12 @@
 .selftest-active-filters {
   display: flex;
   flex-wrap: wrap;
+  flex-wrap: balance;
   gap: 4px;
+}
+.selftest-record-card:nth-child(n + 20) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 .selftest-filter-pill {
   display: inline-flex;

@@ -1,4 +1,8 @@
 :root {
+  color-scheme: light;
+  accent-color: var(--primary);
+  --scrollbar-thumb: #6c768e;
+  --scrollbar-track: transparent;
   --background: #f2f4f9;
   --foreground: #1d2333;
   --card: #ffffff;
@@ -31,7 +35,8 @@
   --popup-shadow:
     0 10px 30px color-mix(in srgb, #000 16%, transparent),
     0 1px 3px color-mix(in srgb, #000 8%, transparent);
-  --popup-border: 1px solid color-mix(in srgb, var(--foreground) 12%, var(--line));
+  --popup-border: 1px solid
+    color-mix(in srgb, var(--foreground) 12%, var(--line));
   --sidebar: oklch(0.985 0 0);
   --sidebar-foreground: oklch(0.145 0 0);
   --sidebar-primary: oklch(0.205 0 0);
@@ -100,6 +105,8 @@
 
 .dark {
   color-scheme: dark;
+  --scrollbar-thumb: #8893ad;
+  --scrollbar-track: transparent;
   --background: #151821;
   --foreground: #e8ebf5;
   --card: #1d2230;
@@ -182,4 +189,16 @@
   --elev-1: 0 1px 2px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.35);
   --elev-2: 0 10px 28px rgb(0 0 0 / 0.55);
   --elev-3: 0 24px 60px rgb(0 0 0 / 0.65);
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --scrollbar-thumb: #1d2333;
+    --scrollbar-track: #ffffff;
+  }
+
+  .dark {
+    --scrollbar-thumb: #ffffff;
+    --scrollbar-track: #151821;
+  }
 }

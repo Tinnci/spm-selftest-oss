@@ -3,6 +3,7 @@
   "app.scope": "Android device collection & records",
   "app.browserPreview": "Browser preview: collection and local records are available in the desktop app.",
   "nav.label": "Main navigation",
+  "a11y.skipToContent": "Skip to main content",
   "nav.selftest": "Self-Test",
   "nav.guide": "Guide",
   "nav.settings": "Settings",

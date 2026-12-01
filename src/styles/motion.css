@@ -218,6 +218,34 @@
   }
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  [data-slot="button"] {
+    transition:
+      scale var(--motion-feedback) var(--motion-emphasized),
+      background-color var(--motion-feedback) ease-out,
+      border-color var(--motion-feedback) ease-out,
+      color var(--motion-feedback) ease-out;
+  }
+
+  [data-slot="button"]:active:not(:disabled) {
+    scale: 0.98;
+  }
+
+  @supports selector(::details-content) {
+    .settings-group::details-content {
+      block-size: 0;
+      overflow: clip;
+      transition:
+        block-size var(--motion-enter) var(--motion-emphasized),
+        content-visibility var(--motion-enter) allow-discrete;
+    }
+
+    .settings-group[open]::details-content {
+      block-size: auto;
+    }
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

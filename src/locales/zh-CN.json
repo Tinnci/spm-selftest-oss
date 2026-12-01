@@ -3,6 +3,7 @@
   "app.scope": "Android 设备采集与记录",
   "app.browserPreview": "浏览器预览模式：采集与本地记录仅在桌面应用中可用。",
   "nav.label": "主导航",
+  "a11y.skipToContent": "跳到主要内容",
   "nav.selftest": "设备自测",
   "nav.guide": "使用引导",
   "nav.settings": "设置",

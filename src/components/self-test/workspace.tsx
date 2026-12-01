@@ -18,7 +18,8 @@ export function SelfTestWorkspace({
   const { t } = useTranslation();
   return (
     <main
-      id="main"
+      id="main-content"
+      tabIndex={-1}
       className="window-scroll selftest-page"
       aria-label={t("nav.selftest")}
     >

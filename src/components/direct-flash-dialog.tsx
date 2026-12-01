@@ -1206,6 +1206,8 @@ export function DirectFlashDialog({
     return (
       <div className={open ? "window-scroll" : "hidden"}>
         <main
+          id={open ? "main-content" : undefined}
+          tabIndex={open ? -1 : undefined}
           className="page-content grid gap-6"
           aria-label={t("directFlash.title")}
         >

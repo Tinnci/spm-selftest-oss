@@ -2,14 +2,28 @@ export type Theme = "light" | "dark";
 
 const storageKey = "spm.selftest.theme.v1";
 
+function hasStoredTheme(): boolean {
+  try {
+    const value = window.localStorage.getItem(storageKey);
+    return value === "dark" || value === "light";
+  } catch {
+    return false;
+  }
+}
+
+function systemTheme(): Theme {
+  if (typeof window === "undefined") return "light";
+  return window.matchMedia?.("(prefers-color-scheme: dark)")?.matches
+    ? "dark"
+    : "light";
+}
+
 function stored(): Theme {
   try {
-    return window.localStorage.getItem(storageKey) === "dark"
-      ? "dark"
-      : "light";
-  } catch {
-    return "light";
-  }
+    const value = window.localStorage.getItem(storageKey);
+    if (value === "dark" || value === "light") return value;
+  } catch {}
+  return systemTheme();
 }
 
 let theme = stored();
@@ -27,3 +41,13 @@ export function setTheme(value: Theme) {
 }
 
 apply();
+
+if (typeof window !== "undefined") {
+  window
+    .matchMedia?.("(prefers-color-scheme: dark)")
+    ?.addEventListener?.("change", (event) => {
+      if (hasStoredTheme()) return;
+      theme = event.matches ? "dark" : "light";
+      apply();
+    });
+}
