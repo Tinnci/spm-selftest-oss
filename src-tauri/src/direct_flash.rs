@@ -357,7 +357,7 @@ fn make_history_entry(
             port: res.port.or(port),
             status: "passed".into(),
             verified: res.verified,
-            error: None,
+            error: flash_core::execute::vendor_exit_warning(res.process_exit_code),
             log_path: res.log_path.clone(),
         },
         Err(err) => FlashHistoryEntry {

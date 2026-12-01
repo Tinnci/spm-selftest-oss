@@ -634,6 +634,7 @@
   "vendorFlash.port": "COM port number",
   "vendorFlash.waiting": "Choose the firmware files, then confirm the operation.",
   "vendorFlash.verified": "The tool confirmed a successful download. Log: {{path}}",
+  "vendorFlash.abnormalExit": "The tool exited abnormally afterward ({{exitCode}}).",
   "vendorFlash.finished": "The tool exited. Check its own status and log for the result. Log: {{path}}",
   "vendorFlash.cancelled": "Package flashing canceled.",
   "vendorFlash.mtk_v5": "Download Only. Select the Scatter and OEM Download Agent for this device. Restart the device manually after flashing.",

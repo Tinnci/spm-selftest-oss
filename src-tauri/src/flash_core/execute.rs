@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{self_test, soc};
@@ -275,6 +275,58 @@ fn copy_dir_tree(
     Ok(())
 }
 
+#[derive(Default)]
+pub struct VendorDownloadStatus {
+    ended: bool,
+    passed: bool,
+    passed_after_end: bool,
+    failed: bool,
+}
+
+impl VendorDownloadStatus {
+    pub fn observe(&mut self, line: &str) {
+        if line == "End Download." {
+            self.ended = true;
+        } else if line.starts_with("Download Result = Passed;") {
+            self.passed = true;
+            self.passed_after_end |= self.ended;
+        } else if line.starts_with("Download Result = Failed;") {
+            self.failed = true;
+        }
+    }
+
+    fn successful(&self, exit_code: Option<i32>, unisoc: bool) -> bool {
+        let confirmed_before_crash =
+            unisoc && self.passed_after_end && exit_code == Some(0xc000_0409_u32 as i32);
+        (exit_code == Some(0) || confirmed_before_crash) && !self.failed && (!unisoc || self.passed)
+    }
+
+    pub fn complete(
+        &self,
+        status: ExitStatus,
+        unisoc: bool,
+        log_path: &Path,
+    ) -> Result<(i32, bool), String> {
+        let exit_code = status.code();
+        if !self.successful(exit_code, unisoc) {
+            return Err(format!(
+                "The vendor tool did not confirm a successful download ({status}). Log: {}",
+                log_path.display()
+            ));
+        }
+        Ok((exit_code.unwrap_or(0), self.passed))
+    }
+}
+
+pub fn vendor_exit_warning(exit_code: i32) -> Option<String> {
+    (exit_code != 0).then(|| {
+        format!(
+            "Vendor write confirmed, but the tool exited abnormally (0x{:08X}).",
+            exit_code as u32
+        )
+    })
+}
+
 fn run_vendor_streaming(
     exe: &Path,
     args: &[OsString],
@@ -299,8 +351,7 @@ fn run_vendor_streaming(
     }
     let mut child = cmd.spawn().map_err(|error| error.to_string())?;
     let mut reader = BufReader::new(File::open(log_path).map_err(|error| error.to_string())?);
-    let mut verified = false;
-    let mut failed = false;
+    let mut download = VendorDownloadStatus::default();
     let mut line = Vec::new();
     let mut complete = Vec::new();
     let mut tail = Vec::new();
@@ -318,12 +369,7 @@ fn run_vendor_streaming(
             }
             let text = String::from_utf8_lossy(&complete).trim().to_owned();
             if !text.is_empty() {
-                if text.starts_with("Download Result = Passed;") {
-                    verified = true;
-                }
-                if text.starts_with("Download Result = Failed;") {
-                    failed = true;
-                }
+                download.observe(&text);
                 if tail.len() >= 40 {
                     tail.remove(0);
                 }
@@ -340,13 +386,12 @@ fn run_vendor_streaming(
             complete.clear();
         }
         if let Some(status) = status {
-            if !status.success() || failed || (engine == FlashEngine::Unisoc && !verified) {
-                return Err(format!(
-                    "The vendor tool did not confirm a successful download ({status}). Log: {}",
-                    log_path.display()
-                ));
+            let (exit_code, verified) =
+                download.complete(status, engine == FlashEngine::Unisoc, log_path)?;
+            if let Some(warning) = vendor_exit_warning(exit_code) {
+                tail.push(warning);
             }
-            return Ok((status.code().unwrap_or(0), verified, tail.join("\n")));
+            return Ok((exit_code, verified, tail.join("\n")));
         }
         std::thread::sleep(Duration::from_millis(350));
     }
@@ -1302,6 +1347,24 @@ fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use super::VendorDownloadStatus;
+
+    #[test]
+    fn accepts_unisoc_fail_fast_only_after_confirmed_download() {
+        let crash = Some(0xc000_0409_u32 as i32);
+        let mut result = VendorDownloadStatus::default();
+        result.observe("Download Result = Passed;");
+        assert!(!result.successful(crash, true));
+        result.observe("End Download.");
+        assert!(!result.successful(crash, true));
+        result.observe("Download Result = Passed;");
+        assert!(result.successful(crash, true));
+        assert!(!result.successful(crash, false));
+        assert!(!result.successful(Some(1), true));
+        result.observe("Download Result = Failed;");
+        assert!(!result.successful(crash, true));
+        assert!(!result.successful(Some(0), true));
+    }
     use super::{batch_done_percent, select_reconnected_adb_device};
     use crate::self_test::AdbDevice;
 

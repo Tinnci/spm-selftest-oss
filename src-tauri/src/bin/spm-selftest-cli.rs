@@ -802,7 +802,9 @@ fn run() -> ExitCode {
                         port: result.port.or(port),
                         status: "passed".into(),
                         verified: result.verified,
-                        error: None,
+                        error: spm_selftest::flash_core::execute::vendor_exit_warning(
+                            result.process_exit_code,
+                        ),
                         log_path: result.log_path.clone(),
                     });
                     if json {

@@ -596,10 +596,12 @@ export function DirectFlashDialog({
                 serial: result.adbSerial ?? "—",
               })
             : t(`directFlash.adbReconnect.${adbReconnect}`);
+        const exitCode = result.processExitCode ?? 0;
         setStatus(
           t("directFlash.completed", {
             file: result.resolvedFile,
-            exitCode: result.processExitCode ?? 0,
+            exitCode:
+              exitCode < 0 ? `0x${(exitCode >>> 0).toString(16)}` : exitCode,
             writeStatus,
             adbStatus,
             log: result.logPath ?? "—",

@@ -7,7 +7,11 @@ import { Input } from "@/components/ui/input";
 
 type Vendor = "mtk_v5" | "mtk_v6" | "unisoc";
 export type VendorEngines = Record<Vendor, boolean>;
-type Result = { verified: boolean; log_path: string };
+type Result = {
+  verified: boolean;
+  log_path: string;
+  process_exit_code?: number;
+};
 
 const formats: Record<Vendor, string> = {
   mtk_v5: "MTK V5 · Scatter + DA",
@@ -72,14 +76,23 @@ export function VendorFlashPanel({
         },
         progress,
       });
-      setStatus(
-        result
-          ? t(
-              result.verified ? "vendorFlash.verified" : "vendorFlash.finished",
-              { path: result.log_path },
-            )
-          : t("vendorFlash.cancelled"),
-      );
+      if (result) {
+        const status = t(
+          result.verified ? "vendorFlash.verified" : "vendorFlash.finished",
+          {
+            path: result.log_path,
+          },
+        );
+        const exitCode = result.process_exit_code ?? 0;
+        const warning = exitCode
+          ? t("vendorFlash.abnormalExit", {
+              exitCode: `0x${(exitCode >>> 0).toString(16)}`,
+            })
+          : "";
+        setStatus([status, warning].filter(Boolean).join(" "));
+      } else {
+        setStatus(t("vendorFlash.cancelled"));
+      }
     } catch (error) {
       setStatus(String(error));
     } finally {

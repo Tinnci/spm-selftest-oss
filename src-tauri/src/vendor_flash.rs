@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use spm_selftest::flash_core::execute::VendorDownloadStatus;
 use spm_selftest::flash_core::resolve::{v6_reboot, validate_v6};
 use tauri::{AppHandle, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -432,6 +433,7 @@ fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<PathBu
 pub struct VendorResult {
     verified: bool,
     log_path: PathBuf,
+    process_exit_code: i32,
 }
 
 fn run_vendor(
@@ -457,8 +459,7 @@ fn run_vendor(
     }
     let mut child = cmd.spawn().map_err(|error| error.to_string())?;
     let mut reader = BufReader::new(File::open(&log_path).map_err(|error| error.to_string())?);
-    let mut verified = false;
-    let mut failed = false;
+    let mut download = VendorDownloadStatus::default();
     let mut line = Vec::new();
     let mut complete = Vec::new();
     loop {
@@ -474,23 +475,18 @@ fn run_vendor(
                 break;
             }
             let text = String::from_utf8_lossy(&complete).trim().to_owned();
-            if text.starts_with("Download Result = Passed;") {
-                verified = true;
-            }
-            if text.starts_with("Download Result = Failed;") {
-                failed = true;
-            }
+            download.observe(&text);
             let _ = progress.send(text);
             complete.clear();
         }
         if let Some(status) = status {
-            if !status.success() || failed || (matches!(vendor, Vendor::Unisoc) && !verified) {
-                return Err(format!(
-                    "The vendor tool did not confirm a successful download ({status}). Log: {}",
-                    log_path.display()
-                ));
-            }
-            return Ok(VendorResult { verified, log_path });
+            let (process_exit_code, verified) =
+                download.complete(status, matches!(vendor, Vendor::Unisoc), &log_path)?;
+            return Ok(VendorResult {
+                verified,
+                log_path,
+                process_exit_code,
+            });
         }
         std::thread::sleep(std::time::Duration::from_millis(350));
     }

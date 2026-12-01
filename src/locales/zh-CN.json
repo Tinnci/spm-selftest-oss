@@ -634,6 +634,7 @@
   "vendorFlash.port": "COM 端口号",
   "vendorFlash.waiting": "请选择固件文件，再确认刷写。",
   "vendorFlash.verified": "工具已确认下载成功。日志：{{path}}",
+  "vendorFlash.abnormalExit": "工具随后异常退出（{{exitCode}}）。",
   "vendorFlash.finished": "工具进程已退出。请查看厂商状态和日志确认结果。日志：{{path}}",
   "vendorFlash.cancelled": "已取消整包刷写。",
   "vendorFlash.mtk_v5": "使用 Download Only。请选择该机型的 Scatter 和 OEM Download Agent，刷写完成后手动重启。",
