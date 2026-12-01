@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::{self_test, soc};
@@ -10,7 +11,7 @@ use crate::{self_test, soc};
 use super::cache::{self, CacheEntry, CacheLogEvent};
 use super::ports::{list_com_ports, wait_for_com_port};
 use super::resolve::{
-    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, extract_zip_safely_with_progress,
+    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, extract_zip_safely_cancellable,
     find_mtk_companion_files, is_remote_path, is_token, normalize_path, parse_scatter_summary,
     resolve_adb, resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port,
     small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot,
@@ -21,6 +22,20 @@ use super::types::{
     DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FlashEngine, FlashProgressEvent,
     FlashStage, ResolvedFirmware, WriteConfirmation,
 };
+
+static PREPARE_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub fn reset_prepare_cancel() {
+    PREPARE_CANCELLED.store(false, Ordering::SeqCst);
+}
+
+pub fn request_prepare_cancel() {
+    PREPARE_CANCELLED.store(true, Ordering::SeqCst);
+}
+
+pub fn is_prepare_cancelled() -> bool {
+    PREPARE_CANCELLED.load(Ordering::SeqCst)
+}
 
 #[derive(Debug, Clone)]
 struct BootloaderState {
@@ -284,6 +299,9 @@ fn copy_file_with_progress(
     let mut last_percent = 255_u8;
     let started = Instant::now();
     loop {
+        if is_prepare_cancelled() {
+            return Err("Staging cancelled by user.".into());
+        }
         let count = input.read(&mut buffer).map_err(|error| error.to_string())?;
         if count == 0 {
             break;
@@ -722,28 +740,33 @@ fn prepare_local_payload(
             let payload_dir = partial_guard.path().join("payload");
             let mut last_pct = 255_u8;
             let mut last_tick = started;
-            extract_zip_safely_with_progress(&local_root, &payload_dir, |done, total| {
-                let pct = done
-                    .saturating_mul(100)
-                    .checked_div(total)
-                    .map(|r| r.min(100) as u8)
-                    .unwrap_or(0);
-                if (pct != last_pct && (pct.is_multiple_of(5) || pct == 100))
-                    || last_tick.elapsed() >= Duration::from_millis(500)
-                {
-                    last_pct = pct;
-                    last_tick = Instant::now();
-                    let (rate, eta) = compute_transfer_stats(done, total, started);
-                    emit_transfer_event(
-                        on_progress,
-                        FlashStage::Extracting,
-                        format!("Extracting firmware archive ({pct}%)…"),
-                        Some(pct),
-                        rate,
-                        eta,
-                    );
-                }
-            })?;
+            extract_zip_safely_cancellable(
+                &local_root,
+                &payload_dir,
+                &PREPARE_CANCELLED,
+                |done, total| {
+                    let pct = done
+                        .saturating_mul(100)
+                        .checked_div(total)
+                        .map(|r| r.min(100) as u8)
+                        .unwrap_or(0);
+                    if (pct != last_pct && (pct.is_multiple_of(5) || pct == 100))
+                        || last_tick.elapsed() >= Duration::from_millis(500)
+                    {
+                        last_pct = pct;
+                        last_tick = Instant::now();
+                        let (rate, eta) = compute_transfer_stats(done, total, started);
+                        emit_transfer_event(
+                            on_progress,
+                            FlashStage::Extracting,
+                            format!("Extracting firmware archive ({pct}%)…"),
+                            Some(pct),
+                            rate,
+                            eta,
+                        );
+                    }
+                },
+            )?;
             let cached_bytes = cache::dir_size_bytes(&payload_dir);
             let file_name = local_root
                 .file_name()
@@ -787,28 +810,33 @@ fn prepare_local_payload(
         let extract_started = Instant::now();
         let mut last_pct = 255_u8;
         let mut last_tick = extract_started;
-        extract_zip_safely_with_progress(&local_root, &extracted, |done, total| {
-            let pct = done
-                .saturating_mul(100)
-                .checked_div(total)
-                .map(|r| r.min(100) as u8)
-                .unwrap_or(0);
-            if (pct != last_pct && (pct.is_multiple_of(5) || pct == 100))
-                || last_tick.elapsed() >= Duration::from_millis(500)
-            {
-                last_pct = pct;
-                last_tick = Instant::now();
-                let (rate, eta) = compute_transfer_stats(done, total, extract_started);
-                emit_transfer_event(
-                    on_progress,
-                    FlashStage::Extracting,
-                    format!("Extracting firmware archive ({pct}%)…"),
-                    Some(pct),
-                    rate,
-                    eta,
-                );
-            }
-        })?;
+        extract_zip_safely_cancellable(
+            &local_root,
+            &extracted,
+            &PREPARE_CANCELLED,
+            |done, total| {
+                let pct = done
+                    .saturating_mul(100)
+                    .checked_div(total)
+                    .map(|r| r.min(100) as u8)
+                    .unwrap_or(0);
+                if (pct != last_pct && (pct.is_multiple_of(5) || pct == 100))
+                    || last_tick.elapsed() >= Duration::from_millis(500)
+                {
+                    last_pct = pct;
+                    last_tick = Instant::now();
+                    let (rate, eta) = compute_transfer_stats(done, total, extract_started);
+                    emit_transfer_event(
+                        on_progress,
+                        FlashStage::Extracting,
+                        format!("Extracting firmware archive ({pct}%)…"),
+                        Some(pct),
+                        rate,
+                        eta,
+                    );
+                }
+            },
+        )?;
         local_root = extracted;
     }
 
@@ -1359,6 +1387,7 @@ pub fn execute_version(
     desktop_dir: Option<&Path>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<DirectFlashResult, String> {
+    reset_prepare_cancel();
     emit_event(
         on_progress,
         FlashStage::Resolving,
@@ -1411,6 +1440,7 @@ pub fn execute_batch(
     desktop_dir: Option<&Path>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<DirectFlashBatchResult, String> {
+    reset_prepare_cancel();
     if options.targets.is_empty() {
         return Err("Select at least one target device to run a batch flash.".into());
     }

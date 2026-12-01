@@ -196,6 +196,20 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
         ));
     } else {
         checks.push(check("pass", "build_type_user"));
+        let mut debug_flags = Vec::new();
+        if field(record, "debuggable") == "1" {
+            debug_flags.push("ro.debuggable=1");
+        }
+        if field(record, "adb_secure") == "0" {
+            debug_flags.push("ro.adb.secure=0");
+        }
+        if !debug_flags.is_empty() {
+            checks.push(with(
+                "warn",
+                "user_build_debug_ramdisk",
+                [("props", debug_flags.join(", "))],
+            ));
+        }
     }
     if tags
         .split(',')
@@ -668,5 +682,22 @@ mod tests {
             "fingerprint_unchanged_user_build",
             "warn"
         ));
+    }
+
+    #[test]
+    fn warns_when_user_build_has_debug_ramdisk_properties() {
+        let mut rec = record("IR");
+        rec.fields.insert("buildtype".into(), "user".into());
+        rec.fields.insert("debuggable".into(), "1".into());
+        rec.fields.insert("adb_secure".into(), "0".into());
+        let checks = evaluate(&rec, None);
+        assert!(has(&checks, "user_build_debug_ramdisk", "warn"));
+
+        let mut clean = record("IR");
+        clean.fields.insert("buildtype".into(), "user".into());
+        clean.fields.insert("debuggable".into(), "0".into());
+        clean.fields.insert("adb_secure".into(), "1".into());
+        let clean_checks = evaluate(&clean, None);
+        assert!(!has(&clean_checks, "user_build_debug_ramdisk", "warn"));
     }
 }

@@ -105,6 +105,7 @@ fn main() {
             "flash_enter_download_mode",
             "flash_execute_version",
             "flash_execute_batch",
+            "flash_cancel_prepare",
             "vendor_flash_engines",
             "vendor_flash_run",
             "check_firmware_source",

@@ -33,6 +33,8 @@ pub fn extract_key_fields(props: &BTreeMap<String, String>) -> BTreeMap<String, 
         ),
         ("buildtype", &["ro.build.type"]),
         ("tags", &["ro.build.tags"]),
+        ("debuggable", &["ro.debuggable"]),
+        ("adb_secure", &["ro.adb.secure"]),
         ("android", &["ro.build.version.release"]),
         ("sdk", &["ro.build.version.sdk"]),
         (

@@ -501,14 +501,45 @@ fn inspect_single_file(
     Err("Unsupported firmware file. Choose a .pac, scatter .txt, V6 .xml, .img, or .zip.".into())
 }
 
-fn inspect_zip_entries(
-    archive_path: &Path,
-) -> Result<(Vec<FirmwareCandidate>, Vec<FastbootImage>), String> {
+pub fn detect_boot_layout_from_names<S: AsRef<str>>(names: &[S]) -> Vec<String> {
+    const KNOWN: &[&str] = &[
+        "boot",
+        "init_boot",
+        "vendor_boot",
+        "boot-debug",
+        "init_boot-debug",
+        "vendor_boot-debug",
+    ];
+    let mut found = Vec::new();
+    for &label in KNOWN {
+        let matched = names.iter().any(|raw| {
+            let file = raw
+                .as_ref()
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let Some(stem) = file.strip_suffix(".img") else {
+                return false;
+            };
+            stem == label || stem == format!("{label}_a") || stem == format!("{label}_b")
+        });
+        if matched {
+            found.push(label.to_owned());
+        }
+    }
+    found
+}
+
+type InspectedPackageEntries = (Vec<FirmwareCandidate>, Vec<FastbootImage>, Vec<String>);
+
+fn inspect_zip_entries(archive_path: &Path) -> Result<InspectedPackageEntries, String> {
     let file = File::open(archive_path).map_err(|error| error.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
     let mut candidates = Vec::new();
     let mut images = Vec::new();
     let mut invalid_errors = Vec::new();
+    let mut entry_names = Vec::new();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
         if entry.is_dir() {
@@ -526,6 +557,7 @@ fn inspect_zip_entries(
             .and_then(|value| value.to_str())
             .unwrap_or_default()
             .to_owned();
+        entry_names.push(file_name.clone());
         let lower = file_name.to_ascii_lowercase();
         let size = entry.size();
         if lower.ends_with(".pac") {
@@ -585,7 +617,8 @@ fn inspect_zip_entries(
     }
     candidates.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     images.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-    Ok((candidates, images))
+    let boot_layout = detect_boot_layout_from_names(&entry_names);
+    Ok((candidates, images, boot_layout))
 }
 
 fn collect_directory_entries(
@@ -610,14 +643,16 @@ fn collect_directory_entries(
     Ok(())
 }
 
-fn inspect_directory(dir: &Path) -> Result<(Vec<FirmwareCandidate>, Vec<FastbootImage>), String> {
+fn inspect_directory(dir: &Path) -> Result<InspectedPackageEntries, String> {
     let mut files = Vec::new();
     collect_directory_entries(dir, 0, &mut files)?;
     files.sort_by(|left, right| left.0.cmp(&right.0));
     let mut candidates = Vec::new();
     let mut images = Vec::new();
     let mut invalid_errors = Vec::new();
+    let mut entry_names = Vec::new();
     for (path, name, bytes) in files {
+        entry_names.push(name.clone());
         let rel = path
             .strip_prefix(dir)
             .unwrap_or(&path)
@@ -676,7 +711,8 @@ fn inspect_directory(dir: &Path) -> Result<(Vec<FirmwareCandidate>, Vec<Fastboot
     if candidates.is_empty() && images.is_empty() && !invalid_errors.is_empty() {
         return Err(invalid_errors.join("; "));
     }
-    Ok((candidates, images))
+    let boot_layout = detect_boot_layout_from_names(&entry_names);
+    Ok((candidates, images, boot_layout))
 }
 
 pub fn resolve_version(
@@ -699,7 +735,7 @@ pub fn resolve_version(
             .unwrap_or_default()
             .to_ascii_lowercase();
         if lower.ends_with(".zip") {
-            let (candidates, images) = inspect_zip_entries(&normalized)?;
+            let (candidates, images, boot_layout) = inspect_zip_entries(&normalized)?;
             return build_bundle_resolution(
                 raw_path,
                 normalized,
@@ -707,6 +743,7 @@ pub fn resolve_version(
                 true,
                 candidates,
                 images,
+                boot_layout,
                 candidate,
                 desktop_dir,
             );
@@ -716,6 +753,10 @@ pub fn resolve_version(
             .file_name()
             .and_then(|value| value.to_str())
             .map(str::to_owned);
+        let boot_layout = selected_file
+            .as_deref()
+            .map(|name| detect_boot_layout_from_names(&[name]))
+            .unwrap_or_default();
         let available = resolve_vendor_engine(details.engine, desktop_dir).is_some();
         return Ok(ResolvedFirmware {
             input_path: raw_path.trim().to_owned(),
@@ -734,11 +775,12 @@ pub fn resolve_version(
             engine_available: available,
             engine_hint: (!available).then(|| engine_hint(details.engine).to_owned()),
             needs_staging: is_remote,
+            boot_layout,
         });
     }
 
     if metadata.is_dir() {
-        let (candidates, images) = inspect_directory(&normalized)?;
+        let (candidates, images, boot_layout) = inspect_directory(&normalized)?;
         return build_bundle_resolution(
             raw_path,
             normalized,
@@ -746,6 +788,7 @@ pub fn resolve_version(
             false,
             candidates,
             images,
+            boot_layout,
             candidate,
             desktop_dir,
         );
@@ -762,6 +805,7 @@ fn build_bundle_resolution(
     is_archive: bool,
     candidates: Vec<FirmwareCandidate>,
     images: Vec<FastbootImage>,
+    boot_layout: Vec<String>,
     candidate_filter: Option<&str>,
     desktop_dir: Option<&Path>,
 ) -> Result<ResolvedFirmware, String> {
@@ -790,6 +834,7 @@ fn build_bundle_resolution(
             engine_available: available,
             engine_hint: (!available).then(|| engine_hint(FlashEngine::Fastboot).to_owned()),
             needs_staging: is_remote || is_archive,
+            boot_layout,
         });
     }
 
@@ -861,6 +906,7 @@ fn build_bundle_resolution(
             engine_available: available,
             engine_hint: (!available).then(|| engine_hint(chosen.engine).to_owned()),
             needs_staging: is_remote || is_archive,
+            boot_layout,
         });
     }
 
@@ -884,6 +930,7 @@ fn build_bundle_resolution(
         engine_available: true,
         engine_hint: None,
         needs_staging: is_remote || is_archive,
+        boot_layout,
     })
 }
 
@@ -894,6 +941,19 @@ pub fn extract_zip_safely(archive_path: &Path, dest: &Path) -> Result<(), String
 pub fn extract_zip_safely_with_progress<F>(
     archive_path: &Path,
     dest: &Path,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
+    let never_cancel = std::sync::atomic::AtomicBool::new(false);
+    extract_zip_safely_cancellable(archive_path, dest, &never_cancel, on_progress)
+}
+
+pub fn extract_zip_safely_cancellable<F>(
+    archive_path: &Path,
+    dest: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
     mut on_progress: F,
 ) -> Result<(), String>
 where
@@ -964,6 +1024,9 @@ where
             let mut out = File::create(&target).map_err(|error| error.to_string())?;
             let _ = out.set_len(entry_size);
             loop {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("Extraction cancelled by user.".into());
+                }
                 let count = entry.read(&mut buffer).map_err(|error| error.to_string())?;
                 if count == 0 {
                     break;
@@ -1003,7 +1066,7 @@ where
                         zip::ZipArchive::new(BufReader::with_capacity(1024 * 1024, f))
                             .map_err(|error| error.to_string())?;
                     let mut buffer = vec![0_u8; 2 * 1024 * 1024];
-                    while !aborted_ref.load(Ordering::Relaxed) {
+                    while !aborted_ref.load(Ordering::Relaxed) && !cancel.load(Ordering::Relaxed) {
                         let job_idx = next_ref.fetch_add(1, Ordering::Relaxed);
                         let Some((entry_index, target, entry_size)) = jobs_ref.get(job_idx) else {
                             break;
@@ -1014,8 +1077,9 @@ where
                         let mut out = File::create(target).map_err(|error| error.to_string())?;
                         let _ = out.set_len(*entry_size);
                         loop {
-                            if aborted_ref.load(Ordering::Relaxed) {
-                                break;
+                            if aborted_ref.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed)
+                            {
+                                return Err("Extraction cancelled by user.".into());
                             }
                             let count =
                                 entry.read(&mut buffer).map_err(|error| error.to_string())?;
@@ -1985,5 +2049,16 @@ mod tests {
         );
         assert_eq!(fs::read(dest.join("meta.txt")).unwrap(), meta_bytes);
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_gki_and_debug_boot_layout_from_names() {
+        let layout = super::detect_boot_layout_from_names(&[
+            "images/boot.img",
+            "images/init_boot.img",
+            "images/vendor_boot-debug.img",
+            "images/system.img",
+        ]);
+        assert_eq!(layout, vec!["boot", "init_boot", "vendor_boot-debug"]);
     }
 }

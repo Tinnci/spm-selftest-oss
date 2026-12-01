@@ -691,3 +691,9 @@ pub async fn flash_execute_batch(
 
     Ok(Some(batch))
 }
+
+#[tauri::command]
+pub fn flash_cancel_prepare() -> bool {
+    flash_core::execute::request_prepare_cancel();
+    true
+}

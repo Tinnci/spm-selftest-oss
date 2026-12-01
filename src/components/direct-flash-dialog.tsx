@@ -3,16 +3,18 @@ import {
   ClipboardPaste,
   Download,
   FileArchive,
+  FileText,
   FolderOpen,
   History,
   RefreshCw,
   Smartphone,
   Zap,
 } from "lucide-react";
-import { readClipboardText } from "@/api/shell";
+import { readClipboardText, revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import {
   cancelFirmwareDownload,
+  cancelFlashPrepare,
   clearFlashHistory,
   configureFlashToolPath,
   discoverFlashTargets,
@@ -112,7 +114,10 @@ export function DirectFlashDialog({
   autoStart?: boolean;
   toolsRevision?: number;
   onEngineMissingChange?: (missing: boolean) => void;
-  onFlashBusyChange?: (busy: boolean) => void;
+  onFlashBusyChange?: (
+    busy: boolean,
+    kind?: "downloading" | "flashing",
+  ) => void;
   onBackgroundNotice?: (ok: boolean, message: string) => void;
   onFlashed?: () => void;
   onCaptureDevice?: (serial: string, note?: string) => void;
@@ -148,6 +153,7 @@ export function DirectFlashDialog({
   const [flashing, setFlashing] = useState(false);
   const [stageEvent, setStageEvent] = useState<FlashProgressEvent | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const [showAllLogs, setShowAllLogs] = useState(false);
   const [inspectError, setInspectError] = useState("");
   const [remoteRoute, setRemoteRoute] = useState<FirmwarePathRoute | null>(
     null,
@@ -156,6 +162,7 @@ export function DirectFlashDialog({
   const [approvedRootBanner, setApprovedRootBanner] = useState(false);
   const [approveRootError, setApproveRootError] = useState("");
   const [status, setStatus] = useState("");
+  const [lastLogPath, setLastLogPath] = useState<string | null>(null);
   const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<FlashHistoryEntry[]>([]);
@@ -173,7 +180,10 @@ export function DirectFlashDialog({
   const downloadCancelledRef = useRef(false);
 
   useEffect(() => {
-    onFlashBusyChange?.(flashing || downloading);
+    onFlashBusyChange?.(
+      flashing || downloading,
+      flashing ? "flashing" : downloading ? "downloading" : undefined,
+    );
   }, [flashing, downloading, onFlashBusyChange]);
 
   useEffect(() => {
@@ -516,7 +526,9 @@ export function DirectFlashDialog({
     if (!resolved?.engine) return;
     setFlashing(true);
     setStatus("");
+    setLastLogPath(null);
     setLogs([]);
+    setShowAllLogs(false);
     setStageEvent(null);
     setBatchOutcomes([]);
     setCapturedSerial(null);
@@ -662,6 +674,7 @@ export function DirectFlashDialog({
             log: result.logPath ?? "—",
           }),
         );
+        setLastLogPath(result.logPath ?? null);
         if (result.adbSerial && adbReconnect === "connected") {
           setCapturedSerial(result.adbSerial);
           if (autoCapture && onCaptureDevice) {
@@ -1201,17 +1214,31 @@ export function DirectFlashDialog({
                 : ""}
               {localizeFlashText(stageEvent.message)}
             </p>
-            {(() => {
-              const stats = formatTransferStats(
-                stageEvent.bytesPerSec,
-                stageEvent.etaSeconds,
-              );
-              return stats ? (
-                <span className="font-mono text-xs text-muted-foreground">
-                  {stats}
-                </span>
-              ) : null;
-            })()}
+            <div className="flex items-center gap-2">
+              {(() => {
+                const stats = formatTransferStats(
+                  stageEvent.bytesPerSec,
+                  stageEvent.etaSeconds,
+                );
+                return stats ? (
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {stats}
+                  </span>
+                ) : null;
+              })()}
+              {flashing &&
+                (stageEvent.stage === "staging" ||
+                  stageEvent.stage === "extracting") && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-6 px-2 text-xs"
+                    onClick={() => void cancelFlashPrepare()}
+                  >
+                    {t("directFlash.cancelPrepare")}
+                  </Button>
+                )}
+            </div>
           </div>
           {stageEvent.percent !== null && (
             <Progress value={stageEvent.percent} />
@@ -1224,31 +1251,59 @@ export function DirectFlashDialog({
           <p role="status" className="whitespace-pre-wrap break-all text-sm">
             {status}
           </p>
-          {capturedSerial && onCaptureDevice && (
-            <Button
-              size="sm"
-              onClick={() =>
-                onCaptureDevice(
-                  capturedSerial,
-                  resolved?.selectedFile ?? path.trim(),
-                )
-              }
-            >
-              <Smartphone aria-hidden="true" size={14} />
-              {t("directFlash.captureNow")}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {lastLogPath && desktop() && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void revealPath(lastLogPath)}
+              >
+                <FileText aria-hidden="true" size={14} />
+                {t("directFlash.openLog")}
+              </Button>
+            )}
+            {capturedSerial && onCaptureDevice && (
+              <Button
+                size="sm"
+                onClick={() =>
+                  onCaptureDevice(
+                    capturedSerial,
+                    resolved?.selectedFile ?? path.trim(),
+                  )
+                }
+              >
+                <Smartphone aria-hidden="true" size={14} />
+                {t("directFlash.captureNow")}
+              </Button>
+            )}
+          </div>
         </div>
       )}
 
       {logs.length > 0 && (
-        <pre
-          role="log"
-          aria-label={t("vendorFlash.log")}
-          className={`${mode === "workspace" ? "max-h-72" : "max-h-40"} overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words`}
-        >
-          {logs.join("\n")}
-        </pre>
+        <div className="grid gap-1.5">
+          {logs.length > 40 && (
+            <div className="flex justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowAllLogs((current) => !current)}
+              >
+                {showAllLogs
+                  ? t("directFlash.showRecentLogs", { count: 40 })
+                  : t("directFlash.showAllLogs", { count: logs.length })}
+              </Button>
+            </div>
+          )}
+          <pre
+            role="log"
+            aria-label={t("vendorFlash.log")}
+            className="overflow-x-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-words"
+          >
+            {(showAllLogs ? logs : logs.slice(-40)).join("\n")}
+          </pre>
+        </div>
       )}
     </>
   );
@@ -1365,7 +1420,7 @@ export function DirectFlashDialog({
           <DialogDescription>{t("directFlash.description")}</DialogDescription>
         </DialogHeader>
 
-        <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto pr-1">
+        <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain pr-1">
           {historyOpen ? (
             historyContent
           ) : (

@@ -102,7 +102,13 @@ export function CollectionDialog({
   })();
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && collecting) return;
+        onOpenChange(next);
+      }}
+    >
       <div className="selftest-header-collect">
         {headerBadge ? (
           <Badge variant={headerBadge.tone}>

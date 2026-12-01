@@ -96,6 +96,21 @@ export function FirmwareSummaryCard({
       {resolved.summary && (
         <p className="break-words text-muted-foreground">{resolved.summary}</p>
       )}
+      {resolved.bootLayout && resolved.bootLayout.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-muted-foreground">
+            {t("directFlash.bootLayout")}:
+          </span>
+          {resolved.bootLayout.map((item) => (
+            <Badge
+              key={item}
+              variant={item.endsWith("-debug") ? "destructive" : "outline"}
+            >
+              {item}
+            </Badge>
+          ))}
+        </div>
+      )}
       {!resolved.engineAvailable && resolved.engineHint && (
         <div className="grid gap-2 rounded border border-destructive/40 bg-destructive/5 p-2.5">
           <p className="break-words text-destructive">

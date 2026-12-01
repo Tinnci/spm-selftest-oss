@@ -813,9 +813,6 @@ h1 {
 }
 .settings-field-order {
   display: grid;
-  max-height: 15rem;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   margin: 4px 0;
   padding: 0 8px;
   border: 1px solid var(--line);
@@ -1367,12 +1364,18 @@ button[data-slot="button"]:active:not(:disabled),
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  max-height: 240px;
 }
 .selftest-list-pane {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.selftest-list-pane > :first-child {
+  position: sticky;
+  top: 44px;
+  z-index: 2;
+  background: var(--card);
+  padding-block: 2px;
 }
 .selftest-mono-list {
   list-style: none;
@@ -1383,9 +1386,7 @@ button[data-slot="button"]:active:not(:disabled),
   background: var(--surface);
   font-family: var(--mono);
   font-size: 12px;
-  max-height: 52dvh;
   overflow-x: hidden;
-  overflow-y: auto;
   overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;

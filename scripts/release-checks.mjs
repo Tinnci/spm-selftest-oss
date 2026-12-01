@@ -4,6 +4,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -50,6 +51,115 @@ test("registered desktop commands have permission in the main window", () => {
       permissions.includes(permission),
       `Missing main window permission ${permission}`,
     );
+  }
+});
+
+test("frontend Tauri core and plugin API calls have permissions in the main window", () => {
+  const { permissions } = JSON.parse(
+    readFileSync(
+      new URL("../src-tauri/capabilities/main.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const granted = new Set(
+    permissions.map((entry) =>
+      typeof entry === "string" ? entry : entry.identifier,
+    ),
+  );
+
+  const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (
+        /\.(ts|tsx)$/.test(entry.name) &&
+        !/\.test\.(ts|tsx)$/.test(entry.name)
+      ) {
+        files.push(full);
+      }
+    }
+  };
+  walk(srcRoot);
+
+  const windowMethods = new Map([
+    ["destroy", "core:window:allow-destroy"],
+    ["close", "core:window:allow-close"],
+    ["minimize", "core:window:allow-minimize"],
+    ["toggleMaximize", "core:window:allow-toggle-maximize"],
+    ["startDragging", "core:window:allow-start-dragging"],
+    ["isMaximized", "core:window:allow-is-maximized"],
+    ["maximize", "core:window:allow-maximize"],
+    ["unmaximize", "core:window:allow-unmaximize"],
+    ["setFocus", "core:window:allow-set-focus"],
+    ["hide", "core:window:allow-hide"],
+    ["show", "core:window:allow-show"],
+  ]);
+
+  const modulePermissions = new Map([
+    [
+      "@tauri-apps/api/app",
+      new Map([["getVersion", "core:app:allow-version"]]),
+    ],
+    ["@tauri-apps/api/event", new Map([["listen", "core:event:allow-listen"]])],
+    [
+      "@tauri-apps/plugin-clipboard-manager",
+      new Map([
+        ["readText", "clipboard-manager:allow-read-text"],
+        ["writeText", "clipboard-manager:allow-write-text"],
+      ]),
+    ],
+    [
+      "@tauri-apps/plugin-opener",
+      new Map([
+        ["revealItemInDir", "opener:allow-reveal-item-in-dir"],
+        ["openUrl", "opener:allow-open-url"],
+      ]),
+    ],
+    [
+      "@tauri-apps/plugin-process",
+      new Map([
+        ["relaunch", "process:allow-restart"],
+        ["exit", "process:allow-exit"],
+      ]),
+    ],
+  ]);
+
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    if (source.includes("@tauri-apps/api/window")) {
+      for (const [method, permission] of windowMethods) {
+        if (new RegExp(`\\.${method}\\s*\\(`).test(source)) {
+          assert.ok(
+            granted.has(permission),
+            `${file} calls window.${method}() without ${permission} in capabilities/main.json`,
+          );
+        }
+      }
+    }
+    for (const [pkg, exportsMap] of modulePermissions) {
+      const importRegex = new RegExp(
+        `import\\s*\\{([^}]+)\\}\\s*from\\s*["']${pkg.replace("/", "\\/")}["']`,
+        "g",
+      );
+      for (const match of source.matchAll(importRegex)) {
+        for (const rawName of match[1].split(",")) {
+          const name = rawName
+            .trim()
+            .split(/\s+as\s+/)[0]
+            ?.trim();
+          const permission = exportsMap.get(name);
+          if (permission) {
+            assert.ok(
+              granted.has(permission),
+              `${file} imports ${name} from ${pkg} without ${permission} in capabilities/main.json`,
+            );
+          }
+        }
+      }
+    }
   }
 });
 
@@ -379,6 +489,15 @@ test("release installer bundles spm-selftest-cli and opt-in agent skill hook", (
     nsisTemplate,
     /RmDir \/r "\$LOCALAPPDATA\\\$\{BUNDLEID\}"/,
   );
+  assert.match(nsisTemplate, /\$\{If\} \$PassiveMode = 1/);
+  assert.match(nsisTemplate, /\/NORUN/);
+  assert.match(nsisTemplate, /nsis_tauri_utils::RunAsUser/);
+
+  const desktopUpdate = readFileSync(
+    new URL("../src-tauri/src/desktop_update.rs", import.meta.url),
+    "utf8",
+  );
+  assert.match(desktopUpdate, /command\.args\(\["\/P", "\/UPDATE", "\/R"\]\)/);
 
   const hooksBytes = readFileSync(
     new URL("../src-tauri/windows/hooks.nsh", import.meta.url),

@@ -48,6 +48,8 @@ pub struct ResolvedFirmware {
     pub engine_available: bool,
     pub engine_hint: Option<String>,
     pub needs_staging: bool,
+    #[serde(default)]
+    pub boot_layout: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

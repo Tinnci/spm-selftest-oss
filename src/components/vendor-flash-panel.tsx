@@ -183,7 +183,7 @@ export function VendorFlashPanel({
           role="log"
           aria-label={t("vendorFlash.log")}
           aria-live="off"
-          className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs"
+          className="overflow-x-auto whitespace-pre-wrap break-words text-xs"
         >
           {lines.join("\n")}
         </pre>

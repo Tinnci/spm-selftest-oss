@@ -351,7 +351,7 @@ export function FirmwareCachePanel({
       )}
 
       {logsOpen && (
-        <div className="max-h-40 space-y-1 overflow-auto rounded bg-muted/40 p-2 font-mono text-[11px]">
+        <div className="space-y-1 overflow-x-auto rounded bg-muted/40 p-2 font-mono text-[11px]">
           {overview.recentLogs.length === 0 ? (
             <p className="text-muted-foreground">{t("flashCache.logsEmpty")}</p>
           ) : (

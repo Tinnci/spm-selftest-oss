@@ -658,10 +658,7 @@ export function FlashSettings({
             )}
           </>
         )}
-        <div
-          role="status"
-          className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-sm"
-        >
+        <div role="status" className="whitespace-pre-wrap break-words text-sm">
           {busy ? t("flash.working") : status}
         </div>
       </div>

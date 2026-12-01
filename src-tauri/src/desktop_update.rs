@@ -781,7 +781,7 @@ pub async fn install_desktop_update(
         emit_progress(&webview, "launching", 0, None);
         let mut command = Command::new(&installer_path);
         if !pending.portable {
-            command.arg("/P");
+            command.args(["/P", "/UPDATE", "/R"]);
         }
         let launched = command.spawn().is_ok();
         webview

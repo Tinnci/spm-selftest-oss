@@ -66,6 +66,7 @@
   min-height: 0;
   max-height: min(48dvh, 520px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding-right: 4px;
 }
 .review-accordion {

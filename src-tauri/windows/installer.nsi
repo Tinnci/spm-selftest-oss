@@ -749,13 +749,30 @@ Section Install
 SectionEnd
 
 Function .onInstSuccess
-  ; Check for `/R` flag only in silent and passive installers because
-  ; GUI installer has a toggle for the user to (re)start the app
+  ; Auto-launch the updated app in passive mode (unless /NORUN is passed) and
+  ; in silent mode when /R or /UPDATE is passed; GUI installer has a finish page toggle.
   ${If} $PassiveMode = 1
-  ${OrIf} ${Silent}
+    ${GetOptions} $CMDLINE "/NORUN" $R0
+    ${If} ${Errors}
+      ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${If} ${Errors}
+        StrCpy $R0 ""
+      ${EndIf}
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+    ${EndIf}
+  ${ElseIf} ${Silent}
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${If} ${Errors}
+        StrCpy $R0 ""
+      ${EndIf}
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
+    ${ElseIf} $UpdateMode = 1
+      ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${If} ${Errors}
+        StrCpy $R0 ""
+      ${EndIf}
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}

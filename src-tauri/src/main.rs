@@ -52,6 +52,7 @@ fn main() {
             direct_flash::flash_enter_download_mode,
             direct_flash::flash_execute_version,
             direct_flash::flash_execute_batch,
+            direct_flash::flash_cancel_prepare,
             vendor_flash::vendor_flash_engines,
             vendor_flash::vendor_flash_run,
             firmware_source::check_firmware_source,

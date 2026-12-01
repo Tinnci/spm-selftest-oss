@@ -113,6 +113,10 @@ export function cancelFirmwareDownload(): Promise<boolean> {
   return call("cancel_firmware_download");
 }
 
+export function cancelFlashPrepare(): Promise<boolean> {
+  return call("flash_cancel_prepare");
+}
+
 export type FlashEngine = "unisoc" | "mtk_v5" | "mtk_v6" | "fastboot";
 
 export type FastbootImage = {
@@ -146,6 +150,7 @@ export type ResolvedFirmware = {
   engineAvailable: boolean;
   engineHint: string | null;
   needsStaging: boolean;
+  bootLayout?: string[];
 };
 
 export type ComPortInfo = {

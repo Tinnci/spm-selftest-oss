@@ -44,6 +44,9 @@ function AppShell() {
   const [directFlashSeq, setDirectFlashSeq] = useState(0);
   const [directFlashAutoStart, setDirectFlashAutoStart] = useState(false);
   const [flashingBusy, setFlashingBusy] = useState(false);
+  const [flashBusyKind, setFlashBusyKind] = useState<
+    "downloading" | "flashing" | null
+  >(null);
   const [pendingCapture, setPendingCapture] = useState<{
     serial: string;
     note?: string;
@@ -62,12 +65,33 @@ function AppShell() {
     "backup" | "firmware" | "tool" | null
   >(null);
   const update = useDesktopUpdate();
-  const activeWorkRef = useRef(false);
-  activeWorkRef.current = busy || flashingBusy;
+  const activeWorkRef = useRef<{
+    busy: boolean;
+    flashingBusy: boolean;
+    flashKind: "downloading" | "flashing" | null;
+  }>({ busy: false, flashingBusy: false, flashKind: null });
+  activeWorkRef.current = {
+    busy,
+    flashingBusy,
+    flashKind: flashBusyKind,
+  };
 
   useEffect(() => {
+    let lastError = "";
+    let lastTime = 0;
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      const msg = formatErrorMessage(event.reason);
+      if (!msg) return;
+      const now = Date.now();
+      if (msg === lastError && now - lastTime < 3000) return;
+      lastError = msg;
+      lastTime = now;
+      toast.error(msg);
+    };
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!activeWorkRef.current) return;
+      const { busy: b, flashingBusy: fb } = activeWorkRef.current;
+      if (!b && !fb) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -79,8 +103,21 @@ function AppShell() {
         .then(({ getCurrentWindow }) => {
           const win = getCurrentWindow();
           return win.onCloseRequested((event) => {
-            if (!activeWorkRef.current) return;
-            if (!window.confirm(t("app.confirmCloseBusy"))) {
+            const {
+              busy: b,
+              flashingBusy: fb,
+              flashKind,
+            } = activeWorkRef.current;
+            if (!b && !fb) return;
+            const key =
+              fb && flashKind === "flashing"
+                ? "app.confirmCloseFlashing"
+                : fb && flashKind === "downloading"
+                  ? "app.confirmCloseDownloading"
+                  : b
+                    ? "app.confirmCloseCapturing"
+                    : "app.confirmCloseBusy";
+            if (!window.confirm(t(key))) {
               event.preventDefault();
             }
           });
@@ -93,10 +130,11 @@ function AppShell() {
     }
     return () => {
       active = false;
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
       window.removeEventListener("beforeunload", onBeforeUnload);
       unlisten?.();
     };
-  }, []);
+  }, [toast]);
 
   const updatePreferences = useCallback(
     (changes: Parameters<typeof savePreferences>[0]) => {
@@ -493,7 +531,10 @@ function AppShell() {
             autoStart={directFlashAutoStart}
             toolsRevision={toolsRevision}
             onEngineMissingChange={setDirectFlashMissingTool}
-            onFlashBusyChange={setFlashingBusy}
+            onFlashBusyChange={(nextBusy, kind) => {
+              setFlashingBusy(nextBusy);
+              setFlashBusyKind(nextBusy ? (kind ?? null) : null);
+            }}
             onBackgroundNotice={(ok, message) => {
               (ok ? toast.success : toast.error)(message, {
                 timeout: 6000,

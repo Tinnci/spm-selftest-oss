@@ -106,6 +106,7 @@ mod tests {
             engine_available: true,
             engine_hint: None,
             needs_staging: false,
+            boot_layout: Vec::new(),
         }
     }
 

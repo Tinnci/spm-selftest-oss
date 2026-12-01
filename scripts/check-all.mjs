@@ -71,6 +71,10 @@ const staticPromises = [
   runTask("comments", "npm", ["run", "lint:comments"]),
   runTask("typecheck", "npm", ["run", "typecheck"]),
   runTask("vitest", "npm", ["test"]),
+  runTask("release-checks", process.execPath, [
+    "--test",
+    "scripts/release-checks.mjs",
+  ]),
 ];
 const rustPromise = skipRust ? Promise.resolve([]) : runRustLane();
 
