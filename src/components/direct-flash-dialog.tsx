@@ -1193,9 +1193,9 @@ export function DirectFlashDialog({
   const activityContent = (
     <>
       {stageEvent && (
-        <div className="grid gap-1 text-sm">
+        <div className="grid grid-cols-1 gap-1 text-sm">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p role="status">
+            <p className="min-w-0 [overflow-wrap:anywhere]" role="status">
               {stageEvent.targetIndex && stageEvent.targetTotal
                 ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
                 : ""}
@@ -1304,7 +1304,7 @@ export function DirectFlashDialog({
           </div>
 
           <div className="direct-flash-grid">
-            <div className="grid min-w-0 gap-4">
+            <div className="grid min-w-0 grid-cols-1 gap-4">
               {setupContent}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 px-3.5 py-2.5">
                 <span
@@ -1317,13 +1317,13 @@ export function DirectFlashDialog({
               </div>
             </div>
 
-            <div className="grid min-w-0 gap-4">
+            <div className="grid min-w-0 grid-cols-1 gap-4">
               <div
                 aria-live="polite"
                 aria-atomic="false"
                 className={
                   stageEvent || status || logs.length > 0
-                    ? "grid gap-3 rounded-md border p-3"
+                    ? "grid grid-cols-1 gap-3 rounded-md border p-3"
                     : "sr-only"
                 }
               >

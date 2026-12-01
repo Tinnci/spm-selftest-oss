@@ -120,6 +120,25 @@ pub fn protect_path(path: &Path) -> Option<EntryLeaseGuard> {
     protect_path_in(&root, path)
 }
 
+pub(super) fn lease_verified_download(root: &Path, path: &Path) -> Option<EntryLeaseGuard> {
+    let key = entry_key_for_path(root, path)?;
+    let lease = EntryLeaseGuard::new(key.clone());
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    live_entries(root, load_index_from(root))
+        .iter()
+        .any(|entry| {
+            entry.key == key
+                && entry.kind == "download"
+                && entry.verified
+                && entry.payload_path == path
+                && entry.source_size == meta.len()
+        })
+        .then_some(lease)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FirmwareCacheConfig {
@@ -790,7 +809,11 @@ mod tests {
         .unwrap();
         drop(partial1);
 
-        let _lease = protect_path_in(&base, &committed1.payload_path).unwrap();
+        assert!(
+            lease_verified_download(&base, &committed1.payload_path.with_extension("pac"))
+                .is_none()
+        );
+        let _lease = lease_verified_download(&base, &committed1.payload_path).unwrap();
         let partial2 = prepare_partial_dir_in(&base, "entry2", 100, &config).unwrap();
         assert!(committed1.payload_path.is_file());
         drop(partial2);

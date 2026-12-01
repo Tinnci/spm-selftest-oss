@@ -11,10 +11,10 @@ use super::cache::{self, CacheEntry, CacheLogEvent};
 use super::ports::{list_com_ports, wait_for_com_port};
 use super::resolve::{
     DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, extract_zip_safely_with_progress,
-    find_mtk_companion_files, is_token, normalize_path, parse_scatter_summary, resolve_adb,
-    resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port, small_text_file,
-    stage_research_tool, v5_config, v6_rebase_paths, v6_reboot, validate_fastboot_images,
-    validate_scatter_images, validate_v6, verify_pac_full,
+    find_mtk_companion_files, is_remote_path, is_token, normalize_path, parse_scatter_summary,
+    resolve_adb, resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port,
+    small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot,
+    validate_fastboot_images, validate_scatter_images, validate_v6, verify_pac_full,
 };
 use super::types::{
     AdbReconnectStatus, BatchTargetOutcome, BatchTargetSpec, DirectFlashBatchOptions,
@@ -635,8 +635,17 @@ fn prepare_local_payload(
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<PathBuf, String> {
     let mut local_root = resolved.normalized_path.clone();
+    let cache_config = cache::load_cache_config();
+    let cached_archive =
+        if resolved.is_archive && cache_config.enabled && !is_remote_path(&local_root) {
+            cache::resolve_cache_dir(&cache_config)
+                .ok()
+                .and_then(|root| cache::lease_verified_download(&root, &local_root))
+        } else {
+            None
+        };
 
-    if resolved.needs_staging {
+    if resolved.needs_staging && cached_archive.is_none() {
         emit_event(
             on_progress,
             FlashStage::Staging,
@@ -661,7 +670,7 @@ fn prepare_local_payload(
     }
 
     if resolved.is_archive {
-        if cache::load_cache_config().enabled
+        if cache_config.enabled
             && let Ok(meta) = fs::metadata(&local_root)
         {
             let size = meta.len();
