@@ -297,7 +297,7 @@ export type DirectFlashRequest = {
 export type WriteConfirmation = "confirmed" | "unverified";
 
 export type AdbReconnectStatus =
-  "connected" | "timed_out" | "adb_missing" | "skipped";
+  "connected" | "unauthorized" | "timed_out" | "adb_missing" | "skipped";
 
 export type DirectFlashResult = {
   engine: FlashEngine;

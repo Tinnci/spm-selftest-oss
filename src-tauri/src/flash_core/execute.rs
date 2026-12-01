@@ -463,42 +463,86 @@ fn run_vendor_streaming(
     }
 }
 
-fn select_reconnected_adb_device(
+fn select_adb_device_by_state(
     devices: &[self_test::AdbDevice],
+    target_state: &str,
     expected_serial: Option<&str>,
 ) -> Option<String> {
-    let online: Vec<&str> = devices
+    let matched: Vec<&str> = devices
         .iter()
-        .filter(|dev| dev.state == "device" && is_token(&dev.serial))
+        .filter(|dev| dev.state == target_state && is_token(&dev.serial))
         .map(|dev| dev.serial.as_str())
         .collect();
     if let Some(expected) = expected_serial.map(str::trim).filter(|s| !s.is_empty()) {
-        return online
+        return matched
             .into_iter()
             .find(|serial| *serial == expected)
             .map(str::to_owned);
     }
-    if online.len() == 1 {
-        return Some(online[0].to_owned());
+    if matched.len() == 1 {
+        return Some(matched[0].to_owned());
     }
     None
+}
+
+fn select_reconnected_adb_device(
+    devices: &[self_test::AdbDevice],
+    expected_serial: Option<&str>,
+) -> Option<String> {
+    select_adb_device_by_state(devices, "device", expected_serial)
+}
+
+fn select_unauthorized_adb_device(
+    devices: &[self_test::AdbDevice],
+    expected_serial: Option<&str>,
+) -> Option<String> {
+    select_adb_device_by_state(devices, "unauthorized", expected_serial)
+}
+
+enum AdbWaitOutcome {
+    Connected(String),
+    Unauthorized(String),
+    TimedOut(String),
 }
 
 fn wait_for_adb_device(
     adb: &Path,
     expected_serial: Option<&str>,
     timeout: Duration,
-) -> Result<String, String> {
+    ctx: Option<(&str, usize, usize)>,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+) -> AdbWaitOutcome {
     let deadline = Instant::now() + timeout;
+    let mut last_unauthorized: Option<String> = None;
+    let mut notified_unauthorized = false;
     loop {
         if let Ok(raw) = run_capture(adb, &[OsStr::new("devices"), OsStr::new("-l")]) {
             let devices = self_test::parse_adb_devices(&raw);
             if let Some(serial) = select_reconnected_adb_device(&devices, expected_serial) {
-                return Ok(serial);
+                return AdbWaitOutcome::Connected(serial);
+            }
+            if let Some(serial) = select_unauthorized_adb_device(&devices, expected_serial) {
+                if !notified_unauthorized {
+                    emit_event(
+                        on_progress,
+                        FlashStage::WaitingAdb,
+                        format!(
+                            "ADB device {serial} detected (unauthorized) — approve USB debugging prompt on phone…"
+                        ),
+                        None,
+                        None,
+                        ctx,
+                    );
+                    notified_unauthorized = true;
+                }
+                last_unauthorized = Some(serial);
             }
         }
         if Instant::now() >= deadline {
-            return Err(
+            if let Some(serial) = last_unauthorized {
+                return AdbWaitOutcome::Unauthorized(serial);
+            }
+            return AdbWaitOutcome::TimedOut(
                 match expected_serial.map(str::trim).filter(|s| !s.is_empty()) {
                     Some(expected) => format!(
                         "Timed out after {}s waiting for ADB device {expected} after flashing.",
@@ -1229,15 +1273,31 @@ fn execute_target_with_payload(
                     None,
                     params.ctx,
                 );
-                match wait_for_adb_device(&adb, expected_serial, Duration::from_secs(90)) {
-                    Ok(serial) => {
+                match wait_for_adb_device(
+                    &adb,
+                    expected_serial,
+                    Duration::from_secs(90),
+                    params.ctx,
+                    on_progress,
+                ) {
+                    AdbWaitOutcome::Connected(serial) => {
                         let (booted, build_id) = probe_adb_boot_and_build(&adb, &serial);
                         adb_boot_completed = booted;
                         adb_build_id = build_id;
                         final_adb_serial = Some(serial);
                         adb_reconnect = AdbReconnectStatus::Connected;
                     }
-                    Err(note) => {
+                    AdbWaitOutcome::Unauthorized(serial) => {
+                        final_adb_serial = Some(serial.clone());
+                        adb_reconnect = AdbReconnectStatus::Unauthorized;
+                        if !final_output.is_empty() {
+                            final_output.push('\n');
+                        }
+                        final_output.push_str(&format!(
+                            "ADB device {serial} came online in unauthorized state (USB ADB active; waiting for on-phone RSA approval)."
+                        ));
+                    }
+                    AdbWaitOutcome::TimedOut(note) => {
                         adb_reconnect = AdbReconnectStatus::TimedOut;
                         if !final_output.is_empty() {
                             final_output.push('\n');
@@ -1467,7 +1527,7 @@ fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::VendorDownloadStatus;
+    use super::{VendorDownloadStatus, select_unauthorized_adb_device};
 
     #[test]
     fn accepts_unisoc_fail_fast_only_after_confirmed_download() {
@@ -1528,6 +1588,38 @@ mod tests {
         assert_eq!(
             select_reconnected_adb_device(&two_devices[..1], None).as_deref(),
             Some("DEV_A")
+        );
+    }
+
+    #[test]
+    fn post_flash_adb_selection_detects_unauthorized_devices() {
+        let two_unauthorized = vec![
+            AdbDevice {
+                serial: "UNAUTH_A".into(),
+                state: "unauthorized".into(),
+                product: String::new(),
+                model: String::new(),
+                device: String::new(),
+            },
+            AdbDevice {
+                serial: "UNAUTH_B".into(),
+                state: "unauthorized".into(),
+                product: String::new(),
+                model: String::new(),
+                device: String::new(),
+            },
+        ];
+        assert_eq!(
+            select_unauthorized_adb_device(&two_unauthorized, Some("UNAUTH_B")).as_deref(),
+            Some("UNAUTH_B")
+        );
+        assert_eq!(
+            select_unauthorized_adb_device(&two_unauthorized, None),
+            None
+        );
+        assert_eq!(
+            select_unauthorized_adb_device(&two_unauthorized[..1], None).as_deref(),
+            Some("UNAUTH_A")
         );
     }
 }

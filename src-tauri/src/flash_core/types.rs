@@ -184,6 +184,7 @@ pub enum WriteConfirmation {
 #[serde(rename_all = "snake_case")]
 pub enum AdbReconnectStatus {
     Connected,
+    Unauthorized,
     TimedOut,
     AdbMissing,
     Skipped,

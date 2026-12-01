@@ -781,6 +781,7 @@
   "directFlash.adbReconnect.connected": "ADB 已重连（{{serial}}）",
   "directFlash.adbReconnect.booted": "已开机",
   "directFlash.adbReconnect.booting": "启动中",
+  "directFlash.adbReconnect.unauthorized": "已检测到 ADB（{{serial}} · 未授权 — 请在手机上允许 USB 调试）",
   "directFlash.adbReconnect.timed_out": "ADB 重连超时",
   "directFlash.adbReconnect.adb_missing": "未找到 ADB，无法等待重连",
   "directFlash.adbReconnect.skipped": "已跳过 ADB 重连",

@@ -781,6 +781,7 @@
   "directFlash.adbReconnect.connected": "ADB reconnected ({{serial}})",
   "directFlash.adbReconnect.booted": "booted",
   "directFlash.adbReconnect.booting": "booting",
+  "directFlash.adbReconnect.unauthorized": "ADB detected ({{serial}} · unauthorized — approve USB debugging on phone)",
   "directFlash.adbReconnect.timed_out": "ADB reconnect timed out",
   "directFlash.adbReconnect.adb_missing": "ADB unavailable for reconnect",
   "directFlash.adbReconnect.skipped": "ADB reconnect skipped",

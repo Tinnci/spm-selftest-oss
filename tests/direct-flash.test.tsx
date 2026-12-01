@@ -1305,6 +1305,108 @@ describe("Direct version flashing", () => {
     );
   });
 
+  it("reports unauthorized post-flash ADB without triggering auto-capture", async () => {
+    const pacPath = String.raw`C:\fw\clean_build.pac`;
+    const onCaptureDevice = vi.fn();
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools") return { firmware_download: false } as T;
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [
+            {
+              id: "com:7",
+              transport: "com_port",
+              label: "SPRD U2S Diag (COM7)",
+              serial: null,
+              port: 7,
+              model: null,
+              product: null,
+              socVendor: "unisoc",
+              socModel: null,
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 90,
+              reasons: ["COM7 ready"],
+              modePlan: {
+                currentMode: "unisoc_download",
+                requiredMode: "unisoc_download",
+                transition: "already_ready",
+                commandHint: null,
+                instruction: "Ready",
+              },
+            },
+          ],
+          recommendedId: "com:7",
+          multipleMatches: false,
+          defaultModeGuidance: "Ready",
+        } as T;
+      }
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: pacPath,
+          normalizedPath: pacPath,
+          isRemote: false,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "clean_build.pac",
+          summary: "UNISOC PAC",
+          packageProduct: null,
+          packageChip: null,
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_execute_version") {
+        return {
+          engine: "unisoc",
+          verified: true,
+          processExitCode: 0,
+          writeConfirmation: "confirmed",
+          adbReconnect: "unauthorized",
+          logPath: String.raw`C:\logs\flash.log`,
+          output: "Download Result = Passed;",
+          resolvedFile: "clean_build.pac",
+          port: 7,
+          adbSerial: "DEV999",
+          adbBootCompleted: null,
+          adbBuildId: null,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+        onCaptureDevice={onCaptureDevice}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, pacPath);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC PAC");
+
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    await screen.findByText(
+      /ADB detected \(DEV999 · unauthorized — approve USB debugging on phone\)/,
+    );
+    expect(onCaptureDevice).not.toHaveBeenCalled();
+  });
+
   it("formats transfer speed and ETA cleanly", () => {
     expect(formatTransferStats(40_265_318, 102)).toBe("38.4 MB/s · ~1m 42s");
     expect(formatTransferStats(524_288, 12)).toBe("512 KB/s · ~12s");

@@ -627,7 +627,11 @@ export function DirectFlashDialog({
             ? t("directFlash.adbReconnect.connected", {
                 serial: adbConnectedDetail,
               })
-            : t(`directFlash.adbReconnect.${adbReconnect}`);
+            : adbReconnect === "unauthorized"
+              ? t("directFlash.adbReconnect.unauthorized", {
+                  serial: result.adbSerial ?? "—",
+                })
+              : t(`directFlash.adbReconnect.${adbReconnect}`);
         const exitCode = result.processExitCode ?? 0;
         setStatus(
           t("directFlash.completed", {
@@ -639,7 +643,7 @@ export function DirectFlashDialog({
             log: result.logPath ?? "—",
           }),
         );
-        if (result.adbSerial) {
+        if (result.adbSerial && adbReconnect === "connected") {
           setCapturedSerial(result.adbSerial);
           if (autoCapture && onCaptureDevice) {
             onCaptureDevice(result.adbSerial, result.resolvedFile);
