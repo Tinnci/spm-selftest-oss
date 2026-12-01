@@ -61,6 +61,34 @@ pub fn parse_pnputil_ports(output: &str) -> Vec<ComPortInfo> {
     ports
 }
 
+#[cfg(any(windows, test))]
+fn parse_pnputil_bytes(output: &[u8]) -> Vec<ComPortInfo> {
+    if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(output) {
+        return parse_pnputil_ports(&encoding.decode_without_bom_handling(&output[bom_len..]).0);
+    }
+    match std::str::from_utf8(output) {
+        Ok(text) => parse_pnputil_ports(text),
+        // A hidden PnPUtil process on Simplified Chinese Windows can emit code page 936.
+        Err(_) => parse_pnputil_ports(&encoding_rs::GBK.decode_without_bom_handling(output).0),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn finds_download_ports_in_simplified_chinese_pnputil_output() {
+    let sample = "设备描述:         SPRD U2S Diag (COM28)\r\n\r\n设备描述:         MediaTek PreLoader USB VCOM (COM7)\r\n";
+    let (gbk, _, _) = encoding_rs::GBK.encode(sample);
+    assert!(std::str::from_utf8(&gbk).is_err());
+
+    let ports = parse_pnputil_bytes(&gbk);
+    assert_eq!(ports, parse_pnputil_bytes(sample.as_bytes()));
+    assert_eq!(ports.len(), 2);
+    assert_eq!(ports[0].port, 7);
+    assert!(matches_engine_port(&ports[0], FlashEngine::MtkV6));
+    assert_eq!(ports[1].port, 28);
+    assert!(matches_engine_port(&ports[1], FlashEngine::Unisoc));
+}
+
 #[cfg(windows)]
 pub fn list_com_ports() -> Vec<ComPortInfo> {
     use std::os::windows::process::CommandExt;
@@ -83,7 +111,7 @@ pub fn list_com_ports() -> Vec<ComPortInfo> {
     if !output.status.success() {
         return Vec::new();
     }
-    parse_pnputil_ports(&String::from_utf8_lossy(&output.stdout))
+    parse_pnputil_bytes(&output.stdout)
 }
 
 #[cfg(not(windows))]
