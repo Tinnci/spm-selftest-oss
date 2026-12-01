@@ -119,7 +119,8 @@ fn pac_summary(path: &Path) -> Result<String, String> {
     let word = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
     let count = u64::from(word(1076));
     let index = u64::from(word(1080));
-    if !text(0, 44).starts_with("BP_R1")
+    let version = text(0, 44);
+    if !(version.starts_with("BP_R1") || version.starts_with("BP_R2"))
         || word(2116) != 0xFFFAFFFA
         || count == 0
         || index < HEADER as u64
@@ -966,6 +967,39 @@ mod tests {
         *bytes.last_mut().unwrap() = 18;
         fs::write(&path, &bytes).unwrap();
         assert!(pac_summary(&path).unwrap_err().contains("data checksum"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn pac_accepts_bp_r2_headers_with_valid_crcs() {
+        let path = std::env::temp_dir().join(format!("spm-pac-r2-{}.pac", std::process::id()));
+        let mut bytes = vec![0_u8; 2124 + 2580];
+        for (offset, text) in [(0, "BP_R2.0.1"), (52, "DemoR2"), (564, "V2.0")] {
+            for (index, character) in text.encode_utf16().enumerate() {
+                let start = offset + index * 2;
+                bytes[start..start + 2].copy_from_slice(&character.to_le_bytes());
+            }
+        }
+        bytes[1076..1080].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[1080..1084].copy_from_slice(&2124_u32.to_le_bytes());
+        bytes[2116..2120].copy_from_slice(&0xfffafffa_u32.to_le_bytes());
+        *bytes.last_mut().unwrap() = 23;
+        let table: [u16; 256] = std::array::from_fn(|idx| {
+            (0..8).fold(idx as u16, |crc, _| {
+                (crc >> 1) ^ if crc & 1 == 1 { 0xa001 } else { 0 }
+            })
+        });
+        let crc16 = |slice: &[u8]| {
+            slice.iter().fold(0_u16, |crc, byte| {
+                (crc >> 8) ^ table[usize::from((crc as u8) ^ byte)]
+            })
+        };
+        let hdr_crc = crc16(&bytes[..2120]);
+        bytes[2120..2122].copy_from_slice(&hdr_crc.to_le_bytes());
+        let data_crc = crc16(&bytes[2124..]);
+        bytes[2122..2124].copy_from_slice(&data_crc.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(pac_summary(&path).unwrap(), "DemoR2 · V2.0 · 1 entries");
         fs::remove_file(path).unwrap();
     }
 

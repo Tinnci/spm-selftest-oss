@@ -22,8 +22,12 @@ import { SettingsDialog } from "./SettingsDialog";
 import { DirectFlashDialog } from "./components/direct-flash-dialog";
 import { WelcomeGuide } from "./components/welcome-guide";
 import { importSelfTestBackup } from "./api/self_test";
-import { configureFlashToolPath } from "./api/flash";
-import { desktop } from "./api/transport";
+import {
+  configureFlashToolPath,
+  resolveFirmwareVersion,
+  routeFirmwarePath,
+} from "./api/flash";
+import { desktop, formatErrorMessage } from "./api/transport";
 import { useDesktopUpdate } from "./hooks/useDesktopUpdate";
 import { appVersion } from "./api/shell";
 import { locale, setLanguage, t, type LanguagePreference } from "./i18n";
@@ -105,7 +109,7 @@ function AppShell() {
       } catch (error) {
         toast.error(
           t("settings.backupFailed", {
-            message: error instanceof Error ? error.message : String(error),
+            message: formatErrorMessage(error),
           }),
         );
       }
@@ -127,7 +131,7 @@ function AppShell() {
         );
         return true;
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : String(error));
+        toast.error(formatErrorMessage(error));
         return false;
       }
     },
@@ -210,7 +214,27 @@ function AppShell() {
               return;
             }
             const zipPath = paths.find((p) => p.toLowerCase().endsWith(".zip"));
-            if (zipPath) void handleImportPath(zipPath);
+            if (zipPath) {
+              void (async () => {
+                const route = await routeFirmwarePath(zipPath).catch(
+                  () => undefined,
+                );
+                if (route && route.action !== "local") {
+                  setDirectFlashPath(zipPath);
+                  setDirectFlashSeq((n) => n + 1);
+                  setDirectFlashOpen(true);
+                  return;
+                }
+                try {
+                  await resolveFirmwareVersion(zipPath);
+                  setDirectFlashPath(zipPath);
+                  setDirectFlashSeq((n) => n + 1);
+                  setDirectFlashOpen(true);
+                } catch {
+                  await handleImportPath(zipPath);
+                }
+              })();
+            }
           }
         }),
       )

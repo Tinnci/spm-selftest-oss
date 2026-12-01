@@ -43,6 +43,43 @@ mod tests {
         bytes
     }
 
+    #[test]
+    fn resolves_and_verifies_bp_r2_pac_headers() {
+        let path = std::env::temp_dir().join(format!("spm-core-r2-{}.pac", std::process::id()));
+        let mut bytes = vec![0_u8; 2124 + 2580];
+        for (offset, text) in [(0, "BP_R2.0.1"), (52, "DemoR2"), (564, "V2.0")] {
+            for (index, character) in text.encode_utf16().enumerate() {
+                let start = offset + index * 2;
+                bytes[start..start + 2].copy_from_slice(&character.to_le_bytes());
+            }
+        }
+        bytes[1076..1080].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[1080..1084].copy_from_slice(&2124_u32.to_le_bytes());
+        bytes[2116..2120].copy_from_slice(&0xfffafffa_u32.to_le_bytes());
+        let table: [u16; 256] = std::array::from_fn(|idx| {
+            (0..8).fold(idx as u16, |crc, _| {
+                (crc >> 1) ^ if crc & 1 == 1 { 0xa001 } else { 0 }
+            })
+        });
+        let crc16 = |slice: &[u8]| {
+            slice.iter().fold(0_u16, |crc, byte| {
+                (crc >> 8) ^ table[usize::from((crc as u8) ^ byte)]
+            })
+        };
+        let hdr_crc = crc16(&bytes[..2120]);
+        bytes[2120..2122].copy_from_slice(&hdr_crc.to_le_bytes());
+        let data_crc = crc16(&bytes[2124..]);
+        bytes[2122..2124].copy_from_slice(&data_crc.to_le_bytes());
+        fs::write(&path, &bytes).unwrap();
+        let resolved = resolve_version(path.to_str().unwrap(), None, None).unwrap();
+        assert_eq!(resolved.engine, Some(FlashEngine::Unisoc));
+        assert_eq!(
+            crate::flash_core::resolve::verify_pac_full(&path).unwrap(),
+            "DemoR2 · V2.0 · 1 entries"
+        );
+        fs::remove_file(path).unwrap();
+    }
+
     fn make_resolved(engine: FlashEngine, dynamic: bool) -> ResolvedFirmware {
         ResolvedFirmware {
             input_path: "demo".into(),

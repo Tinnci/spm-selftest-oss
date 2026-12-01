@@ -34,7 +34,7 @@ import {
   selfTestStorage,
 } from "./api/self_test";
 import { openRepository, revealPath, SOURCE_REPOSITORY } from "./api/shell";
-import { desktop } from "./api/transport";
+import { desktop, formatErrorMessage } from "./api/transport";
 import { t, type Language, type LanguagePreference } from "./i18n";
 import { compactPath } from "./selftest/flash-i18n";
 import type { Theme } from "./theme";
@@ -111,7 +111,7 @@ export function SettingsDialog({
       }
     } catch (error) {
       const message = t("settings.backupFailed", {
-        message: error instanceof Error ? error.message : String(error),
+        message: formatErrorMessage(error),
       });
       setBackupStatus(message);
       toast.error(message);
@@ -153,7 +153,7 @@ export function SettingsDialog({
       }
     } catch (error) {
       const message = t("settings.backupFailed", {
-        message: error instanceof Error ? error.message : String(error),
+        message: formatErrorMessage(error),
       });
       setBackupStatus(message);
       toast.error(message);

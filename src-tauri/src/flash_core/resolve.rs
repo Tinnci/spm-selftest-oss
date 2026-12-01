@@ -260,6 +260,10 @@ pub fn parse_scatter_summary(text: &str) -> Result<(String, &'static str), Strin
     Ok((chip.into(), storage))
 }
 
+fn is_supported_pac_version(version: &str) -> bool {
+    version.starts_with("BP_R1") || version.starts_with("BP_R2")
+}
+
 fn read_pac_header_info(reader: &mut dyn Read, length: u64) -> Result<PacHeaderInfo, String> {
     const HEADER: usize = 2124;
     const ENTRY: u64 = 2580;
@@ -282,7 +286,7 @@ fn read_pac_header_info(reader: &mut dyn Read, length: u64) -> Result<PacHeaderI
     let word = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
     let count = u64::from(word(1076));
     let index = u64::from(word(1080));
-    if !text(0, 44).starts_with("BP_R1")
+    if !is_supported_pac_version(&text(0, 44))
         || word(2116) != 0xFFFAFFFA
         || count == 0
         || index < HEADER as u64
@@ -320,7 +324,7 @@ pub fn verify_pac_full(path: &Path) -> Result<String, String> {
     let word = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
     let count = u64::from(word(1076));
     let index = u64::from(word(1080));
-    if !text(0, 44).starts_with("BP_R1")
+    if !is_supported_pac_version(&text(0, 44))
         || word(2116) != 0xFFFAFFFA
         || count == 0
         || index < HEADER as u64

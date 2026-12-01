@@ -3,6 +3,7 @@ import en from "./locales/en.json";
 import zh from "./locales/zh-CN.json";
 import { setLanguage } from "./i18n";
 import { parseFirmwareDownloadError } from "./api/flash";
+import { formatErrorMessage } from "./api/transport";
 import {
   compactPath,
   formatDownloadPhase,
@@ -144,5 +145,18 @@ describe("translation catalogs", () => {
       formatDownloadPhase({ bytes: 100, total: 100, phase: "inspecting" }),
     ).toBe("正在解析本机固件…");
     await setLanguage("en");
+  });
+
+  it("formats structured backend error objects instead of [object Object]", () => {
+    expect(
+      formatErrorMessage({
+        code: "invalid_archive",
+        message: "entry exceeds size limit",
+      }),
+    ).toBe("invalid_archive: entry exceeds size limit");
+    expect(formatErrorMessage({ message: "plain message" })).toBe(
+      "plain message",
+    );
+    expect(formatErrorMessage(new Error("boom"))).toBe("boom");
   });
 });
