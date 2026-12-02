@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use spm_selftest::flash_core::{
-    self, BatchTargetSpec, ComPortInfo, DirectFlashBatchOptions, DirectFlashBatchResult,
-    DirectFlashOptions, DirectFlashResult, FirmwareCacheOverview, FlashEngine, FlashHistoryEntry,
-    FlashProgressEvent, FlashToolKind, FlashToolsOverview, ResolvedFirmware, TargetDiscovery,
-    ToolConfigureResult, ToolScanResult,
+    self, BatchTargetSpec, CacheEntry, CachedFirmwareMatch, ComPortInfo, DirectFlashBatchOptions,
+    DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FirmwareCacheOverview,
+    FlashEngine, FlashHistoryEntry, FlashProgressEvent, FlashToolKind, FlashToolsOverview,
+    ResolvedFirmware, TargetDiscovery, ToolConfigureResult, ToolScanResult,
 };
 use tauri::{AppHandle, Manager, ipc::Channel};
 
@@ -212,6 +212,20 @@ pub async fn flash_cache_clear(include_pinned: bool) -> Result<FirmwareCacheOver
     tauri::async_runtime::spawn_blocking(move || flash_core::cache::clear_cache(include_pinned))
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_cache_find_for_source(path: String) -> Result<CachedFirmwareMatch, String> {
+    tauri::async_runtime::spawn_blocking(move || flash_core::cache::find_for_source(&path))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn flash_cache_touch_entry(key: String) -> Result<Option<CacheEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || flash_core::cache::touch_entry(&key))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]

@@ -1,5 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
-import { call } from "./transport";
+import { call, desktop } from "./transport";
 
 export type FirmwareDownloadPhase =
   | "checking_source"
@@ -550,8 +550,31 @@ export function deleteFirmwareCacheEntry(
   return call<FirmwareCacheOverview>("flash_cache_delete_entry", { key });
 }
 
+export type CachedFirmwareMatch = {
+  download: CacheEntry | null;
+  extracted: CacheEntry | null;
+};
+
 export function clearFirmwareCache(
   includePinned: boolean,
 ): Promise<FirmwareCacheOverview> {
   return call<FirmwareCacheOverview>("flash_cache_clear", { includePinned });
+}
+
+export function findCachedFirmwareForSource(
+  path: string,
+): Promise<CachedFirmwareMatch> {
+  if (!desktop()) {
+    return Promise.resolve({ download: null, extracted: null });
+  }
+  return call<CachedFirmwareMatch>("flash_cache_find_for_source", { path });
+}
+
+export function touchFirmwareCacheEntry(
+  key: string,
+): Promise<CacheEntry | null> {
+  if (!desktop()) {
+    return Promise.resolve(null);
+  }
+  return call<CacheEntry | null>("flash_cache_touch_entry", { key });
 }

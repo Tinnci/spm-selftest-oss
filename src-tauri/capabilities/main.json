@@ -38,6 +38,8 @@
     "allow-flash-cache-pin-entry",
     "allow-flash-cache-delete-entry",
     "allow-flash-cache-clear",
+    "allow-flash-cache-find-for-source",
+    "allow-flash-cache-touch-entry",
     "allow-flash-enter-download-mode",
     "allow-flash-execute-version",
     "allow-flash-execute-batch",

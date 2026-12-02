@@ -107,6 +107,8 @@ fn main() {
             "flash_cache_pin_entry",
             "flash_cache_delete_entry",
             "flash_cache_clear",
+            "flash_cache_find_for_source",
+            "flash_cache_touch_entry",
             "flash_enter_download_mode",
             "flash_execute_version",
             "flash_execute_batch",

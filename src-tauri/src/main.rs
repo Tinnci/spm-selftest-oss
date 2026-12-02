@@ -112,6 +112,8 @@ fn main() {
             direct_flash::flash_cache_pin_entry,
             direct_flash::flash_cache_delete_entry,
             direct_flash::flash_cache_clear,
+            direct_flash::flash_cache_find_for_source,
+            direct_flash::flash_cache_touch_entry,
             direct_flash::flash_enter_download_mode,
             direct_flash::flash_execute_version,
             direct_flash::flash_execute_batch,

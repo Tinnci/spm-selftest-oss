@@ -4,11 +4,20 @@ import {
   FileArchive,
   FolderOpen,
 } from "lucide-react";
-import type { FirmwareDownloadProgress, FirmwarePathRoute } from "@/api/flash";
+import type {
+  CacheEntry,
+  CachedFirmwareMatch,
+  FirmwareDownloadProgress,
+  FirmwarePathRoute,
+} from "@/api/flash";
+import { revealPath } from "@/api/shell";
+import { desktop } from "@/api/transport";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
-import { t } from "@/i18n";
+import { locale, t } from "@/i18n";
+import { formatRelativeTime } from "@/selftest/date";
 import {
   compactPath,
   formatBytes,
@@ -29,6 +38,8 @@ export function FirmwareSourcePicker({
   cancellingDownload,
   hasResolved,
   recentPaths,
+  cachedEntries = [],
+  cachedMatch = null,
   onPathChange,
   onInspect,
   onPasteLink,
@@ -38,6 +49,7 @@ export function FirmwareSourcePicker({
   onDismissRemoteRoute,
   onCancelDownload,
   onSelectRecent,
+  onUseCachedEntry,
 }: {
   path: string;
   busy: boolean;
@@ -51,6 +63,8 @@ export function FirmwareSourcePicker({
   cancellingDownload: boolean;
   hasResolved: boolean;
   recentPaths: string[];
+  cachedEntries?: CacheEntry[];
+  cachedMatch?: CachedFirmwareMatch | null;
   onPathChange: (nextPath: string) => void;
   onInspect: (targetPath: string) => void;
   onPasteLink: () => void;
@@ -60,7 +74,29 @@ export function FirmwareSourcePicker({
   onDismissRemoteRoute: () => void;
   onCancelDownload: () => void;
   onSelectRecent: (recent: string) => void;
+  onUseCachedEntry?: (entry: CacheEntry) => void;
 }) {
+  const trimmedPath = path.trim();
+  const matchedExtracted =
+    cachedMatch?.extracted && cachedMatch.extracted.payloadPath !== trimmedPath
+      ? cachedMatch.extracted
+      : null;
+  const matchedDownload =
+    cachedMatch?.download && cachedMatch.download.payloadPath !== trimmedPath
+      ? cachedMatch.download
+      : null;
+  const primaryMatch = matchedExtracted ?? matchedDownload;
+  const shownCachedEntries = cachedEntries.slice(0, 5);
+  const cachedPathSet = new Set(
+    shownCachedEntries.flatMap((entry) => [
+      entry.payloadPath.trim().toLowerCase(),
+      entry.sourcePath.trim().toLowerCase(),
+    ]),
+  );
+  const visibleRecentPaths = recentPaths
+    .filter((recent) => !cachedPathSet.has(recent.trim().toLowerCase()))
+    .slice(0, 3);
+
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -303,12 +339,85 @@ export function FirmwareSourcePicker({
             )}
         </div>
       )}
-      {!hasResolved && recentPaths.length > 0 && (
+      {primaryMatch && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
+          <div className="grid min-w-0 flex-1 gap-0.5">
+            <span className="font-medium break-words text-foreground">
+              {t("directFlash.cachedAvailable")}
+            </span>
+            <span className="break-words text-muted-foreground">
+              {t("directFlash.cachedAvailableOffline", {
+                size: formatBytes(primaryMatch.cachedBytes),
+                age: formatRelativeTime(primaryMatch.lastUsedAt, locale()),
+              })}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {matchedExtracted && (
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="default"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => onUseCachedEntry?.(matchedExtracted)}
+                >
+                  {t("directFlash.useExtracted")}
+                </Button>
+                {desktop() && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="px-2"
+                    disabled={busy}
+                    title={t("directFlash.openFolder")}
+                    onClick={() =>
+                      void revealPath(matchedExtracted.payloadPath).catch(
+                        () => {},
+                      )
+                    }
+                  >
+                    <FolderOpen aria-hidden="true" size={13} />
+                  </Button>
+                )}
+              </div>
+            )}
+            {matchedDownload && (
+              <div className="flex items-center gap-1">
+                <Button
+                  variant={matchedExtracted ? "outline" : "default"}
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => onUseCachedEntry?.(matchedDownload)}
+                >
+                  {t("directFlash.useDownloaded")}
+                </Button>
+                {desktop() && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="px-2"
+                    disabled={busy}
+                    title={t("directFlash.openFolder")}
+                    onClick={() =>
+                      void revealPath(matchedDownload.payloadPath).catch(
+                        () => {},
+                      )
+                    }
+                  >
+                    <FolderOpen aria-hidden="true" size={13} />
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {!hasResolved && visibleRecentPaths.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">
             {t("directFlash.recent")}:
           </span>
-          {recentPaths.slice(0, 3).map((recent) => (
+          {visibleRecentPaths.map((recent) => (
             <Button
               key={recent}
               variant="ghost"
@@ -320,6 +429,54 @@ export function FirmwareSourcePicker({
             >
               {compactPath(recent, 36)}
             </Button>
+          ))}
+        </div>
+      )}
+      {!hasResolved && shownCachedEntries.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-muted-foreground">
+            {t("directFlash.cachedSection")}:
+          </span>
+          {shownCachedEntries.map((entry) => (
+            <div key={entry.key} className="flex items-center gap-0.5">
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 max-w-80 gap-1.5 px-2 text-xs"
+                disabled={busy}
+                title={`${entry.sourcePath}\n${entry.payloadPath}`}
+                onClick={() => onUseCachedEntry?.(entry)}
+              >
+                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                  {t(
+                    entry.kind === "extracted"
+                      ? "flashCache.kind.extracted"
+                      : "flashCache.kind.download",
+                  )}
+                </Badge>
+                <span className="truncate">
+                  {compactPath(entry.fileName, 24)}
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {formatBytes(entry.cachedBytes)} ·{" "}
+                  {formatRelativeTime(entry.lastUsedAt, locale())}
+                </span>
+              </Button>
+              {desktop() && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 w-6 px-0"
+                  disabled={busy}
+                  title={t("directFlash.openFolder")}
+                  onClick={() =>
+                    void revealPath(entry.payloadPath).catch(() => {})
+                  }
+                >
+                  <FolderOpen aria-hidden="true" size={12} />
+                </Button>
+              )}
+            </div>
           ))}
         </div>
       )}

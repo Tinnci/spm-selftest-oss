@@ -204,6 +204,13 @@ pub struct FirmwareCacheOverview {
     pub recent_logs: Vec<CacheLogEvent>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedFirmwareMatch {
+    pub download: Option<CacheEntry>,
+    pub extracted: Option<CacheEntry>,
+}
+
 pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339()
 }
@@ -576,6 +583,85 @@ pub fn lookup_entry(key: &str) -> Option<CacheEntry> {
     lookup_entry_in(&root, key)
 }
 
+fn normalize_source_key(raw: &str) -> String {
+    let mut cleaned = raw.trim().trim_matches(['"', '\'']).trim().to_owned();
+    if cleaned.len() >= 6 && cleaned[..6].eq_ignore_ascii_case("smb://") {
+        cleaned = format!(r"\\{}", cleaned[6..].replace('/', r"\"));
+    }
+    #[cfg(windows)]
+    {
+        cleaned = cleaned.replace('/', r"\");
+        while cleaned.len() > 3 && cleaned.ends_with('\\') {
+            cleaned.pop();
+        }
+        cleaned.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        while cleaned.len() > 1 && cleaned.ends_with('/') {
+            cleaned.pop();
+        }
+        cleaned
+    }
+}
+
+pub fn find_for_source_in(root: &Path, source_path: &str) -> CachedFirmwareMatch {
+    let target = normalize_source_key(source_path);
+    if target.is_empty() {
+        return CachedFirmwareMatch::default();
+    }
+    let mut entries = live_entries(root, load_index_from(root));
+    entries.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
+
+    let download = entries
+        .iter()
+        .find(|entry| {
+            entry.kind == "download"
+                && (normalize_source_key(&entry.source_path) == target
+                    || normalize_source_key(&entry.payload_path.to_string_lossy()) == target)
+        })
+        .cloned();
+    let download_payload_key = download
+        .as_ref()
+        .map(|entry| normalize_source_key(&entry.payload_path.to_string_lossy()));
+
+    let extracted = entries
+        .iter()
+        .find(|entry| {
+            if entry.kind != "extracted" {
+                return false;
+            }
+            let src_key = normalize_source_key(&entry.source_path);
+            let payload_key = normalize_source_key(&entry.payload_path.to_string_lossy());
+            src_key == target
+                || payload_key == target
+                || download_payload_key
+                    .as_deref()
+                    .is_some_and(|key| src_key == key)
+        })
+        .cloned();
+
+    CachedFirmwareMatch {
+        download,
+        extracted,
+    }
+}
+
+pub fn find_for_source(source_path: &str) -> CachedFirmwareMatch {
+    let config = load_cache_config();
+    if !config.enabled {
+        return CachedFirmwareMatch::default();
+    }
+    let Ok(root) = resolve_cache_dir(&config) else {
+        return CachedFirmwareMatch::default();
+    };
+    find_for_source_in(&root, source_path)
+}
+
+pub fn touch_entry(key: &str) -> Option<CacheEntry> {
+    lookup_entry(key)
+}
+
 pub fn prepare_partial_dir(
     key: &str,
     incoming_bytes: u64,
@@ -857,6 +943,98 @@ mod tests {
         drop(lease);
         assert!(delete_entry_in(&base, "delete_test_entry1").is_ok());
         assert!(!committed.payload_path.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn finds_chained_download_and_extracted_entries_for_source() {
+        let base = std::env::temp_dir().join(format!("spm-cache-match-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let config = FirmwareCacheConfig {
+            enabled: true,
+            cache_dir: Some(base.clone()),
+            max_bytes: 1024 * 1024,
+            min_free_bytes: 0,
+        };
+
+        let partial_dl = prepare_partial_dir_in(&base, "dl_entry", 100, &config).unwrap();
+        let dl_file = partial_dl.path().join("payload").join("rom.zip");
+        fs::write(&dl_file, vec![1_u8; 100]).unwrap();
+        let committed_dl = commit_entry_in(
+            &base,
+            partial_dl.path(),
+            CacheEntry {
+                key: "dl_entry".into(),
+                kind: "download".into(),
+                source_path: r"\\nas\Share\Builds\rom.zip".into(),
+                file_name: "rom.zip".into(),
+                payload_path: dl_file,
+                source_size: 100,
+                source_mtime_high: 1,
+                source_mtime_low: 1,
+                cached_bytes: 100,
+                sha256: Some("abc".into()),
+                verified: true,
+                pinned: false,
+                created_at: "2026-12-01T00:00:00Z".into(),
+                last_used_at: "2026-12-01T00:00:00Z".into(),
+                hits: 0,
+            },
+            10,
+        )
+        .unwrap();
+        drop(partial_dl);
+
+        let partial_ex = prepare_partial_dir_in(&base, "ex_entry", 200, &config).unwrap();
+        let ex_dir = partial_ex.path().join("payload");
+        fs::write(ex_dir.join("scatter.txt"), b"scatter").unwrap();
+        let committed_ex = commit_entry_in(
+            &base,
+            partial_ex.path(),
+            CacheEntry {
+                key: "ex_entry".into(),
+                kind: "extracted".into(),
+                source_path: committed_dl.payload_path.to_string_lossy().into_owned(),
+                file_name: "rom.zip".into(),
+                payload_path: ex_dir,
+                source_size: 100,
+                source_mtime_high: 1,
+                source_mtime_low: 1,
+                cached_bytes: 200,
+                sha256: None,
+                verified: true,
+                pinned: false,
+                created_at: "2026-12-01T00:01:00Z".into(),
+                last_used_at: "2026-12-01T00:01:00Z".into(),
+                hits: 0,
+            },
+            20,
+        )
+        .unwrap();
+        drop(partial_ex);
+
+        let found_smb = find_for_source_in(&base, "smb://nas/Share/Builds/rom.zip");
+        assert_eq!(
+            found_smb.download.as_ref().map(|e| e.key.as_str()),
+            Some("dl_entry")
+        );
+        assert_eq!(
+            found_smb.extracted.as_ref().map(|e| e.key.as_str()),
+            Some("ex_entry")
+        );
+
+        let found_local = find_for_source_in(&base, &committed_ex.payload_path.to_string_lossy());
+        assert_eq!(
+            found_local.extracted.as_ref().map(|e| e.key.as_str()),
+            Some("ex_entry")
+        );
+
+        fs::remove_dir_all(&committed_ex.payload_path).unwrap();
+        let after_delete = find_for_source_in(&base, r"\\nas\Share\Builds\rom.zip");
+        assert!(after_delete.download.is_some());
+        assert!(after_delete.extracted.is_none());
+
         let _ = fs::remove_dir_all(&base);
     }
 }

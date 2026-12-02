@@ -15,7 +15,9 @@ pub mod vendor_config;
 pub mod vendor_parser;
 pub mod vendor_runner;
 
-pub use cache::{CacheEntry, CacheLogEvent, FirmwareCacheConfig, FirmwareCacheOverview};
+pub use cache::{
+    CacheEntry, CacheLogEvent, CachedFirmwareMatch, FirmwareCacheConfig, FirmwareCacheOverview,
+};
 pub use execute::{execute_batch, execute_version};
 pub use ports::{list_com_ports, parse_dos_com_ports, parse_pnputil_ports};
 pub use resolve::{

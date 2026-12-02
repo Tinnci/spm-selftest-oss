@@ -1,5 +1,7 @@
 import { FolderOpen, Search } from "lucide-react";
 import type { FlashEngine, ResolvedFirmware } from "@/api/flash";
+import { revealPath } from "@/api/shell";
+import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
 import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
@@ -91,6 +93,19 @@ export function FirmwareSummaryCard({
           >
             {compactPath(resolved.selectedFile, 56)}
           </span>
+        )}
+        {desktop() && !resolved.isRemote && resolved.normalizedPath && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto h-6 px-2 text-xs"
+            onClick={() =>
+              void revealPath(resolved.normalizedPath).catch(() => {})
+            }
+          >
+            <FolderOpen aria-hidden="true" size={13} />
+            {t("directFlash.openFolder")}
+          </Button>
         )}
       </div>
       {resolved.summary && (

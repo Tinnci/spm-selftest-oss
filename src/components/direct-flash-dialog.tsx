@@ -11,16 +11,21 @@ import {
   enterDownloadMode,
   executeDirectFlash,
   executeDirectFlashBatch,
+  findCachedFirmwareForSource,
   firmwareDownloadEnabled,
   getDownloaderConfig,
+  getFirmwareCacheOverview,
   listFlashHistory,
   pickFlashPath,
   resolveFirmwareVersion,
   routeFirmwarePath,
   saveDownloaderConfig,
   scanFlashTools,
+  touchFirmwareCacheEntry,
   type BatchTargetOutcome,
   type BatchTargetSpec,
+  type CacheEntry,
+  type CachedFirmwareMatch,
   type DirectFlashBatchResult,
   type DirectFlashResult,
   type FlashHistoryEntry,
@@ -120,6 +125,10 @@ export function DirectFlashDialog({
   const [downloading, setDownloading] = useState(false);
   const [cancellingDownload, setCancellingDownload] = useState(false);
   const [cachedHit, setCachedHit] = useState(false);
+  const [cachedEntries, setCachedEntries] = useState<CacheEntry[]>([]);
+  const [cachedMatch, setCachedMatch] = useState<CachedFirmwareMatch | null>(
+    null,
+  );
   const [downloadProgress, setDownloadProgress] =
     useState<FirmwareDownloadProgress>();
   const [resolved, setResolved] = useState<ResolvedFirmware | null>(null);
@@ -199,6 +208,16 @@ export function DirectFlashDialog({
     } catch {}
   }, []);
 
+  const loadCachedEntries = useCallback(async () => {
+    if (!desktop()) return;
+    try {
+      const overview = await getFirmwareCacheOverview();
+      if (overview?.entries) {
+        setCachedEntries(overview.entries);
+      }
+    } catch {}
+  }, []);
+
   const refreshTargets = useCallback(
     async (
       targetPath?: string,
@@ -253,6 +272,7 @@ export function DirectFlashDialog({
       setApprovedRootBanner(false);
       setApproveRootError("");
       setInspectError("");
+      setCachedMatch(null);
       setStatus("");
       setCapturedSerial(null);
       try {
@@ -264,11 +284,35 @@ export function DirectFlashDialog({
           setResolved(null);
           setRemoteRoute(route);
           setRecentPaths(saveRecentPath(trimmed));
+          if (desktop()) {
+            const matched = await findCachedFirmwareForSource(trimmed).catch(
+              () => null,
+            );
+            if (
+              token === inspectTokenRef.current &&
+              matched &&
+              (matched.download || matched.extracted)
+            ) {
+              setCachedMatch(matched);
+            }
+          }
           return;
         }
         const info = await resolveFirmwareVersion(trimmed, selectedCandidate);
         if (token !== inspectTokenRef.current) return;
         setResolved(info);
+        if (desktop() && info.isArchive) {
+          const matched = await findCachedFirmwareForSource(trimmed).catch(
+            () => null,
+          );
+          if (
+            token === inspectTokenRef.current &&
+            matched &&
+            (matched.download || matched.extracted)
+          ) {
+            setCachedMatch(matched);
+          }
+        }
         const nextCandidate = selectedCandidate ?? info.selectedFile ?? "";
         setCandidate(nextCandidate);
         setDaPath(info.daPath ?? "");
@@ -305,6 +349,7 @@ export function DirectFlashDialog({
   useEffect(() => {
     if (!open) return;
     void loadHistoryList();
+    void loadCachedEntries();
     const trimmed = initialPath?.trim();
     const initialKey = trimmed ? `${initialPathSeq}:${trimmed}` : null;
     if (trimmed && initialKey !== lastInitialKeyRef.current) {
@@ -372,6 +417,7 @@ export function DirectFlashDialog({
         phase: "inspecting",
       });
       await inspect(downloaded.path, undefined, initialPathSeq);
+      void loadCachedEntries();
       if (downloaded.cached) {
         setStatus(
           t("directFlash.cacheHit", {
@@ -714,7 +760,19 @@ export function DirectFlashDialog({
     } finally {
       setFlashing(false);
       void loadHistoryList();
+      void loadCachedEntries();
     }
+  }
+
+  function handleUseCachedEntry(entry: CacheEntry) {
+    void touchFirmwareCacheEntry(entry.key)
+      .then(() => loadCachedEntries())
+      .catch(() => {});
+    setPath(entry.payloadPath);
+    setCandidate("");
+    setCachedHit(true);
+    setCachedMatch(null);
+    void inspect(entry.payloadPath);
   }
 
   async function handleApproveSuggestedRoot(suggestedRoot: string) {
@@ -857,6 +915,8 @@ export function DirectFlashDialog({
         cancellingDownload={cancellingDownload}
         hasResolved={Boolean(resolved)}
         recentPaths={recentPaths}
+        cachedEntries={cachedEntries}
+        cachedMatch={cachedMatch}
         onPathChange={(nextPath) => {
           setPath(nextPath);
           setResolved(null);
@@ -866,6 +926,7 @@ export function DirectFlashDialog({
           setApproveRootError("");
           setCandidate("");
           setCachedHit(false);
+          setCachedMatch(null);
           setInspectError("");
           setStatus("");
         }}
@@ -883,6 +944,7 @@ export function DirectFlashDialog({
           setPath(recent);
           void inspect(recent);
         }}
+        onUseCachedEntry={handleUseCachedEntry}
       />
 
       {resolved ? (

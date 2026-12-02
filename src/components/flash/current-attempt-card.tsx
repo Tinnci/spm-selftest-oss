@@ -287,15 +287,27 @@ export function CurrentAttemptCard({
             ))}
           </div>
           {stageEvent && (
-            <p
-              className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-              role="status"
-            >
-              {stageEvent.targetIndex && stageEvent.targetTotal
-                ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
-                : ""}
-              {localizeFlashText(stageEvent.message)}
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {(stageEvent.stage === "staging" ||
+                stageEvent.stage === "extracting") && (
+                <Badge variant="outline" className="shrink-0 text-[11px]">
+                  {t(
+                    stageEvent.stage === "staging"
+                      ? "directFlash.prepStep.staging"
+                      : "directFlash.prepStep.extracting",
+                  )}
+                </Badge>
+              )}
+              <p
+                className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+                role="status"
+              >
+                {stageEvent.targetIndex && stageEvent.targetTotal
+                  ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
+                  : ""}
+                {localizeFlashText(stageEvent.message)}
+              </p>
+            </div>
           )}
           {stageEvent?.percent !== null &&
             stageEvent?.percent !== undefined && (

@@ -19,7 +19,7 @@ import {
   type FirmwareCacheOverview,
 } from "@/api/flash";
 import { revealPath } from "@/api/shell";
-import { formatErrorMessage } from "@/api/transport";
+import { desktop, formatErrorMessage } from "@/api/transport";
 import { t } from "@/i18n";
 import {
   compactPath,
@@ -272,7 +272,7 @@ export function FirmwareCachePanel({
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  {onUsePath && entry.kind === "download" && (
+                  {onUsePath && (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -281,6 +281,19 @@ export function FirmwareCachePanel({
                       onClick={() => onUsePath(entry.payloadPath)}
                     >
                       <Zap aria-hidden="true" size={13} />
+                    </Button>
+                  )}
+                  {desktop() && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={effectiveBusy}
+                      title={t("flashCache.openFolder")}
+                      onClick={() =>
+                        void revealPath(entry.payloadPath).catch(() => {})
+                      }
+                    >
+                      <FolderOpen aria-hidden="true" size={13} />
                     </Button>
                   )}
                   <Button
