@@ -6,6 +6,7 @@ pub mod resolve;
 pub mod targets;
 pub mod tools;
 pub mod types;
+pub mod vendor_parser;
 
 pub use cache::{CacheEntry, CacheLogEvent, FirmwareCacheConfig, FirmwareCacheOverview};
 pub use execute::{execute_batch, execute_version};

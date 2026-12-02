@@ -1,3 +1,4 @@
+pub mod app_log;
 pub mod checks;
 pub mod flash_core;
 pub mod review;

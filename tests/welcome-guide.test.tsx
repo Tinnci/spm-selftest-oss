@@ -20,6 +20,25 @@ vi.mock("../src/api/shell", () => ({
   appVersion: () => Promise.resolve("0.1.1"),
   revealPath: vi.fn(),
   copyText: vi.fn(),
+  appendAppLog: vi.fn(() => Promise.resolve()),
+  getAppLogPath: vi.fn(() => Promise.resolve(String.raw`C:\logs\app.log`)),
+  getLogOverview: vi.fn(() =>
+    Promise.resolve({
+      config: {
+        maxFlashLogFiles: 100,
+        maxFlashLogDays: 30,
+        maxFlashLogMb: 50,
+        maxAppLogMb: 2,
+      },
+      appLogPath: String.raw`C:\logs\app.log`,
+      appLogBytes: 128,
+      flashLogDir: String.raw`C:\logs\direct-flash-logs`,
+      flashLogCount: 0,
+      flashLogBytes: 0,
+    }),
+  ),
+  updateLogConfig: vi.fn(),
+  pruneFlashLogsNow: vi.fn(),
 }));
 
 vi.mock("../src/api/session", () => ({

@@ -42,7 +42,18 @@ pub fn classify_history_outcome_err(err: &str) -> String {
     {
         return "handshake_failed".into();
     }
+    if lower.contains("write outcome unknown") {
+        return "write_unknown".into();
+    }
     "failed".into()
+}
+
+fn attempt_id_from_log_path(log_path: Option<&Path>) -> Option<String> {
+    let name = log_path?.file_name()?.to_str()?;
+    name.strip_prefix("flash-")?
+        .strip_suffix(".log")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 pub fn build_history_entry(
@@ -55,9 +66,10 @@ pub fn build_history_entry(
     outcome: Result<&DirectFlashResult, &str>,
 ) -> FlashHistoryEntry {
     let now = chrono::Utc::now();
-    let id = format!("{}-{}", now.timestamp_millis(), std::process::id());
+    let fallback_id = format!("{}-{}", now.timestamp_millis(), std::process::id());
     match outcome {
         Ok(res) => {
+            let id = attempt_id_from_log_path(res.log_path.as_deref()).unwrap_or(fallback_id);
             let outcome_kind = match res.adb_reconnect {
                 AdbReconnectStatus::Connected => "written_verified",
                 AdbReconnectStatus::Unauthorized => "written_unauthorized",
@@ -82,22 +94,26 @@ pub fn build_history_entry(
                 outcome_kind: Some(outcome_kind.into()),
             }
         }
-        Err(err) => FlashHistoryEntry {
-            id,
-            timestamp: now.to_rfc3339(),
-            input_path: input_path.to_owned(),
-            resolved_file: resolved_file.to_owned(),
-            engine,
-            target_label: target_label.to_owned(),
-            serial,
-            port,
-            status: "failed".into(),
-            verified: false,
-            error: Some(err.to_owned()),
-            log_path: extract_log_path_from_error(err),
-            adb_reconnect: None,
-            outcome_kind: Some(classify_history_outcome_err(err)),
-        },
+        Err(err) => {
+            let log_path = extract_log_path_from_error(err);
+            let id = attempt_id_from_log_path(log_path.as_deref()).unwrap_or(fallback_id);
+            FlashHistoryEntry {
+                id,
+                timestamp: now.to_rfc3339(),
+                input_path: input_path.to_owned(),
+                resolved_file: resolved_file.to_owned(),
+                engine,
+                target_label: target_label.to_owned(),
+                serial,
+                port,
+                status: "failed".into(),
+                verified: false,
+                error: Some(err.to_owned()),
+                log_path,
+                adb_reconnect: None,
+                outcome_kind: Some(classify_history_outcome_err(err)),
+            }
+        }
     }
 }
 
@@ -221,5 +237,16 @@ mod tests {
             "port_not_detected"
         );
         assert_eq!(extract_log_path_from_error("No log here"), None);
+
+        let correlated = build_history_entry(
+            "D:\\fw",
+            "scatter.txt",
+            FlashEngine::MtkV5,
+            "COM3",
+            None,
+            Some(3),
+            Err("Timed out. Log: C:\\logs\\flash-12345-99.log"),
+        );
+        assert_eq!(correlated.id, "12345-99");
     }
 }

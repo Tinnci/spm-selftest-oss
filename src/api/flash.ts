@@ -276,6 +276,7 @@ export type FlashOutcomeKind =
   | "written_unauthorized"
   | "port_not_detected"
   | "handshake_failed"
+  | "write_unknown"
   | "cancelled"
   | "failed";
 

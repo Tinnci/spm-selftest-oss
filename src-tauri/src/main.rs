@@ -7,9 +7,64 @@ mod firmware_source;
 mod flashing;
 mod vendor_flash;
 
-use spm_selftest::self_test;
+use spm_selftest::{app_log, self_test};
+use tauri::Manager;
+
+#[tauri::command]
+fn app_log_append(level: String, scope: String, message: String) -> Result<(), String> {
+    let path = app_log::app_log_file_path()?;
+    app_log::append_log_to(&path, &level, &scope, &message)
+}
+
+#[tauri::command]
+fn app_log_path() -> Result<String, String> {
+    app_log::ensure_app_log_file()
+}
+
+#[tauri::command]
+fn app_log_overview(app: tauri::AppHandle) -> Result<app_log::LogOverview, String> {
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())?;
+    app_log::log_overview(&cache_dir)
+}
+
+#[tauri::command]
+fn app_log_update_config(
+    app: tauri::AppHandle,
+    config: app_log::LogConfig,
+) -> Result<app_log::LogOverview, String> {
+    app_log::save_log_config(config)?;
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())?;
+    spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+    app_log::log_overview(&cache_dir)
+}
+
+#[tauri::command]
+fn app_log_prune_now(app: tauri::AppHandle) -> Result<app_log::LogOverview, String> {
+    let cache_dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|error| error.to_string())?;
+    spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+    app_log::log_overview(&cache_dir)
+}
 
 fn main() {
+    app_log::log_event(
+        "INFO",
+        "app",
+        &format!(
+            "startup version={} os={} pid={}",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::process::id()
+        ),
+    );
     desktop_update::cleanup_stale_portable_binary();
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default()
@@ -23,6 +78,14 @@ fn main() {
         builder
     };
     builder
+        .setup(|app| {
+            if let Ok(cache_dir) = app.path().app_cache_dir() {
+                std::thread::spawn(move || {
+                    spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             desktop_update::check_desktop_update,
             desktop_update::install_desktop_update,
@@ -81,6 +144,11 @@ fn main() {
             self_test::self_test_review_status,
             self_test::self_test_adb_restart,
             self_test::self_test_wait_device,
+            app_log_append,
+            app_log_path,
+            app_log_overview,
+            app_log_update_config,
+            app_log_prune_now,
         ])
         .run(context)
         .expect("SPM self-test runtime");

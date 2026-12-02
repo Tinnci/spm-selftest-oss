@@ -23,6 +23,7 @@ import { SettingsGroup } from "@/components/settings-group";
 import { FlashSettings } from "@/components/flash-settings";
 import { FlashToolsPanel } from "@/components/flash/flash-tools-panel";
 import { FirmwareCachePanel } from "@/components/flash/firmware-cache-panel";
+import { LogSettingsPanel } from "@/components/log-settings-panel";
 import { DownloaderSettingsPanel } from "@/components/flash/downloader-settings-panel";
 import { UpdateSettings } from "@/components/update-settings";
 import type { useDesktopUpdate } from "@/hooks/useDesktopUpdate";
@@ -33,7 +34,12 @@ import {
   importSelfTestBackup,
   selfTestStorage,
 } from "./api/self_test";
-import { openRepository, revealPath, SOURCE_REPOSITORY } from "./api/shell";
+import {
+  getAppLogPath,
+  openRepository,
+  revealPath,
+  SOURCE_REPOSITORY,
+} from "./api/shell";
 import { desktop, formatErrorMessage } from "./api/transport";
 import { t, type Language, type LanguagePreference } from "./i18n";
 import { compactPath } from "./selftest/flash-i18n";
@@ -303,6 +309,21 @@ export function SettingsDialog({
                     )}
                     {t("settings.reveal")}
                   </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={!desktop()}
+                    onClick={() =>
+                      void getAppLogPath()
+                        .then((logPath) =>
+                          logPath ? revealPath(logPath) : undefined,
+                        )
+                        .catch(() => {})
+                    }
+                  >
+                    <FolderOpen aria-hidden="true" />
+                    {t("settings.openAppLog")}
+                  </Button>
                 </div>
               </div>
               <div className="settings-row">
@@ -378,6 +399,9 @@ export function SettingsDialog({
                         : undefined
                     }
                   />
+                </SettingsGroup>
+                <SettingsGroup title={t("logSettings.title")}>
+                  <LogSettingsPanel disabled={collecting} />
                 </SettingsGroup>
                 <FlashSettings
                   language={language}

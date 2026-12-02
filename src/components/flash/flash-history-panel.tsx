@@ -26,6 +26,7 @@ function historyBadgeProps(outcome: FlashOutcomeKind): {
     case "written_unauthorized":
       return { variant: "secondary" };
     case "port_not_detected":
+    case "write_unknown":
       return {
         variant: "outline",
         className:

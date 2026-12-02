@@ -6,8 +6,9 @@ use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use spm_selftest::flash_core::execute::VendorDownloadStatus;
+use spm_selftest::flash_core::FlashEngine;
 use spm_selftest::flash_core::resolve::{v6_reboot, validate_v6};
+use spm_selftest::flash_core::vendor_parser::VendorStreamParser;
 use tauri::{AppHandle, Manager, ipc::Channel};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
@@ -459,7 +460,11 @@ fn run_vendor(
     }
     let mut child = cmd.spawn().map_err(|error| error.to_string())?;
     let mut reader = BufReader::new(File::open(&log_path).map_err(|error| error.to_string())?);
-    let mut download = VendorDownloadStatus::default();
+    let mut download = VendorStreamParser::new(if matches!(vendor, Vendor::Unisoc) {
+        FlashEngine::Unisoc
+    } else {
+        FlashEngine::MtkV5
+    });
     let mut line = Vec::new();
     let mut complete = Vec::new();
     loop {
@@ -480,8 +485,7 @@ fn run_vendor(
             complete.clear();
         }
         if let Some(status) = status {
-            let (process_exit_code, verified) =
-                download.complete(status, matches!(vendor, Vendor::Unisoc), &log_path)?;
+            let (process_exit_code, verified) = download.complete(status, &log_path)?;
             return Ok(VendorResult {
                 verified,
                 log_path,

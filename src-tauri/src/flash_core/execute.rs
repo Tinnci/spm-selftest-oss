@@ -1,8 +1,8 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -360,118 +360,6 @@ fn copy_dir_tree(
     Ok(())
 }
 
-#[derive(Default)]
-pub struct VendorDownloadStatus {
-    ended: bool,
-    passed: bool,
-    passed_after_end: bool,
-    failed: bool,
-    detected_error_code: Option<String>,
-    saw_port_timeout: bool,
-    saw_handshake_fail: bool,
-}
-
-fn extract_vendor_error_code(line: &str) -> Option<String> {
-    let bytes = line.as_bytes();
-    for idx in 0..bytes.len() {
-        if bytes[idx] == b'0'
-            && idx + 2 < bytes.len()
-            && (bytes[idx + 1] == b'x' || bytes[idx + 1] == b'X')
-        {
-            let rest = &line[idx + 2..];
-            let hex_len = rest.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
-            if (6..=8).contains(&hex_len) {
-                return Some(format!("0x{}", rest[..hex_len].to_ascii_uppercase()));
-            }
-        }
-    }
-    for token in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-        if (token.starts_with("S_BROM_") || token.starts_with("STATUS_")) && token.len() > 7 {
-            return Some(token.to_owned());
-        }
-    }
-    None
-}
-
-impl VendorDownloadStatus {
-    pub fn observe(&mut self, line: &str) {
-        if line == "End Download." {
-            self.ended = true;
-        } else if line.starts_with("Download Result = Passed;") {
-            self.passed = true;
-            self.passed_after_end |= self.ended;
-        } else if line.starts_with("Download Result = Failed;") {
-            self.failed = true;
-        }
-
-        if self.detected_error_code.is_none() {
-            self.detected_error_code = extract_vendor_error_code(line);
-        }
-
-        let lower = line.to_ascii_lowercase();
-        if lower.contains("search usb port timed out")
-            || lower.contains("failed to find usb port")
-            || lower.contains("open com port failed")
-            || lower.contains("s_com_port_open_fail")
-            || lower.contains("com port not found")
-        {
-            self.saw_port_timeout = true;
-        }
-        if lower.contains("0xc0010001")
-            || lower.contains("s_brom_cmd_startcmd_fail")
-            || lower.contains("status_brom_cmd_startcmd_fail")
-            || lower.contains("connect brom failed")
-            || lower.contains("handshake failed")
-            || lower.contains("brom handshake")
-            || (lower.contains("preloader") && lower.contains("fail"))
-        {
-            self.saw_handshake_fail = true;
-        }
-    }
-
-    fn successful(&self, exit_code: Option<i32>, unisoc: bool) -> bool {
-        let confirmed_before_crash =
-            unisoc && self.passed_after_end && exit_code == Some(0xc000_0409_u32 as i32);
-        (exit_code == Some(0) || confirmed_before_crash) && !self.failed && (!unisoc || self.passed)
-    }
-
-    pub fn complete(
-        &self,
-        status: ExitStatus,
-        unisoc: bool,
-        log_path: &Path,
-    ) -> Result<(i32, bool), String> {
-        let exit_code = status.code();
-        if !self.successful(exit_code, unisoc) {
-            let log_display = log_path.display();
-            if self.saw_port_timeout {
-                let code_suffix = self
-                    .detected_error_code
-                    .as_deref()
-                    .map(|code| format!(" [{code}]"))
-                    .unwrap_or_default();
-                return Err(format!(
-                    "Download port not detected (vendor tool USB port search timed out){code_suffix}. Log: {log_display}"
-                ));
-            }
-            if self.saw_handshake_fail {
-                let code_part = self
-                    .detected_error_code
-                    .as_deref()
-                    .map(|code| format!(" ({code})"))
-                    .unwrap_or_default();
-                return Err(format!(
-                    "MediaTek PreLoader handshake failed{code_part}. No partitions written. Log: {log_display}"
-                ));
-            }
-            return Err(format!(
-                "The vendor tool did not confirm a successful download ({status}). Log: {log_display}"
-            ));
-        }
-        Ok((exit_code.unwrap_or(0), self.passed))
-    }
-}
-
 pub fn parse_vendor_progress_percent(line: &str) -> Option<u8> {
     let bytes = line.as_bytes();
     let lower = line.to_ascii_lowercase();
@@ -527,6 +415,90 @@ pub fn vendor_exit_warning(exit_code: i32) -> Option<String> {
     })
 }
 
+fn append_flash_log_lines(log_path: &Path, lines: &[String]) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(log_path) {
+        for line in lines {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+}
+
+pub fn prune_flash_logs_with_limits(
+    log_dir: &Path,
+    protected: &std::collections::HashSet<PathBuf>,
+    max_files: usize,
+    max_age: Duration,
+    max_bytes: u64,
+) -> usize {
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return 0;
+    };
+    let mut files: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("flash-") || !name.ends_with(".log") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let modified = meta.modified().unwrap_or(UNIX_EPOCH);
+        files.push((path, modified, meta.len()));
+    }
+    files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+
+    let now = SystemTime::now();
+    let mut kept_count = 0usize;
+    let mut kept_bytes = 0u64;
+    let mut deleted = 0usize;
+
+    for (path, modified, len) in files {
+        if protected.contains(&path) {
+            kept_count += 1;
+            kept_bytes = kept_bytes.saturating_add(len);
+            continue;
+        }
+        let too_old = now
+            .duration_since(modified)
+            .map(|age| age > max_age)
+            .unwrap_or(false);
+        let too_many = kept_count >= max_files;
+        let too_big = kept_bytes.saturating_add(len) > max_bytes;
+        if too_old || too_many || too_big {
+            if fs::remove_file(&path).is_ok() {
+                deleted += 1;
+            }
+        } else {
+            kept_count += 1;
+            kept_bytes = kept_bytes.saturating_add(len);
+        }
+    }
+    deleted
+}
+
+pub fn prune_flash_logs(cache_root: &Path) -> usize {
+    let cfg = crate::app_log::load_log_config();
+    let protected: std::collections::HashSet<PathBuf> = super::history::load_history()
+        .unwrap_or_default()
+        .into_iter()
+        .take(20)
+        .filter_map(|entry| entry.log_path)
+        .collect();
+    prune_flash_logs_with_limits(
+        &cache_root.join("direct-flash-logs"),
+        &protected,
+        cfg.max_flash_log_files,
+        Duration::from_secs(cfg.max_flash_log_days.saturating_mul(24 * 60 * 60)),
+        cfg.max_flash_log_mb.saturating_mul(1024 * 1024),
+    )
+}
+
 fn run_vendor_streaming(
     exe: &Path,
     args: &[OsString],
@@ -535,7 +507,26 @@ fn run_vendor_streaming(
     ctx: Option<(&str, usize, usize)>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
-    let log = File::create(log_path).map_err(|error| error.to_string())?;
+    let args_display = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    append_flash_log_lines(
+        log_path,
+        &[
+            "--- vendor command ---".into(),
+            format!("exe: {}", exe.display()),
+            format!("args: {args_display}"),
+            "--- vendor output ---".into(),
+        ],
+    );
+    let start_offset = fs::metadata(log_path).map(|m| m.len()).unwrap_or(0);
+    let log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)
+        .map_err(|error| error.to_string())?;
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(exe.parent().ok_or("Missing vendor tool directory.")?)
@@ -550,8 +541,12 @@ fn run_vendor_streaming(
         cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().map_err(|error| error.to_string())?;
-    let mut reader = BufReader::new(File::open(log_path).map_err(|error| error.to_string())?);
-    let mut download = VendorDownloadStatus::default();
+    let mut reader_file = File::open(log_path).map_err(|error| error.to_string())?;
+    reader_file
+        .seek(SeekFrom::Start(start_offset))
+        .map_err(|error| error.to_string())?;
+    let mut reader = BufReader::new(reader_file);
+    let mut parser = super::vendor_parser::VendorStreamParser::new(engine);
     let mut line = Vec::new();
     let mut complete = Vec::new();
     let mut tail = Vec::new();
@@ -569,26 +564,21 @@ fn run_vendor_streaming(
             }
             let text = String::from_utf8_lossy(&complete).trim().to_owned();
             if !text.is_empty() {
-                download.observe(&text);
+                let parsed = parser.observe(&text);
                 if tail.len() >= 40 {
                     tail.remove(0);
                 }
                 tail.push(text.clone());
-                let percent = parse_vendor_progress_percent(&text);
-                emit_event(
-                    on_progress,
-                    FlashStage::Flashing,
-                    text.clone(),
-                    percent,
-                    Some(text),
-                    ctx,
-                );
+                let (stage, message, percent) = match parsed {
+                    Some(update) => (update.stage, update.message, update.percent),
+                    None => parser.current_event(),
+                };
+                emit_event(on_progress, stage, message, percent, Some(text), ctx);
             }
             complete.clear();
         }
         if let Some(status) = status {
-            let (exit_code, verified) =
-                download.complete(status, engine == FlashEngine::Unisoc, log_path)?;
+            let (exit_code, verified) = parser.complete(status, log_path)?;
             if let Some(warning) = vendor_exit_warning(exit_code) {
                 tail.push(warning);
             }
@@ -967,6 +957,7 @@ fn execute_target_with_payload(
     params: TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<DirectFlashResult, String> {
+    let started_at = Instant::now();
     let cache_root = params.cache_root;
     let desktop_dir = params.desktop_dir;
     let log_dir = cache_root.join("direct-flash-logs");
@@ -979,7 +970,8 @@ fn execute_target_with_payload(
         .ctx
         .map(|(_, idx, _)| format!("-t{idx}"))
         .unwrap_or_default();
-    let log_path = log_dir.join(format!("flash-{stamp}-{}{suffix}.log", std::process::id()));
+    let attempt_id = format!("{stamp}-{}{suffix}", std::process::id());
+    let log_path = log_dir.join(format!("flash-{attempt_id}.log"));
 
     let mut used_port: Option<u16> = params.port;
     let resolved_label = resolved
@@ -987,126 +979,172 @@ fn execute_target_with_payload(
         .clone()
         .unwrap_or_else(|| resolved.input_path.clone());
 
-    let (process_exit_code, verified, output) = match engine {
-        FlashEngine::Unisoc => {
-            let pac_path = if local_root.is_file() {
-                local_root.to_path_buf()
-            } else {
-                let rel = resolved
-                    .selected_file
-                    .as_deref()
-                    .ok_or("Missing PAC file path.")?;
-                local_root.join(rel)
-            };
-            emit_event(
-                on_progress,
-                FlashStage::Verifying,
-                "Verifying PAC checksums…".into(),
-                None,
-                None,
-                params.ctx,
-            );
-            let _ = verify_pac_full(&pac_path)?;
-            let exe = resolve_vendor_engine(FlashEngine::Unisoc, desktop_dir)
-                .ok_or("CmdDloader.exe was not found.")?;
-            let runtime = staging.path().join(format!("research-tool{}", suffix));
-            let staged_exe = stage_research_tool(&exe, &runtime, params.reset)?;
+    crate::app_log::log_event(
+        "INFO",
+        "flash",
+        &format!(
+            "start attempt={attempt_id} engine={engine:?} file={resolved_label} port={}",
+            params
+                .port
+                .map(|p| format!("COM{p}"))
+                .unwrap_or_else(|| "auto".into())
+        ),
+    );
 
-            let port = match params.port {
-                Some(port) if port > 0 => port,
-                _ => {
-                    let baseline = list_com_ports();
-                    let mut prefer_new = false;
-                    if let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        let adb = resolve_adb().ok_or("ADB was not found.")?;
-                        let vendor = adb_vendor_sync(&adb, serial)?;
-                        if vendor != soc::UNISOC {
-                            return Err(format!(
-                                "ADB device {serial} reported SoC '{vendor}', expected Unisoc."
-                            ));
+    append_flash_log_lines(
+        &log_path,
+        &[
+            "=== SPM Self-Test Direct Flash Log ===".into(),
+            format!("attempt_id: {attempt_id}"),
+            format!("timestamp: {}", chrono::Utc::now().to_rfc3339()),
+            format!("app_version: {}", env!("CARGO_PKG_VERSION")),
+            format!("pid: {}", std::process::id()),
+            format!("engine: {engine:?}"),
+            format!("input_path: {}", resolved.input_path),
+            format!("resolved_file: {resolved_label}"),
+            format!(
+                "requested_port: {}",
+                params
+                    .port
+                    .map(|p| format!("COM{p}"))
+                    .unwrap_or_else(|| "auto".into())
+            ),
+            format!("adb_serial: {}", params.adb_serial.unwrap_or("none")),
+            format!(
+                "fastboot_serial: {}",
+                params.fastboot_serial.unwrap_or("none")
+            ),
+            format!("reset: {}", params.reset),
+            format!("wait_adb: {}", params.wait_adb),
+            format!(
+                "mtk_reboot_mode: {}",
+                params.mtk_reboot_mode.unwrap_or("default")
+            ),
+        ],
+    );
+
+    let run_result: Result<(i32, bool, String), String> = (|| {
+        Ok(match engine {
+            FlashEngine::Unisoc => {
+                let pac_path = if local_root.is_file() {
+                    local_root.to_path_buf()
+                } else {
+                    let rel = resolved
+                        .selected_file
+                        .as_deref()
+                        .ok_or("Missing PAC file path.")?;
+                    local_root.join(rel)
+                };
+                emit_event(
+                    on_progress,
+                    FlashStage::Verifying,
+                    "Verifying PAC checksums…".into(),
+                    None,
+                    None,
+                    params.ctx,
+                );
+                let _ = verify_pac_full(&pac_path)?;
+                let exe = resolve_vendor_engine(FlashEngine::Unisoc, desktop_dir)
+                    .ok_or("CmdDloader.exe was not found.")?;
+                let runtime = staging.path().join(format!("research-tool{}", suffix));
+                let staged_exe = stage_research_tool(&exe, &runtime, params.reset)?;
+
+                let port = match params.port {
+                    Some(port) if port > 0 => port,
+                    _ => {
+                        let baseline = list_com_ports();
+                        let mut prefer_new = false;
+                        if let Some(serial) =
+                            params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            let adb = resolve_adb().ok_or("ADB was not found.")?;
+                            let vendor = adb_vendor_sync(&adb, serial)?;
+                            if vendor != soc::UNISOC {
+                                return Err(format!(
+                                    "ADB device {serial} reported SoC '{vendor}', expected Unisoc."
+                                ));
+                            }
+                            emit_event(
+                                on_progress,
+                                FlashStage::Rebooting,
+                                format!("Rebooting {serial} to UNISOC download mode…"),
+                                None,
+                                None,
+                                params.ctx,
+                            );
+                            run_capture(
+                                &adb,
+                                &[
+                                    OsStr::new("-s"),
+                                    OsStr::new(serial),
+                                    OsStr::new("reboot"),
+                                    OsStr::new("autodloader"),
+                                ],
+                            )?;
+                            prefer_new = true;
                         }
                         emit_event(
                             on_progress,
-                            FlashStage::Rebooting,
-                            format!("Rebooting {serial} to UNISOC download mode…"),
+                            FlashStage::WaitingPort,
+                            "Waiting for UNISOC download COM port…".into(),
                             None,
                             None,
                             params.ctx,
                         );
-                        run_capture(
-                            &adb,
-                            &[
-                                OsStr::new("-s"),
-                                OsStr::new(serial),
-                                OsStr::new("reboot"),
-                                OsStr::new("autodloader"),
-                            ],
-                        )?;
-                        prefer_new = true;
+                        let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
+                        wait_for_com_port(FlashEngine::Unisoc, &baseline, timeout, prefer_new)?.port
                     }
-                    emit_event(
-                        on_progress,
-                        FlashStage::WaitingPort,
-                        "Waiting for UNISOC download COM port…".into(),
-                        None,
-                        None,
-                        params.ctx,
-                    );
-                    let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
-                    wait_for_com_port(FlashEngine::Unisoc, &baseline, timeout, prefer_new)?.port
-                }
-            };
-            used_port = Some(port);
+                };
+                used_port = Some(port);
 
-            let mut args = vec![
-                OsString::from("-Pac"),
-                pac_path.into_os_string(),
-                OsString::from("-Version"),
-                OsString::from("0"),
-                OsString::from("-Port"),
-                OsString::from(port.to_string()),
-                OsString::from("-Timeout"),
-                OsString::from("60000"),
-            ];
-            args.push(OsString::from(if params.reset {
-                "-Reset"
-            } else {
-                "-PowerOff"
-            }));
-            emit_event(
-                on_progress,
-                FlashStage::Flashing,
-                format!("Flashing UNISOC PAC on COM{port}…"),
-                None,
-                None,
-                params.ctx,
-            );
-            run_vendor_streaming(
-                &staged_exe,
-                &args,
-                engine,
-                &log_path,
-                params.ctx,
-                on_progress,
-            )?
-        }
-        FlashEngine::MtkV5 => {
-            let scatter_path = if local_root.is_file() {
-                local_root.to_path_buf()
-            } else {
-                let rel = resolved
-                    .selected_file
-                    .as_deref()
-                    .ok_or("Missing scatter file path.")?;
-                local_root.join(rel)
-            };
-            let scatter_text = small_text_file(&scatter_path)?;
-            let (chip, storage) = parse_scatter_summary(&scatter_text)?;
-            validate_scatter_images(&scatter_path)?;
-            let pkg_dir = scatter_path.parent().unwrap_or(local_root);
-            let (auto_da, auto_auth) = find_mtk_companion_files(pkg_dir, desktop_dir);
-            let da_path = params
+                let mut args = vec![
+                    OsString::from("-Pac"),
+                    pac_path.into_os_string(),
+                    OsString::from("-Version"),
+                    OsString::from("0"),
+                    OsString::from("-Port"),
+                    OsString::from(port.to_string()),
+                    OsString::from("-Timeout"),
+                    OsString::from("60000"),
+                ];
+                args.push(OsString::from(if params.reset {
+                    "-Reset"
+                } else {
+                    "-PowerOff"
+                }));
+                emit_event(
+                    on_progress,
+                    FlashStage::Flashing,
+                    format!("Flashing UNISOC PAC on COM{port}…"),
+                    None,
+                    None,
+                    params.ctx,
+                );
+                run_vendor_streaming(
+                    &staged_exe,
+                    &args,
+                    engine,
+                    &log_path,
+                    params.ctx,
+                    on_progress,
+                )?
+            }
+            FlashEngine::MtkV5 => {
+                let scatter_path = if local_root.is_file() {
+                    local_root.to_path_buf()
+                } else {
+                    let rel = resolved
+                        .selected_file
+                        .as_deref()
+                        .ok_or("Missing scatter file path.")?;
+                    local_root.join(rel)
+                };
+                let scatter_text = small_text_file(&scatter_path)?;
+                let (chip, storage) = parse_scatter_summary(&scatter_text)?;
+                validate_scatter_images(&scatter_path)?;
+                let pkg_dir = scatter_path.parent().unwrap_or(local_root);
+                let (auto_da, auto_auth) = find_mtk_companion_files(pkg_dir, desktop_dir);
+                let da_path = params
                 .da_path
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -1115,289 +1153,328 @@ fn execute_target_with_payload(
                 .or(auto_da)
                 .or_else(|| resolved.da_path.clone())
                 .ok_or("Missing MTK Download Agent (.bin). Specify --da or place DA in the package folder.")?;
-            let auth_path = params
-                .auth_path
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(normalize_path)
-                .transpose()?
-                .or(auto_auth)
-                .or_else(|| resolved.auth_path.clone());
-            let exe = resolve_vendor_engine(FlashEngine::MtkV5, desktop_dir)
-                .ok_or("SP Flash Tool V5 was not found.")?;
-            let port = match params.port {
-                Some(port) if port > 0 => port,
-                _ => {
-                    let baseline = list_com_ports();
-                    let mut prefer_new = false;
-                    if let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        prefer_new = reboot_mtk_adb_for_download(
-                            serial,
-                            params.mtk_reboot_mode,
-                            params.ctx,
-                            on_progress,
-                        )?;
-                    }
-                    emit_event(
-                        on_progress,
-                        FlashStage::WaitingPort,
-                        "Waiting for MediaTek VCOM / PreLoader COM port…".into(),
-                        None,
-                        None,
-                        params.ctx,
-                    );
-                    let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
-                    wait_for_com_port(FlashEngine::MtkV5, &baseline, timeout, prefer_new)?.port
-                }
-            };
-            used_port = Some(port);
-            let port_name = format!("COM{port}");
-            let xml = v5_config(
-                &chip,
-                storage,
-                &port_name,
-                &scatter_path,
-                &da_path,
-                auth_path.as_deref(),
-            );
-            let config_path = staging.path().join(format!("v5-console{suffix}.xml"));
-            fs::write(&config_path, xml).map_err(|error| error.to_string())?;
-            emit_event(
-                on_progress,
-                FlashStage::Flashing,
-                format!("Flashing MTK V5 ({chip}) on {port_name}…"),
-                None,
-                None,
-                params.ctx,
-            );
-            let _v5_option_guard = V5OptionIniGuard::apply(&exe, params.reset)?;
-            let args = vec![OsString::from("-i"), config_path.into_os_string()];
-            run_vendor_streaming(&exe, &args, engine, &log_path, params.ctx, on_progress)?
-        }
-        FlashEngine::MtkV6 => {
-            let xml_path = if local_root.is_file() {
-                local_root.to_path_buf()
-            } else {
-                let rel = resolved
-                    .selected_file
-                    .as_deref()
-                    .ok_or("Missing MTK V6 XML path.")?;
-                local_root.join(rel)
-            };
-            let exe = resolve_vendor_engine(FlashEngine::MtkV6, desktop_dir)
-                .ok_or("SP Flash Tool V6 was not found.")?;
-            let raw_xml = small_text_file(&xml_path)?;
-            let mapping = if resolved.needs_staging && resolved.normalized_path.is_dir() {
-                Some((resolved.normalized_path.as_path(), local_root))
-            } else {
-                None
-            };
-            let rebased = v6_rebase_paths(&raw_xml, mapping)?;
-            let command_xml = v6_reboot(&rebased, params.reset)?;
-            let preflight_xml = rewrite_v6_port(&command_xml, "COM1")?;
-            validate_v6(&preflight_xml, "COM1")?;
-            let port = match params.port {
-                Some(port) if port > 0 => port,
-                _ => {
-                    let baseline = list_com_ports();
-                    let mut prefer_new = false;
-                    if let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        prefer_new = reboot_mtk_adb_for_download(
-                            serial,
-                            params.mtk_reboot_mode,
-                            params.ctx,
-                            on_progress,
-                        )?;
-                    }
-                    emit_event(
-                        on_progress,
-                        FlashStage::WaitingPort,
-                        "Waiting for MediaTek VCOM / PreLoader COM port…".into(),
-                        None,
-                        None,
-                        params.ctx,
-                    );
-                    let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
-                    wait_for_com_port(FlashEngine::MtkV6, &baseline, timeout, prefer_new)?.port
-                }
-            };
-            used_port = Some(port);
-            let port_name = format!("COM{port}");
-            let final_xml = rewrite_v6_port(&command_xml, &port_name)?;
-            validate_v6(&final_xml, &port_name)?;
-            let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
-            fs::write(&config_path, final_xml).map_err(|error| error.to_string())?;
-            emit_event(
-                on_progress,
-                FlashStage::Flashing,
-                format!("Flashing MTK V6 on {port_name}…"),
-                None,
-                None,
-                params.ctx,
-            );
-            let args = vec![OsString::from("-i"), config_path.into_os_string()];
-            run_vendor_streaming(&exe, &args, engine, &log_path, params.ctx, on_progress)?
-        }
-        FlashEngine::Fastboot => {
-            let fastboot = resolve_fastboot()?;
-            let mut images = resolved.partitions.clone();
-            if images.len() == 1
-                && let Some(override_part) =
-                    params.partition.map(str::trim).filter(|s| !s.is_empty())
-            {
-                if !FASTBOOT_PARTITIONS.contains(&override_part) {
-                    return Err(format!("Unsupported Fastboot partition: {override_part}"));
-                }
-                images[0].partition = override_part.to_owned();
-            }
-            if images.is_empty() {
-                return Err("No Fastboot partition images found.".into());
-            }
-            validate_fastboot_images(local_root, &images)?;
-            let needs_userspace = images
-                .iter()
-                .any(|img| DYNAMIC_PARTITIONS.contains(&img.partition.as_str()));
-
-            let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(45));
-            let fb_serial = match params
-                .fastboot_serial
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(serial) => serial.to_owned(),
-                None => {
-                    let existing = fastboot_devices_sync(&fastboot)?;
-                    if existing.len() == 1 && params.adb_serial.is_none() {
-                        existing[0].clone()
-                    } else if existing.len() > 1 && params.adb_serial.is_none() {
-                        return Err(format!(
-                            "Multiple Fastboot devices connected ({}); select a specific target.",
-                            existing.join(", ")
-                        ));
-                    } else if let Some(adb_serial) =
-                        params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
-                    {
-                        let adb = resolve_adb().ok_or("ADB was not found.")?;
-                        let target_mode = if needs_userspace {
-                            "fastboot"
-                        } else {
-                            "bootloader"
-                        };
+                let auth_path = params
+                    .auth_path
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(normalize_path)
+                    .transpose()?
+                    .or(auto_auth)
+                    .or_else(|| resolved.auth_path.clone());
+                let exe = resolve_vendor_engine(FlashEngine::MtkV5, desktop_dir)
+                    .ok_or("SP Flash Tool V5 was not found.")?;
+                let port = match params.port {
+                    Some(port) if port > 0 => port,
+                    _ => {
+                        let baseline = list_com_ports();
+                        let mut prefer_new = false;
+                        if let Some(serial) =
+                            params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            prefer_new = reboot_mtk_adb_for_download(
+                                serial,
+                                params.mtk_reboot_mode,
+                                params.ctx,
+                                on_progress,
+                            )?;
+                        }
                         emit_event(
                             on_progress,
-                            FlashStage::Rebooting,
-                            format!("Rebooting {adb_serial} to {target_mode}…"),
+                            FlashStage::WaitingPort,
+                            "Waiting for MediaTek VCOM / PreLoader COM port…".into(),
                             None,
                             None,
                             params.ctx,
                         );
-                        run_capture(
-                            &adb,
-                            &[
-                                OsStr::new("-s"),
-                                OsStr::new(adb_serial),
-                                OsStr::new("reboot"),
-                                OsStr::new(target_mode),
-                            ],
-                        )?;
-                        wait_for_fastboot_serial(&fastboot, None, timeout)?
-                    } else {
-                        return Err(
-                            "Select a Fastboot or ADB device before flashing Fastboot images."
-                                .into(),
-                        );
+                        let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
+                        wait_for_com_port(FlashEngine::MtkV5, &baseline, timeout, prefer_new)?.port
                     }
-                }
-            };
-
-            let mut state = fastboot_probe_sync(&fastboot, &fb_serial)?;
-            if !state.unlocked {
-                return Err("The device bootloader is locked.".into());
-            }
-            if let Some(expected) = params
-                .expected_product
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                && state.product != expected
-            {
-                return Err(format!(
-                    "Connected device product '{}' does not match expected '{expected}'.",
-                    state.product
-                ));
-            }
-            if needs_userspace && !state.userspace {
-                emit_event(
-                    on_progress,
-                    FlashStage::Rebooting,
-                    format!("Switching {fb_serial} to Fastbootd…"),
-                    None,
-                    None,
-                    params.ctx,
-                );
-                run_capture(
-                    &fastboot,
-                    &[
-                        OsStr::new("-s"),
-                        OsStr::new(&fb_serial),
-                        OsStr::new("reboot"),
-                        OsStr::new("fastboot"),
-                    ],
-                )?;
-                wait_for_fastboot_serial(&fastboot, Some(&fb_serial), timeout)?;
-                state = fastboot_probe_sync(&fastboot, &fb_serial)?;
-                if !state.userspace {
-                    return Err("Device did not enter Fastbootd mode.".into());
-                }
-            }
-
-            let mut outputs = Vec::new();
-            let total_images = images.len();
-            for (idx, img) in images.iter().enumerate() {
-                let image_path = if local_root.is_file() {
-                    local_root.to_path_buf()
-                } else {
-                    local_root.join(&img.relative_path)
                 };
-                let percent = (((idx + 1) * 100) / total_images) as u8;
+                used_port = Some(port);
+                let port_name = format!("COM{port}");
+                let xml = v5_config(
+                    &chip,
+                    storage,
+                    &port_name,
+                    &scatter_path,
+                    &da_path,
+                    auth_path.as_deref(),
+                );
+                let config_path = staging.path().join(format!("v5-console{suffix}.xml"));
+                fs::write(&config_path, xml).map_err(|error| error.to_string())?;
                 emit_event(
                     on_progress,
                     FlashStage::Flashing,
-                    format!("Flashing {} ({}/{})…", img.partition, idx + 1, total_images),
-                    Some(percent),
+                    format!("Flashing MTK V5 ({chip}) on {port_name}…"),
+                    None,
                     None,
                     params.ctx,
                 );
-                let res = run_capture(
-                    &fastboot,
-                    &[
-                        OsStr::new("-s"),
-                        OsStr::new(&fb_serial),
-                        OsStr::new("flash"),
-                        OsStr::new(&img.partition),
-                        image_path.as_os_str(),
-                    ],
-                )?;
-                if !res.is_empty() {
-                    outputs.push(res);
-                }
+                let _v5_option_guard = V5OptionIniGuard::apply(&exe, params.reset)?;
+                let args = vec![OsString::from("-i"), config_path.into_os_string()];
+                run_vendor_streaming(&exe, &args, engine, &log_path, params.ctx, on_progress)?
             }
-            if params.reset {
-                let reboot_res = run_capture(
-                    &fastboot,
-                    &[
-                        OsStr::new("-s"),
-                        OsStr::new(&fb_serial),
-                        OsStr::new("reboot"),
-                    ],
-                )?;
-                if !reboot_res.is_empty() {
-                    outputs.push(reboot_res);
-                }
+            FlashEngine::MtkV6 => {
+                let xml_path = if local_root.is_file() {
+                    local_root.to_path_buf()
+                } else {
+                    let rel = resolved
+                        .selected_file
+                        .as_deref()
+                        .ok_or("Missing MTK V6 XML path.")?;
+                    local_root.join(rel)
+                };
+                let exe = resolve_vendor_engine(FlashEngine::MtkV6, desktop_dir)
+                    .ok_or("SP Flash Tool V6 was not found.")?;
+                let raw_xml = small_text_file(&xml_path)?;
+                let mapping = if resolved.needs_staging && resolved.normalized_path.is_dir() {
+                    Some((resolved.normalized_path.as_path(), local_root))
+                } else {
+                    None
+                };
+                let rebased = v6_rebase_paths(&raw_xml, mapping)?;
+                let command_xml = v6_reboot(&rebased, params.reset)?;
+                let preflight_xml = rewrite_v6_port(&command_xml, "COM1")?;
+                validate_v6(&preflight_xml, "COM1")?;
+                let port = match params.port {
+                    Some(port) if port > 0 => port,
+                    _ => {
+                        let baseline = list_com_ports();
+                        let mut prefer_new = false;
+                        if let Some(serial) =
+                            params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            prefer_new = reboot_mtk_adb_for_download(
+                                serial,
+                                params.mtk_reboot_mode,
+                                params.ctx,
+                                on_progress,
+                            )?;
+                        }
+                        emit_event(
+                            on_progress,
+                            FlashStage::WaitingPort,
+                            "Waiting for MediaTek VCOM / PreLoader COM port…".into(),
+                            None,
+                            None,
+                            params.ctx,
+                        );
+                        let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
+                        wait_for_com_port(FlashEngine::MtkV6, &baseline, timeout, prefer_new)?.port
+                    }
+                };
+                used_port = Some(port);
+                let port_name = format!("COM{port}");
+                let final_xml = rewrite_v6_port(&command_xml, &port_name)?;
+                validate_v6(&final_xml, &port_name)?;
+                let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
+                fs::write(&config_path, final_xml).map_err(|error| error.to_string())?;
+                emit_event(
+                    on_progress,
+                    FlashStage::Flashing,
+                    format!("Flashing MTK V6 on {port_name}…"),
+                    None,
+                    None,
+                    params.ctx,
+                );
+                let args = vec![OsString::from("-i"), config_path.into_os_string()];
+                run_vendor_streaming(&exe, &args, engine, &log_path, params.ctx, on_progress)?
             }
-            fs::write(&log_path, outputs.join("\n")).map_err(|error| error.to_string())?;
-            (0, true, outputs.join("\n"))
+            FlashEngine::Fastboot => {
+                let fastboot = resolve_fastboot()?;
+                let mut images = resolved.partitions.clone();
+                if images.len() == 1
+                    && let Some(override_part) =
+                        params.partition.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    if !FASTBOOT_PARTITIONS.contains(&override_part) {
+                        return Err(format!("Unsupported Fastboot partition: {override_part}"));
+                    }
+                    images[0].partition = override_part.to_owned();
+                }
+                if images.is_empty() {
+                    return Err("No Fastboot partition images found.".into());
+                }
+                validate_fastboot_images(local_root, &images)?;
+                let needs_userspace = images
+                    .iter()
+                    .any(|img| DYNAMIC_PARTITIONS.contains(&img.partition.as_str()));
+
+                let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(45));
+                let fb_serial = match params
+                    .fastboot_serial
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(serial) => serial.to_owned(),
+                    None => {
+                        let existing = fastboot_devices_sync(&fastboot)?;
+                        if existing.len() == 1 && params.adb_serial.is_none() {
+                            existing[0].clone()
+                        } else if existing.len() > 1 && params.adb_serial.is_none() {
+                            return Err(format!(
+                                "Multiple Fastboot devices connected ({}); select a specific target.",
+                                existing.join(", ")
+                            ));
+                        } else if let Some(adb_serial) =
+                            params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            let adb = resolve_adb().ok_or("ADB was not found.")?;
+                            let target_mode = if needs_userspace {
+                                "fastboot"
+                            } else {
+                                "bootloader"
+                            };
+                            emit_event(
+                                on_progress,
+                                FlashStage::Rebooting,
+                                format!("Rebooting {adb_serial} to {target_mode}…"),
+                                None,
+                                None,
+                                params.ctx,
+                            );
+                            run_capture(
+                                &adb,
+                                &[
+                                    OsStr::new("-s"),
+                                    OsStr::new(adb_serial),
+                                    OsStr::new("reboot"),
+                                    OsStr::new(target_mode),
+                                ],
+                            )?;
+                            wait_for_fastboot_serial(&fastboot, None, timeout)?
+                        } else {
+                            return Err(
+                                "Select a Fastboot or ADB device before flashing Fastboot images."
+                                    .into(),
+                            );
+                        }
+                    }
+                };
+
+                let mut state = fastboot_probe_sync(&fastboot, &fb_serial)?;
+                if !state.unlocked {
+                    return Err("The device bootloader is locked.".into());
+                }
+                if let Some(expected) = params
+                    .expected_product
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && state.product != expected
+                {
+                    return Err(format!(
+                        "Connected device product '{}' does not match expected '{expected}'.",
+                        state.product
+                    ));
+                }
+                if needs_userspace && !state.userspace {
+                    emit_event(
+                        on_progress,
+                        FlashStage::Rebooting,
+                        format!("Switching {fb_serial} to Fastbootd…"),
+                        None,
+                        None,
+                        params.ctx,
+                    );
+                    run_capture(
+                        &fastboot,
+                        &[
+                            OsStr::new("-s"),
+                            OsStr::new(&fb_serial),
+                            OsStr::new("reboot"),
+                            OsStr::new("fastboot"),
+                        ],
+                    )?;
+                    wait_for_fastboot_serial(&fastboot, Some(&fb_serial), timeout)?;
+                    state = fastboot_probe_sync(&fastboot, &fb_serial)?;
+                    if !state.userspace {
+                        return Err("Device did not enter Fastbootd mode.".into());
+                    }
+                }
+
+                let mut outputs = Vec::new();
+                let total_images = images.len();
+                for (idx, img) in images.iter().enumerate() {
+                    let image_path = if local_root.is_file() {
+                        local_root.to_path_buf()
+                    } else {
+                        local_root.join(&img.relative_path)
+                    };
+                    let percent = (((idx + 1) * 100) / total_images) as u8;
+                    emit_event(
+                        on_progress,
+                        FlashStage::Flashing,
+                        format!("Flashing {} ({}/{})…", img.partition, idx + 1, total_images),
+                        Some(percent),
+                        None,
+                        params.ctx,
+                    );
+                    let res = run_capture(
+                        &fastboot,
+                        &[
+                            OsStr::new("-s"),
+                            OsStr::new(&fb_serial),
+                            OsStr::new("flash"),
+                            OsStr::new(&img.partition),
+                            image_path.as_os_str(),
+                        ],
+                    )?;
+                    if !res.is_empty() {
+                        outputs.push(res);
+                    }
+                }
+                if params.reset {
+                    let reboot_res = run_capture(
+                        &fastboot,
+                        &[
+                            OsStr::new("-s"),
+                            OsStr::new(&fb_serial),
+                            OsStr::new("reboot"),
+                        ],
+                    )?;
+                    if !reboot_res.is_empty() {
+                        outputs.push(reboot_res);
+                    }
+                }
+                if !outputs.is_empty() {
+                    append_flash_log_lines(&log_path, &["--- fastboot output ---".into()]);
+                    append_flash_log_lines(&log_path, &outputs);
+                }
+                (0, true, outputs.join("\n"))
+            }
+        })
+    })();
+
+    let (process_exit_code, verified, output) = match run_result {
+        Ok(tuple) => tuple,
+        Err(err) => {
+            append_flash_log_lines(
+                &log_path,
+                &[
+                    "=== Flash Failed ===".into(),
+                    format!("elapsed_secs: {:.2}", started_at.elapsed().as_secs_f64()),
+                    format!(
+                        "port: {}",
+                        used_port
+                            .map(|p| format!("COM{p}"))
+                            .unwrap_or_else(|| "none".into())
+                    ),
+                    format!("error: {err}"),
+                ],
+            );
+            crate::app_log::log_event(
+                "WARN",
+                "flash",
+                &format!(
+                    "failed attempt={attempt_id} elapsed={:.2}s error={err}",
+                    started_at.elapsed().as_secs_f64()
+                ),
+            );
+            prune_flash_logs(cache_root);
+            if err.contains("Log: ") {
+                return Err(err);
+            }
+            return Err(format!("{err} Log: {}", log_path.display()));
         }
     };
 
@@ -1471,6 +1548,46 @@ fn execute_target_with_payload(
             }
         }
     }
+
+    append_flash_log_lines(
+        &log_path,
+        &[
+            "=== Flash Completed ===".into(),
+            format!("elapsed_secs: {:.2}", started_at.elapsed().as_secs_f64()),
+            format!(
+                "port: {}",
+                used_port
+                    .map(|p| format!("COM{p}"))
+                    .unwrap_or_else(|| "none".into())
+            ),
+            format!("process_exit_code: {process_exit_code}"),
+            format!("write_confirmation: {write_confirmation:?}"),
+            format!("adb_reconnect: {adb_reconnect:?}"),
+            format!(
+                "adb_serial: {}",
+                final_adb_serial.as_deref().unwrap_or("none")
+            ),
+            format!(
+                "adb_boot_completed: {}",
+                adb_boot_completed
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "none".into())
+            ),
+            format!(
+                "adb_build_id: {}",
+                adb_build_id.as_deref().unwrap_or("none")
+            ),
+        ],
+    );
+    crate::app_log::log_event(
+        "INFO",
+        "flash",
+        &format!(
+            "done attempt={attempt_id} elapsed={:.2}s exit={process_exit_code} write={write_confirmation:?} adb={adb_reconnect:?}",
+            started_at.elapsed().as_secs_f64()
+        ),
+    );
+    prune_flash_logs(cache_root);
 
     emit_event(
         on_progress,
@@ -1683,25 +1800,9 @@ fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::{VendorDownloadStatus, select_unauthorized_adb_device};
-
-    #[test]
-    fn accepts_unisoc_fail_fast_only_after_confirmed_download() {
-        let crash = Some(0xc000_0409_u32 as i32);
-        let mut result = VendorDownloadStatus::default();
-        result.observe("Download Result = Passed;");
-        assert!(!result.successful(crash, true));
-        result.observe("End Download.");
-        assert!(!result.successful(crash, true));
-        result.observe("Download Result = Passed;");
-        assert!(result.successful(crash, true));
-        assert!(!result.successful(crash, false));
-        assert!(!result.successful(Some(1), true));
-        result.observe("Download Result = Failed;");
-        assert!(!result.successful(crash, true));
-        assert!(!result.successful(Some(0), true));
-    }
-    use super::{batch_done_percent, select_reconnected_adb_device};
+    use super::{
+        batch_done_percent, select_reconnected_adb_device, select_unauthorized_adb_device,
+    };
     use crate::self_test::AdbDevice;
 
     #[test]
@@ -1780,47 +1881,6 @@ mod tests {
     }
 
     #[test]
-    fn classifies_mtk_v5_port_timeout_handshake_and_generic_failures() {
-        #[cfg(windows)]
-        let failed_status = {
-            use std::os::windows::process::ExitStatusExt;
-            std::process::ExitStatus::from_raw(1)
-        };
-        #[cfg(unix)]
-        let failed_status = {
-            use std::os::unix::process::ExitStatusExt;
-            std::process::ExitStatus::from_raw(256)
-        };
-
-        let log_path = std::path::Path::new("C:\\logs\\flash-1.log");
-
-        let mut timeout_status = VendorDownloadStatus::default();
-        timeout_status.observe("Search USB port timed out!");
-        let err = timeout_status
-            .complete(failed_status, false, log_path)
-            .unwrap_err();
-        assert!(err.starts_with("Download port not detected"));
-        assert!(err.contains("Log: C:\\logs\\flash-1.log"));
-
-        let mut handshake_status = VendorDownloadStatus::default();
-        handshake_status.observe("Connect BROM failed: S_BROM_CMD_STARTCMD_FAIL (0xC0010001)");
-        let err = handshake_status
-            .complete(failed_status, false, log_path)
-            .unwrap_err();
-        assert!(err.starts_with("MediaTek PreLoader handshake failed (0xC0010001)"));
-        assert!(err.contains("No partitions written."));
-        assert!(err.contains("Log: C:\\logs\\flash-1.log"));
-
-        let mut generic_status = VendorDownloadStatus::default();
-        generic_status.observe("Unexpected vendor failure");
-        let err = generic_status
-            .complete(failed_status, false, log_path)
-            .unwrap_err();
-        assert!(err.starts_with("The vendor tool did not confirm a successful download"));
-        assert!(err.contains("Log: C:\\logs\\flash-1.log"));
-    }
-
-    #[test]
     fn parses_vendor_progress_percent_from_output_lines() {
         use super::parse_vendor_progress_percent;
         assert_eq!(
@@ -1834,5 +1894,85 @@ mod tests {
         assert_eq!(parse_vendor_progress_percent("62%"), Some(62));
         assert_eq!(parse_vendor_progress_percent("Download Flash 150%"), None);
         assert_eq!(parse_vendor_progress_percent("Battery level: 80%"), None);
+    }
+
+    #[test]
+    fn append_flash_log_lines_preserves_header_and_footer() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-flash-log-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("flash-test.log");
+
+        super::append_flash_log_lines(
+            &log_path,
+            &[
+                "=== SPM Self-Test Direct Flash Log ===".into(),
+                "engine: MtkV5".into(),
+            ],
+        );
+        super::append_flash_log_lines(
+            &log_path,
+            &["=== Flash Failed ===".into(), "error: timeout".into()],
+        );
+
+        let contents = std::fs::read_to_string(&log_path).unwrap();
+        assert!(contents.contains("=== SPM Self-Test Direct Flash Log ==="));
+        assert!(contents.contains("engine: MtkV5"));
+        assert!(contents.contains("=== Flash Failed ==="));
+        assert!(contents.contains("error: timeout"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prunes_flash_logs_by_count_size_and_respects_protected_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-prune-logs-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let p1 = dir.join("flash-001-1.log");
+        let p2 = dir.join("flash-002-1.log");
+        let p3 = dir.join("flash-003-1.log");
+        let p4 = dir.join("flash-004-1.log");
+        let unrelated = dir.join("notes.txt");
+
+        std::fs::write(&p1, "1234567890").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(&p2, "1234567890").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(&p3, "1234567890").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        std::fs::write(&p4, "1234567890").unwrap();
+        std::fs::write(&unrelated, "keep me").unwrap();
+
+        let mut protected = std::collections::HashSet::new();
+        protected.insert(p1.clone());
+
+        let deleted = super::prune_flash_logs_with_limits(
+            &dir,
+            &protected,
+            2,
+            std::time::Duration::from_secs(3600),
+            100,
+        );
+        assert_eq!(deleted, 1);
+        assert!(p4.is_file());
+        assert!(p3.is_file());
+        assert!(!p2.is_file());
+        assert!(p1.is_file());
+        assert!(unrelated.is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

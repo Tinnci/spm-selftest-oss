@@ -39,7 +39,7 @@ import {
 } from "./api/flash";
 import { desktop, formatErrorMessage } from "./api/transport";
 import { useDesktopUpdate } from "./hooks/useDesktopUpdate";
-import { appVersion } from "./api/shell";
+import { appendAppLog, appVersion } from "./api/shell";
 import { locale, setLanguage, t, type LanguagePreference } from "./i18n";
 import { readPreferences, savePreferences } from "./preferences";
 import { setTheme, themePreference, type Theme } from "./theme";
@@ -96,6 +96,7 @@ function AppShell() {
       lastError = msg;
       lastTime = now;
       toast.error(msg);
+      void appendAppLog("ERROR", "unhandledrejection", msg);
     };
     window.addEventListener("unhandledrejection", onUnhandledRejection);
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -127,6 +128,11 @@ function AppShell() {
                     ? "app.confirmCloseCapturing"
                     : "app.confirmCloseBusy";
             event.preventDefault();
+            void appendAppLog(
+              "WARN",
+              "close-guard",
+              `blocked key=${key} busy=${b} flashingBusy=${fb} flashKind=${flashKind ?? "none"}`,
+            );
             setClosePromptKey(key);
           });
         })
@@ -640,12 +646,19 @@ function AppShell() {
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setClosePromptKey(null)}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                void appendAppLog("INFO", "close-guard", "keep_open");
+                setClosePromptKey(null);
+              }}
+            >
               {t("app.keepOpen")}
             </Button>
             <Button
               variant="destructive"
               onClick={() => {
+                void appendAppLog("WARN", "close-guard", "close_anyway");
                 setClosePromptKey(null);
                 void import("@tauri-apps/api/window").then(
                   ({ getCurrentWindow }) => getCurrentWindow().destroy(),

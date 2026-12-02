@@ -1,0 +1,584 @@
+use std::path::Path;
+use std::process::ExitStatus;
+
+use super::execute::parse_vendor_progress_percent;
+use super::types::{FlashEngine, FlashStage};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VendorParsedUpdate {
+    pub stage: FlashStage,
+    pub message: String,
+    pub percent: Option<u8>,
+}
+
+pub struct VendorStreamParser {
+    engine: FlashEngine,
+    current_stage: FlashStage,
+    current_message: String,
+    last_percent: Option<u8>,
+    detected_port: Option<String>,
+    port_enumerated: bool,
+    brom_connected: bool,
+    da_connected: bool,
+    writes_started: bool,
+    current_partition: Option<String>,
+    last_step_label: Option<String>,
+    ended: bool,
+    passed: bool,
+    passed_after_end: bool,
+    failed: bool,
+    reset_reported: bool,
+    saw_port_timeout: bool,
+    saw_handshake_fail: bool,
+    vendor_error_code: Option<String>,
+}
+
+fn extract_com_port_label(line: &str) -> Option<String> {
+    let upper = line.to_ascii_uppercase();
+    let bytes = upper.as_bytes();
+    for idx in 0..bytes.len() {
+        if upper[idx..].starts_with("COM") {
+            let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+            if !prev_ok {
+                continue;
+            }
+            let rest = &upper[idx + 3..];
+            let digit_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digit_len > 0 {
+                let end = idx + 3 + digit_len;
+                let next_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                if next_ok {
+                    return Some(upper[idx..end].to_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_bracket_partition(line: &str) -> Option<String> {
+    let start = line.find('[')?;
+    let end = line[start + 1..].find(']')?;
+    let inner = line[start + 1..start + 1 + end].trim();
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_owned())
+    }
+}
+
+pub fn extract_vendor_error_code(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    for idx in 0..bytes.len() {
+        if bytes[idx] == b'0'
+            && idx + 2 < bytes.len()
+            && (bytes[idx + 1] == b'x' || bytes[idx + 1] == b'X')
+        {
+            let rest = &line[idx + 2..];
+            let hex_len = rest.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
+            if (6..=8).contains(&hex_len) {
+                return Some(format!("0x{}", rest[..hex_len].to_ascii_uppercase()));
+            }
+        }
+    }
+    for token in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+        if (token.starts_with("S_BROM_") || token.starts_with("STATUS_")) && token.len() > 7 {
+            return Some(token.to_owned());
+        }
+        if token == "S_TIMEOUT" {
+            return Some(token.to_owned());
+        }
+        if token.starts_with("UB")
+            && token.len() == 6
+            && token[2..].bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(token.to_owned());
+        }
+    }
+    None
+}
+
+impl VendorStreamParser {
+    pub fn new(engine: FlashEngine) -> Self {
+        Self {
+            engine,
+            current_stage: FlashStage::Flashing,
+            current_message: "Running vendor flash tool…".into(),
+            last_percent: None,
+            detected_port: None,
+            port_enumerated: false,
+            brom_connected: false,
+            da_connected: false,
+            writes_started: false,
+            current_partition: None,
+            last_step_label: None,
+            ended: false,
+            passed: false,
+            passed_after_end: false,
+            failed: false,
+            reset_reported: false,
+            saw_port_timeout: false,
+            saw_handshake_fail: false,
+            vendor_error_code: None,
+        }
+    }
+
+    pub fn current_event(&self) -> (FlashStage, String, Option<u8>) {
+        (
+            self.current_stage,
+            self.current_message.clone(),
+            self.last_percent,
+        )
+    }
+
+    pub fn reset_reported(&self) -> bool {
+        self.reset_reported
+    }
+
+    fn apply_update(
+        &mut self,
+        stage: FlashStage,
+        message: String,
+        percent: Option<u8>,
+    ) -> VendorParsedUpdate {
+        self.current_stage = stage;
+        self.current_message = message.clone();
+        self.last_percent = percent;
+        VendorParsedUpdate {
+            stage,
+            message,
+            percent,
+        }
+    }
+
+    pub fn observe(&mut self, line: &str) -> Option<VendorParsedUpdate> {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+
+        if let Some(code) = extract_vendor_error_code(trimmed)
+            && self.vendor_error_code.is_none()
+        {
+            self.vendor_error_code = Some(code);
+        }
+
+        if let Some(port) = extract_com_port_label(trimmed)
+            && self.detected_port.is_none()
+        {
+            self.detected_port = Some(port);
+        }
+
+        match self.engine {
+            FlashEngine::MtkV5 | FlashEngine::MtkV6 => self.observe_mtk(trimmed, &lower),
+            FlashEngine::Unisoc => self.observe_unisoc(trimmed, &lower),
+            FlashEngine::Fastboot => None,
+        }
+    }
+
+    fn observe_mtk(&mut self, line: &str, lower: &str) -> Option<VendorParsedUpdate> {
+        if lower.contains("searching user specified com port")
+            || lower.contains("searching usb port")
+        {
+            let msg = match &self.detected_port {
+                Some(port) => format!("Waiting for {port}"),
+                None => "Waiting for MediaTek download port".into(),
+            };
+            return Some(self.apply_update(FlashStage::WaitingPort, msg, None));
+        }
+
+        if lower.contains("searchusbportpool failed")
+            || lower.contains("search usb port timed out")
+            || lower.contains("failed to find usb port")
+            || lower.contains("open com port failed")
+            || lower.contains("s_com_port_open_fail")
+            || lower.contains("com port not found")
+            || (lower.contains("s_timeout") && !self.port_enumerated)
+        {
+            if !self.port_enumerated {
+                self.saw_port_timeout = true;
+            }
+            return None;
+        }
+
+        if lower.contains("usb port is obtained") || lower.contains("com port is obtained") {
+            self.port_enumerated = true;
+            let msg = match &self.detected_port {
+                Some(port) => format!("{port} detected · Connecting…"),
+                None => "Port detected · Connecting…".into(),
+            };
+            return Some(self.apply_update(FlashStage::Flashing, msg, None));
+        }
+
+        if lower.contains("0xc0010001")
+            || lower.contains("s_brom_cmd_startcmd_fail")
+            || lower.contains("status_brom_cmd_startcmd_fail")
+            || lower.contains("connect brom failed")
+            || lower.contains("handshake failed")
+            || lower.contains("brom handshake")
+            || (lower.contains("preloader") && lower.contains("fail"))
+        {
+            self.saw_handshake_fail = true;
+            return None;
+        }
+
+        if lower.contains("brom connected") {
+            self.port_enumerated = true;
+            self.brom_connected = true;
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                "BROM connected · Loading Download Agent…".into(),
+                None,
+            ));
+        }
+
+        if lower.contains("da connected") {
+            self.port_enumerated = true;
+            self.da_connected = true;
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                "Device connected · Preparing to write".into(),
+                None,
+            ));
+        }
+
+        if lower.contains("write to partition") {
+            self.writes_started = true;
+            self.last_percent = None;
+            let part = extract_bracket_partition(line);
+            if let Some(ref name) = part {
+                self.last_step_label = Some(name.clone());
+            }
+            self.current_partition = part.clone();
+            let msg = match part {
+                Some(name) => format!("Writing {name}…"),
+                None => "Writing firmware…".into(),
+            };
+            return Some(self.apply_update(FlashStage::Flashing, msg, None));
+        }
+
+        if lower.contains("download succeeded") {
+            self.passed = true;
+            return Some(self.apply_update(
+                FlashStage::Verifying,
+                "Firmware written".into(),
+                Some(100),
+            ));
+        }
+
+        if lower.contains("watchdog")
+            && (lower.contains("succeed") || lower.contains("ok") || lower.contains("pass"))
+        {
+            self.reset_reported = true;
+            return None;
+        }
+
+        if let Some(pct) = parse_vendor_progress_percent(line) {
+            if self.last_percent == Some(pct) {
+                return None;
+            }
+            if !self.brom_connected && !self.da_connected && self.current_partition.is_none() {
+                return None;
+            }
+            self.writes_started = true;
+            let msg = match &self.current_partition {
+                Some(part) => format!("Writing {part} · {pct}% of this image"),
+                None => format!("Writing firmware · {pct}%"),
+            };
+            return Some(self.apply_update(FlashStage::Flashing, msg, Some(pct)));
+        }
+
+        None
+    }
+
+    fn observe_unisoc(&mut self, line: &str, lower: &str) -> Option<VendorParsedUpdate> {
+        if lower == "end download." {
+            self.ended = true;
+            return None;
+        }
+        if lower.starts_with("download result = passed;") {
+            self.passed = true;
+            self.passed_after_end |= self.ended;
+            return Some(self.apply_update(
+                FlashStage::Verifying,
+                "Firmware written".into(),
+                Some(100),
+            ));
+        }
+        if lower.starts_with("download result = failed;") {
+            self.failed = true;
+            return None;
+        }
+
+        if lower.contains("insert device") || lower.contains("waiting for device") {
+            return Some(self.apply_update(
+                FlashStage::WaitingPort,
+                "Waiting for UNISOC download port…".into(),
+                None,
+            ));
+        }
+
+        if lower.contains("loading pac") || lower.contains("load pac") {
+            let pct = parse_vendor_progress_percent(line);
+            if pct.is_some() && self.last_percent == pct {
+                return None;
+            }
+            self.last_step_label = Some("PAC loading".into());
+            return Some(self.apply_update(FlashStage::Staging, "Loading PAC image…".into(), pct));
+        }
+
+        if lower.contains("fdl2") {
+            self.port_enumerated = true;
+            self.last_step_label = Some("FDL2".into());
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                "Connecting (FDL2)…".into(),
+                None,
+            ));
+        }
+        if lower.contains("fdl1") {
+            self.port_enumerated = true;
+            self.last_step_label = Some("FDL1".into());
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                "Connecting (FDL1)…".into(),
+                None,
+            ));
+        }
+
+        if lower.contains("backup nv") || lower.contains("readnv") || lower.contains("nv backup") {
+            self.port_enumerated = true;
+            self.last_step_label = Some("NV backup".into());
+            return Some(self.apply_update(FlashStage::Flashing, "Backing up NV…".into(), None));
+        }
+
+        if lower.contains("reset") && (lower.contains("succeed") || lower.contains("pass")) {
+            self.reset_reported = true;
+            return None;
+        }
+
+        if let Some(pct) = parse_vendor_progress_percent(line) {
+            if self.last_percent == Some(pct) {
+                return None;
+            }
+            let in_prep = matches!(
+                self.last_step_label.as_deref(),
+                Some("PAC loading" | "FDL1" | "FDL2" | "NV backup")
+            ) && !lower.contains("download")
+                && !lower.contains("flash")
+                && !lower.contains("write");
+            if !in_prep {
+                self.writes_started = true;
+            }
+            let msg = match &self.current_partition {
+                Some(part) => format!("Writing {part} · {pct}% of this image"),
+                None => format!("Writing firmware · {pct}%"),
+            };
+            return Some(self.apply_update(FlashStage::Flashing, msg, Some(pct)));
+        }
+
+        None
+    }
+
+    pub fn successful(&self, exit_code: Option<i32>) -> bool {
+        let unisoc = self.engine == FlashEngine::Unisoc;
+        let confirmed_before_crash =
+            unisoc && self.passed_after_end && exit_code == Some(0xc000_0409_u32 as i32);
+        (exit_code == Some(0) || confirmed_before_crash) && !self.failed && (!unisoc || self.passed)
+    }
+
+    pub fn complete(&self, status: ExitStatus, log_path: &Path) -> Result<(i32, bool), String> {
+        let exit_code = status.code();
+        if self.successful(exit_code) {
+            return Ok((exit_code.unwrap_or(0), self.passed));
+        }
+        let log_display = log_path.display();
+        if self.saw_port_timeout && !self.port_enumerated {
+            let port_part = self
+                .detected_port
+                .as_deref()
+                .map(|port| format!(" (waited for {port})"))
+                .unwrap_or_default();
+            return Err(format!(
+                "Download port not detected{port_part}. No partitions written. Log: {log_display}"
+            ));
+        }
+        if self.saw_handshake_fail {
+            let code_part = self
+                .vendor_error_code
+                .as_deref()
+                .map(|code| format!(" ({code})"))
+                .unwrap_or_default();
+            let port_prefix = self
+                .detected_port
+                .as_deref()
+                .map(|port| format!("{port} detected · "))
+                .unwrap_or_default();
+            return Err(format!(
+                "{port_prefix}MediaTek PreLoader handshake failed{code_part}. No partitions written. Log: {log_display}"
+            ));
+        }
+        if let Some(code) = self.vendor_error_code.as_deref() {
+            let step_part = self
+                .last_step_label
+                .as_deref()
+                .map(|step| format!(" during {step}"))
+                .unwrap_or_default();
+            let write_note = if self.writes_started {
+                "Write outcome unknown."
+            } else {
+                "No partitions written."
+            };
+            return Err(format!(
+                "Vendor tool failed{step_part} ({code}). {write_note} Log: {log_display}"
+            ));
+        }
+        if self.writes_started && !self.passed {
+            return Err(format!(
+                "Vendor tool exited before confirming write completion ({status}). Write outcome unknown. Log: {log_display}"
+            ));
+        }
+        Err(format!(
+            "The vendor tool did not confirm a successful download ({status}). Log: {log_display}"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{FlashEngine, FlashStage, VendorStreamParser};
+
+    fn failed_exit() -> std::process::ExitStatus {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(1)
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(256)
+        }
+    }
+
+    fn ok_exit() -> std::process::ExitStatus {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0)
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0)
+        }
+    }
+
+    #[test]
+    fn replays_mtk_v5_port_timeout_and_handshake_failure() {
+        let log_path = Path::new("C:\\logs\\flash-mtk.log");
+
+        let mut timeout_parser = VendorStreamParser::new(FlashEngine::MtkV5);
+        let u1 = timeout_parser
+            .observe("Searching user specified com port COM3")
+            .unwrap();
+        assert_eq!(u1.stage, FlashStage::WaitingPort);
+        assert_eq!(u1.message, "Waiting for COM3");
+        timeout_parser.observe("SearchUSBPortPool failed");
+        timeout_parser.observe("S_TIMEOUT");
+        let err = timeout_parser
+            .complete(failed_exit(), log_path)
+            .unwrap_err();
+        assert!(err.contains("Download port not detected (waited for COM3)."));
+        assert!(err.contains("No partitions written."));
+
+        let mut handshake_parser = VendorStreamParser::new(FlashEngine::MtkV5);
+        handshake_parser.observe("Searching user specified com port COM3");
+        let u2 = handshake_parser.observe("USB port is obtained").unwrap();
+        assert_eq!(u2.stage, FlashStage::Flashing);
+        assert!(u2.message.contains("COM3 detected"));
+        handshake_parser.observe("Connect BROM failed: S_BROM_CMD_STARTCMD_FAIL (0xC0010001)");
+        let err = handshake_parser
+            .complete(failed_exit(), log_path)
+            .unwrap_err();
+        assert!(err.contains("COM3 detected · MediaTek PreLoader handshake failed (0xC0010001)."));
+        assert!(err.contains("No partitions written."));
+    }
+
+    #[test]
+    fn replays_mtk_v5_write_success_and_mid_write_crash() {
+        let log_path = Path::new("C:\\logs\\flash-ok.log");
+
+        let mut parser = VendorStreamParser::new(FlashEngine::MtkV5);
+        assert_eq!(
+            parser.observe("BROM connected").unwrap().message,
+            "BROM connected · Loading Download Agent…"
+        );
+        assert_eq!(
+            parser.observe("DA Connected").unwrap().message,
+            "Device connected · Preparing to write"
+        );
+        assert_eq!(
+            parser
+                .observe("WRITE TO PARTITION [ super ]")
+                .unwrap()
+                .message,
+            "Writing super…"
+        );
+        let pct = parser.observe("Download Flash 79%").unwrap();
+        assert_eq!(pct.percent, Some(79));
+        assert_eq!(pct.message, "Writing super · 79% of this image");
+        assert!(parser.observe("Download Flash 79%").is_none());
+        let done = parser.observe("Download Succeeded.").unwrap();
+        assert_eq!(done.stage, FlashStage::Verifying);
+        parser.observe("Watchdog reset succeeded");
+        assert!(parser.reset_reported());
+        assert_eq!(parser.complete(ok_exit(), log_path).unwrap(), (0, true));
+
+        let mut crashed = VendorStreamParser::new(FlashEngine::MtkV5);
+        crashed.observe("DA Connected");
+        crashed.observe("WRITE TO PARTITION [ super ]");
+        let err = crashed.complete(failed_exit(), log_path).unwrap_err();
+        assert!(err.contains("Write outcome unknown."));
+    }
+
+    #[test]
+    fn replays_unisoc_ub1132_failure_and_fail_fast_success() {
+        let log_path = Path::new("C:\\logs\\flash-uni.log");
+
+        let mut failed_parser = VendorStreamParser::new(FlashEngine::Unisoc);
+        assert_eq!(
+            failed_parser.observe("Insert Device").unwrap().stage,
+            FlashStage::WaitingPort
+        );
+        assert_eq!(
+            failed_parser.observe("Backup NV...").unwrap().message,
+            "Backing up NV…"
+        );
+        failed_parser.observe("Error: UB1132");
+        failed_parser.observe("End Download.");
+        failed_parser.observe("Download Result = Failed;");
+        let err = failed_parser.complete(failed_exit(), log_path).unwrap_err();
+        assert!(err.contains("during NV backup (UB1132)"));
+        assert!(err.contains("No partitions written."));
+
+        let mut pass_parser = VendorStreamParser::new(FlashEngine::Unisoc);
+        pass_parser.observe("SW2276 baud retry");
+        pass_parser.observe("End Download.");
+        pass_parser.observe("Download Result = Passed;");
+        #[cfg(windows)]
+        let crash_exit = {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(0xc000_0409)
+        };
+        #[cfg(unix)]
+        let crash_exit = ok_exit();
+        assert_eq!(
+            pass_parser.complete(crash_exit, log_path).unwrap(),
+            (crash_exit.code().unwrap_or(0), true)
+        );
+    }
+}

@@ -12,6 +12,7 @@ export type AttemptKind =
   | "handshake_failed"
   | "cancelled"
   | "prewrite_blocked"
+  | "write_unknown"
   | "failed"
   | "written";
 
@@ -50,7 +51,9 @@ export function extractErrorCode(text: string): string | null {
     return `0x${hexMatch[0].slice(2).toUpperCase()}`;
   }
   const tokenMatch = text.match(/\b(?:S_BROM|STATUS)_[A-Z0-9_]+\b/);
-  return tokenMatch ? tokenMatch[0] : null;
+  if (tokenMatch) return tokenMatch[0];
+  const ubMatch = text.match(/\bUB\d{4}\b/);
+  return ubMatch ? ubMatch[0] : null;
 }
 
 export function extractPortLabel(
@@ -217,6 +220,18 @@ export function classifyFlashAttempt(params: {
       };
     }
 
+    if (lower.includes("write outcome unknown")) {
+      return {
+        kind: "write_unknown",
+        portLabel,
+        waitSeconds: null,
+        errorCode,
+        logPath,
+        isPreloader: false,
+        activePhaseIndex: 2,
+      };
+    }
+
     return {
       kind: "failed",
       portLabel,
@@ -279,6 +294,9 @@ export function classifyHistoryOutcome(
     lower.includes("connect brom failed")
   ) {
     return "handshake_failed";
+  }
+  if (lower.includes("write outcome unknown")) {
+    return "write_unknown";
   }
   return "failed";
 }

@@ -1605,6 +1605,51 @@ export function DirectFlashDialog({
         </div>
       )}
 
+      {attempt.kind === "write_unknown" && (
+        <div className="grid gap-2.5">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-amber-700 dark:text-amber-300">
+            <AlertTriangle aria-hidden="true" size={16} />
+            {t("directFlash.outcome.writeUnknown")}
+          </h2>
+          <div
+            className="grid gap-0.5 text-sm text-muted-foreground"
+            role="status"
+          >
+            <p className="whitespace-pre-wrap break-words">
+              {stripLogPathSuffix(lastError ?? status)}
+            </p>
+            <p>{t("directFlash.outcome.writeUnknownHint")}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void refreshTargets(path, candidate)}
+            >
+              <RefreshCw aria-hidden="true" size={14} />
+              {t("directFlash.action.refreshPorts")}
+            </Button>
+            {canFlash && (
+              <Button size="sm" onClick={() => void handleFlash()}>
+                <RotateCcw aria-hidden="true" size={14} />
+                {t("directFlash.action.retry")}
+              </Button>
+            )}
+            {effectiveLogPath && desktop() && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void revealPath(effectiveLogPath)}
+              >
+                <FileText aria-hidden="true" size={14} />
+                {t("directFlash.openLog")}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
       {attempt.kind === "failed" && (
         <div className="grid gap-2.5">
           <h2 className="flex items-center gap-2 text-base font-semibold text-destructive">
