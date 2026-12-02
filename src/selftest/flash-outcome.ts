@@ -10,6 +10,8 @@ export type AttemptKind =
   | "running"
   | "port_not_detected"
   | "handshake_failed"
+  | "cancelled"
+  | "prewrite_blocked"
   | "failed"
   | "written";
 
@@ -140,6 +142,22 @@ export function classifyFlashAttempt(params: {
 
   if (params.error) {
     const lower = combinedText.toLowerCase();
+    const isCancelled =
+      lower.includes("staging cancelled by user") ||
+      lower.includes("extraction cancelled by user") ||
+      lower.includes("cancelled by user");
+    if (isCancelled) {
+      return {
+        kind: "cancelled",
+        portLabel,
+        waitSeconds: null,
+        errorCode: null,
+        logPath,
+        isPreloader: false,
+        activePhaseIndex: 0,
+      };
+    }
+
     const isPortNotDetected =
       lower.includes("download port not detected") ||
       lower.includes("waiting for a download com port") ||
@@ -177,6 +195,25 @@ export function classifyFlashAttempt(params: {
           combinedText,
         ),
         activePhaseIndex: 1,
+      };
+    }
+
+    const isPrewriteBlocked =
+      lower.includes("bootloader is locked") ||
+      lower.includes("does not match expected") ||
+      lower.includes("did not enter fastbootd") ||
+      lower.includes("pac header checksum") ||
+      lower.includes("pac data checksum") ||
+      lower.includes("invalid or unsupported pac");
+    if (isPrewriteBlocked) {
+      return {
+        kind: "prewrite_blocked",
+        portLabel,
+        waitSeconds: null,
+        errorCode,
+        logPath,
+        isPreloader: false,
+        activePhaseIndex: 0,
       };
     }
 
@@ -218,6 +255,13 @@ export function classifyHistoryOutcome(
     return "written_unverified";
   }
   const lower = (entry.error ?? "").toLowerCase();
+  if (
+    lower.includes("staging cancelled by user") ||
+    lower.includes("extraction cancelled by user") ||
+    lower.includes("cancelled by user")
+  ) {
+    return "cancelled";
+  }
   if (
     lower.includes("download port not detected") ||
     lower.includes("waiting for a download com port") ||

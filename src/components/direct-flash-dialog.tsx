@@ -37,6 +37,7 @@ import {
   scanFlashTools,
   type BatchTargetOutcome,
   type BatchTargetSpec,
+  type DirectFlashBatchResult,
   type DirectFlashResult,
   type FlashHistoryEntry,
   type FlashProgressEvent,
@@ -175,6 +176,8 @@ export function DirectFlashDialog({
   const [approveRootError, setApproveRootError] = useState("");
   const [status, setStatus] = useState("");
   const [lastResult, setLastResult] = useState<DirectFlashResult | null>(null);
+  const [lastBatchResult, setLastBatchResult] =
+    useState<DirectFlashBatchResult | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
   const [lastAttemptPort, setLastAttemptPort] = useState<number | null>(null);
   const [lastAttemptTargetLabel, setLastAttemptTargetLabel] = useState<
@@ -546,6 +549,7 @@ export function DirectFlashDialog({
     setFlashing(true);
     setStatus("");
     setLastResult(null);
+    setLastBatchResult(null);
     setLastError(null);
     setLastLogPath(null);
     setLogs([]);
@@ -613,6 +617,7 @@ export function DirectFlashDialog({
           },
         );
         if (batch) {
+          setLastBatchResult(batch);
           setBatchOutcomes(batch.outcomes);
           setStatus(
             t("directFlash.batchCompleted", {
@@ -1541,6 +1546,65 @@ export function DirectFlashDialog({
         </div>
       )}
 
+      {attempt.kind === "cancelled" && (
+        <div className="grid gap-2.5">
+          <h2 className="flex items-center gap-2 text-base font-semibold">
+            <AlertTriangle
+              aria-hidden="true"
+              size={16}
+              className="text-muted-foreground"
+            />
+            {t("directFlash.outcome.cancelled")}
+          </h2>
+          <p className="text-sm text-muted-foreground" role="status">
+            {t("directFlash.outcome.noPartitionsWritten")}
+          </p>
+          {canFlash && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => void handleFlash()}>
+                <RotateCcw aria-hidden="true" size={14} />
+                {t("directFlash.action.retry")}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {attempt.kind === "prewrite_blocked" && (
+        <div className="grid gap-2.5">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-amber-700 dark:text-amber-300">
+            <AlertTriangle aria-hidden="true" size={16} />
+            {t("directFlash.outcome.prewriteBlocked")}
+          </h2>
+          <div
+            className="grid gap-0.5 text-sm text-muted-foreground"
+            role="status"
+          >
+            <p className="whitespace-pre-wrap break-words">
+              {stripLogPathSuffix(lastError ?? status)}
+            </p>
+            <p>{t("directFlash.outcome.noPartitionsWritten")}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void refreshTargets(path, candidate)}
+            >
+              <RefreshCw aria-hidden="true" size={14} />
+              {t("directFlash.action.refreshPorts")}
+            </Button>
+            {canFlash && (
+              <Button size="sm" onClick={() => void handleFlash()}>
+                <RotateCcw aria-hidden="true" size={14} />
+                {t("directFlash.action.retry")}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
       {attempt.kind === "failed" && (
         <div className="grid gap-2.5">
           <h2 className="flex items-center gap-2 text-base font-semibold text-destructive">
@@ -1668,7 +1732,79 @@ export function DirectFlashDialog({
           </div>
         )}
 
-      {attempt.kind === "idle" && status && (
+      {attempt.kind === "idle" && lastBatchResult && (
+        <div className="grid gap-2.5">
+          <h2 className="flex items-center gap-2 text-base font-semibold">
+            {lastBatchResult.failed === 0 ? (
+              <CheckCircle2
+                aria-hidden="true"
+                size={16}
+                className="text-emerald-700 dark:text-emerald-300"
+              />
+            ) : (
+              <AlertTriangle
+                aria-hidden="true"
+                size={16}
+                className="text-amber-700 dark:text-amber-300"
+              />
+            )}
+            {t("directFlash.outcome.batchFinished", {
+              passed: lastBatchResult.passed,
+              failed: lastBatchResult.failed,
+            })}
+          </h2>
+          <p className="sr-only" role="status">
+            {status}
+          </p>
+          <div className="divide-y rounded-md border bg-muted/20 text-xs">
+            {lastBatchResult.outcomes.map((item) => {
+              const itemLogPath =
+                item.result?.logPath ?? extractLogPathFromError(item.error);
+              return (
+                <div
+                  key={item.targetId}
+                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2"
+                >
+                  <div className="grid min-w-0 flex-1 gap-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={
+                          item.status === "passed" ? "default" : "destructive"
+                        }
+                      >
+                        {t(
+                          item.status === "passed"
+                            ? "directFlash.historyPassed"
+                            : "directFlash.historyFailed",
+                        )}
+                      </Badge>
+                      <span className="font-medium">{item.targetLabel}</span>
+                    </div>
+                    {item.error && (
+                      <span className="break-words text-muted-foreground">
+                        {stripLogPathSuffix(localizeFlashText(item.error))}
+                      </span>
+                    )}
+                  </div>
+                  {itemLogPath && desktop() && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-6 shrink-0 px-2 text-xs"
+                      onClick={() => void revealPath(itemLogPath)}
+                    >
+                      <FileText aria-hidden="true" size={12} />
+                      {t("directFlash.openLog")}
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {attempt.kind === "idle" && !lastBatchResult && status && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p role="status" className="whitespace-pre-wrap break-all text-sm">
             {status}
@@ -1686,7 +1822,7 @@ export function DirectFlashDialog({
         </div>
       )}
 
-      {attempt.kind === "idle" && !status && (
+      {attempt.kind === "idle" && !lastBatchResult && !status && (
         <div className="grid gap-1">
           <h2 className="flex items-center gap-2 text-sm font-medium">
             <AlertTriangle

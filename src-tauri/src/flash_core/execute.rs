@@ -472,6 +472,52 @@ impl VendorDownloadStatus {
     }
 }
 
+pub fn parse_vendor_progress_percent(line: &str) -> Option<u8> {
+    let bytes = line.as_bytes();
+    let lower = line.to_ascii_lowercase();
+    let trimmed = lower.trim();
+    let is_standalone_pct = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed)
+        .strip_suffix('%')
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    let has_keyword = is_standalone_pct
+        || lower.contains("download")
+        || lower.contains("flash")
+        || lower.contains("write")
+        || lower.contains("writing")
+        || lower.contains("progress")
+        || lower.contains("send")
+        || lower.contains("verify")
+        || lower.contains("erase")
+        || lower.contains("readback");
+    if !has_keyword {
+        return None;
+    }
+    for (idx, &ch) in bytes.iter().enumerate() {
+        if ch != b'%' || idx == 0 {
+            continue;
+        }
+        let mut start = idx;
+        while start > 0 && bytes[start - 1].is_ascii_digit() {
+            start -= 1;
+        }
+        if start == idx {
+            continue;
+        }
+        if start > 0 && (bytes[start - 1] == b'.' || bytes[start - 1].is_ascii_alphanumeric()) {
+            continue;
+        }
+        if let Ok(val) = line[start..idx].parse::<u16>()
+            && val <= 100
+        {
+            return Some(val as u8);
+        }
+    }
+    None
+}
+
 pub fn vendor_exit_warning(exit_code: i32) -> Option<String> {
     (exit_code != 0).then(|| {
         format!(
@@ -528,11 +574,12 @@ fn run_vendor_streaming(
                     tail.remove(0);
                 }
                 tail.push(text.clone());
+                let percent = parse_vendor_progress_percent(&text);
                 emit_event(
                     on_progress,
                     FlashStage::Flashing,
                     text.clone(),
-                    None,
+                    percent,
                     Some(text),
                     ctx,
                 );
@@ -1771,5 +1818,21 @@ mod tests {
             .unwrap_err();
         assert!(err.starts_with("The vendor tool did not confirm a successful download"));
         assert!(err.contains("Log: C:\\logs\\flash-1.log"));
+    }
+
+    #[test]
+    fn parses_vendor_progress_percent_from_output_lines() {
+        use super::parse_vendor_progress_percent;
+        assert_eq!(
+            parse_vendor_progress_percent("Download Flash 45%"),
+            Some(45)
+        );
+        assert_eq!(
+            parse_vendor_progress_percent("Downloading... 100%"),
+            Some(100)
+        );
+        assert_eq!(parse_vendor_progress_percent("62%"), Some(62));
+        assert_eq!(parse_vendor_progress_percent("Download Flash 150%"), None);
+        assert_eq!(parse_vendor_progress_percent("Battery level: 80%"), None);
     }
 }

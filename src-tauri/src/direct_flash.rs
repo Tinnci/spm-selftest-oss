@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use serde::Deserialize;
 use spm_selftest::flash_core::{
     self, BatchTargetSpec, ComPortInfo, DirectFlashBatchOptions, DirectFlashBatchResult,
@@ -336,93 +334,6 @@ fn engine_label(engine: FlashEngine) -> &'static str {
     }
 }
 
-fn extract_log_path_from_error(err: &str) -> Option<PathBuf> {
-    let idx = err.rfind("Log: ")?;
-    let candidate = err[idx + 5..].trim();
-    if candidate.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(candidate))
-    }
-}
-
-fn classify_history_outcome_err(err: &str) -> String {
-    let lower = err.to_ascii_lowercase();
-    if lower.contains("download port not detected")
-        || lower.contains("waiting for a download com port")
-        || lower.contains("waiting for fastboot device")
-        || lower.contains("unresolved download com port")
-        || lower.contains("search usb port timed out")
-    {
-        return "port_not_detected".into();
-    }
-    if lower.contains("handshake failed")
-        || lower.contains("0xc0010001")
-        || lower.contains("s_brom_")
-        || lower.contains("status_brom_")
-        || lower.contains("connect brom failed")
-    {
-        return "handshake_failed".into();
-    }
-    "failed".into()
-}
-
-fn make_history_entry(
-    input_path: &str,
-    resolved_file: &str,
-    engine: FlashEngine,
-    target_label: &str,
-    serial: Option<String>,
-    port: Option<u16>,
-    outcome: Result<&DirectFlashResult, &str>,
-) -> FlashHistoryEntry {
-    let now = chrono::Utc::now();
-    let id = format!("{}-{}", now.timestamp_millis(), std::process::id());
-    match outcome {
-        Ok(res) => {
-            let outcome_kind = match res.adb_reconnect {
-                flash_core::AdbReconnectStatus::Connected => "written_verified",
-                flash_core::AdbReconnectStatus::Unauthorized => "written_unauthorized",
-                flash_core::AdbReconnectStatus::TimedOut
-                | flash_core::AdbReconnectStatus::AdbMissing
-                | flash_core::AdbReconnectStatus::Skipped => "written_unverified",
-            };
-            FlashHistoryEntry {
-                id,
-                timestamp: now.to_rfc3339(),
-                input_path: input_path.to_owned(),
-                resolved_file: res.resolved_file.clone(),
-                engine: res.engine,
-                target_label: target_label.to_owned(),
-                serial: res.adb_serial.clone().or(serial),
-                port: res.port.or(port),
-                status: "passed".into(),
-                verified: res.verified,
-                error: flash_core::execute::vendor_exit_warning(res.process_exit_code),
-                log_path: res.log_path.clone(),
-                adb_reconnect: Some(res.adb_reconnect),
-                outcome_kind: Some(outcome_kind.into()),
-            }
-        }
-        Err(err) => FlashHistoryEntry {
-            id,
-            timestamp: now.to_rfc3339(),
-            input_path: input_path.to_owned(),
-            resolved_file: resolved_file.to_owned(),
-            engine,
-            target_label: target_label.to_owned(),
-            serial,
-            port,
-            status: "failed".into(),
-            verified: false,
-            error: Some(err.to_owned()),
-            log_path: extract_log_path_from_error(err),
-            adb_reconnect: None,
-            outcome_kind: Some(classify_history_outcome_err(err)),
-        },
-    }
-}
-
 #[tauri::command]
 pub async fn flash_execute_version(
     app: AppHandle,
@@ -563,7 +474,7 @@ pub async fn flash_execute_version(
         let outcome =
             flash_core::execute_version(options, &cache_root, desktop.as_deref(), &mut emit);
         let entry = match &outcome {
-            Ok(res) => make_history_entry(
+            Ok(res) => flash_core::history::build_history_entry(
                 &input_path,
                 &file_label,
                 engine,
@@ -572,7 +483,7 @@ pub async fn flash_execute_version(
                 port_copy,
                 Ok(res),
             ),
-            Err(err) => make_history_entry(
+            Err(err) => flash_core::history::build_history_entry(
                 &input_path,
                 &file_label,
                 engine,
@@ -708,7 +619,7 @@ pub async fn flash_execute_batch(
                 spec.and_then(|s| s.adb_serial.clone().or_else(|| s.fastboot_serial.clone()));
             let port = spec.and_then(|s| s.port);
             let entry = match (&outcome.result, &outcome.error) {
-                (Some(res), _) => make_history_entry(
+                (Some(res), _) => flash_core::history::build_history_entry(
                     &input_path,
                     &result.resolved_file,
                     result.engine,
@@ -717,7 +628,7 @@ pub async fn flash_execute_batch(
                     port,
                     Ok(res),
                 ),
-                (None, Some(err)) => make_history_entry(
+                (None, Some(err)) => flash_core::history::build_history_entry(
                     &input_path,
                     &result.resolved_file,
                     result.engine,

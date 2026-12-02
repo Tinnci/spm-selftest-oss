@@ -1719,4 +1719,169 @@ describe("Direct version flashing", () => {
     expect(screen.getByText("scatter_4.txt")).toBeTruthy();
     expect(screen.getByText("Written · ADB verified")).toBeTruthy();
   });
+
+  it("renders cancelled, prewrite-blocked, and structured batch summary outcomes", async () => {
+    const pacPath = String.raw`D:\UNISOC\sample_build.pac`;
+    let attemptIndex = 0;
+
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools") return { firmware_download: false } as T;
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: pacPath,
+          normalizedPath: pacPath,
+          isRemote: false,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "sample_build.pac",
+          summary: "UNISOC PAC",
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [
+            {
+              id: "adb:UNI001",
+              transport: "adb",
+              label: "ADB · UNI001",
+              serial: "UNI001",
+              port: null,
+              model: null,
+              product: null,
+              socVendor: "Unisoc",
+              socModel: null,
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 90,
+              reasons: [],
+              modePlan: {
+                currentMode: "android_adb",
+                requiredMode: "unisoc_download",
+                transition: "automatic",
+                commandHint: null,
+                instruction: "Reboot to download mode",
+              },
+            },
+            {
+              id: "adb:UNI002",
+              transport: "adb",
+              label: "ADB · UNI002",
+              serial: "UNI002",
+              port: null,
+              model: null,
+              product: null,
+              socVendor: "Unisoc",
+              socModel: null,
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 90,
+              reasons: [],
+              modePlan: {
+                currentMode: "android_adb",
+                requiredMode: "unisoc_download",
+                transition: "automatic",
+                commandHint: null,
+                instruction: "Reboot to download mode",
+              },
+            },
+          ],
+          recommendedId: "adb:UNI001",
+          multipleMatches: true,
+          defaultModeGuidance: "Select target",
+        } as T;
+      }
+      if (command === "flash_execute_version") {
+        attemptIndex += 1;
+        if (attemptIndex === 1) {
+          throw new Error("Extraction cancelled by user.");
+        }
+        throw new Error("The device bootloader is locked.");
+      }
+      if (command === "flash_execute_batch") {
+        return {
+          engine: "unisoc",
+          resolvedFile: "sample_build.pac",
+          passed: 1,
+          failed: 1,
+          outcomes: [
+            {
+              targetId: "adb:UNI001",
+              targetLabel: "ADB · UNI001",
+              status: "passed",
+              result: {
+                engine: "unisoc",
+                verified: true,
+                processExitCode: 0,
+                writeConfirmation: "confirmed",
+                adbReconnect: "connected",
+                logPath: String.raw`C:\logs\uni1.log`,
+                output: "",
+                resolvedFile: "sample_build.pac",
+                port: 5,
+                adbSerial: "UNI001",
+                adbBootCompleted: true,
+                adbBuildId: "BUILD1",
+              },
+              error: null,
+            },
+            {
+              targetId: "adb:UNI002",
+              targetLabel: "ADB · UNI002",
+              status: "failed",
+              result: null,
+              error: String.raw`Timed out after 60s waiting for a download COM port. Log: C:\logs\uni2.log`,
+            },
+          ],
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, pacPath);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC PAC");
+
+    await user.click(screen.getByRole("radio", { name: /ADB · UNI001/ }));
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    await screen.findByRole("heading", { name: "Flash cancelled" });
+    expect(screen.getByText("No partitions were written.")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("heading", { name: "Pre-write check failed" });
+    expect(screen.getByText("No partitions were written.")).toBeTruthy();
+
+    await user.click(screen.getByRole("checkbox", { name: "Batch queue" }));
+    await user.click(screen.getByRole("checkbox", { name: /ADB · UNI001/ }));
+    await user.click(screen.getByRole("checkbox", { name: /ADB · UNI002/ }));
+    await user.click(screen.getByRole("button", { name: "Flash queue (2)" }));
+
+    await screen.findByRole("heading", {
+      name: "Batch finished · 1 written, 1 failed",
+    });
+    expect(screen.getAllByRole("button", { name: "Open log" }).length).toBe(2);
+  });
 });

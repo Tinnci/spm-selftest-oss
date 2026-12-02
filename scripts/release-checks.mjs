@@ -85,6 +85,7 @@ test("frontend Tauri core and plugin API calls have permissions in the main wind
   walk(srcRoot);
 
   const windowMethods = new Map([
+    ["onCloseRequested", "core:window:allow-destroy"],
     ["destroy", "core:window:allow-destroy"],
     ["close", "core:window:allow-close"],
     ["minimize", "core:window:allow-minimize"],

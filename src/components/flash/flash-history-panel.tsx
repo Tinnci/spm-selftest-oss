@@ -31,6 +31,8 @@ function historyBadgeProps(outcome: FlashOutcomeKind): {
         className:
           "border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300",
       };
+    case "cancelled":
+      return { variant: "outline" };
     case "handshake_failed":
     case "failed":
       return { variant: "destructive" };

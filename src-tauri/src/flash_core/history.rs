@@ -3,9 +3,103 @@ use std::path::{Path, PathBuf};
 
 use crate::self_test;
 
-use super::types::FlashHistoryEntry;
+use super::execute::vendor_exit_warning;
+use super::types::{AdbReconnectStatus, DirectFlashResult, FlashEngine, FlashHistoryEntry};
 
 const MAX_HISTORY_ENTRIES: usize = 100;
+
+pub fn extract_log_path_from_error(err: &str) -> Option<PathBuf> {
+    let idx = err.rfind("Log: ")?;
+    let candidate = err[idx + 5..].trim();
+    if candidate.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(candidate))
+    }
+}
+
+pub fn classify_history_outcome_err(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("staging cancelled by user")
+        || lower.contains("extraction cancelled by user")
+        || lower.contains("cancelled by user")
+    {
+        return "cancelled".into();
+    }
+    if lower.contains("download port not detected")
+        || lower.contains("waiting for a download com port")
+        || lower.contains("waiting for fastboot device")
+        || lower.contains("unresolved download com port")
+        || lower.contains("search usb port timed out")
+    {
+        return "port_not_detected".into();
+    }
+    if lower.contains("handshake failed")
+        || lower.contains("0xc0010001")
+        || lower.contains("s_brom_")
+        || lower.contains("status_brom_")
+        || lower.contains("connect brom failed")
+    {
+        return "handshake_failed".into();
+    }
+    "failed".into()
+}
+
+pub fn build_history_entry(
+    input_path: &str,
+    resolved_file: &str,
+    engine: FlashEngine,
+    target_label: &str,
+    serial: Option<String>,
+    port: Option<u16>,
+    outcome: Result<&DirectFlashResult, &str>,
+) -> FlashHistoryEntry {
+    let now = chrono::Utc::now();
+    let id = format!("{}-{}", now.timestamp_millis(), std::process::id());
+    match outcome {
+        Ok(res) => {
+            let outcome_kind = match res.adb_reconnect {
+                AdbReconnectStatus::Connected => "written_verified",
+                AdbReconnectStatus::Unauthorized => "written_unauthorized",
+                AdbReconnectStatus::TimedOut
+                | AdbReconnectStatus::AdbMissing
+                | AdbReconnectStatus::Skipped => "written_unverified",
+            };
+            FlashHistoryEntry {
+                id,
+                timestamp: now.to_rfc3339(),
+                input_path: input_path.to_owned(),
+                resolved_file: res.resolved_file.clone(),
+                engine: res.engine,
+                target_label: target_label.to_owned(),
+                serial: res.adb_serial.clone().or(serial),
+                port: res.port.or(port),
+                status: "passed".into(),
+                verified: res.verified,
+                error: vendor_exit_warning(res.process_exit_code),
+                log_path: res.log_path.clone(),
+                adb_reconnect: Some(res.adb_reconnect),
+                outcome_kind: Some(outcome_kind.into()),
+            }
+        }
+        Err(err) => FlashHistoryEntry {
+            id,
+            timestamp: now.to_rfc3339(),
+            input_path: input_path.to_owned(),
+            resolved_file: resolved_file.to_owned(),
+            engine,
+            target_label: target_label.to_owned(),
+            serial,
+            port,
+            status: "failed".into(),
+            verified: false,
+            error: Some(err.to_owned()),
+            log_path: extract_log_path_from_error(err),
+            adb_reconnect: None,
+            outcome_kind: Some(classify_history_outcome_err(err)),
+        },
+    }
+}
 
 pub fn history_file_path() -> Result<PathBuf, String> {
     let dir = self_test::data_dir().map_err(|error| {
@@ -55,4 +149,77 @@ pub fn clear_history() -> Result<(), String> {
         fs::remove_file(&path).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::{build_history_entry, classify_history_outcome_err, extract_log_path_from_error};
+    use crate::flash_core::types::{
+        AdbReconnectStatus, DirectFlashResult, FlashEngine, WriteConfirmation,
+    };
+
+    #[test]
+    fn builds_history_entries_with_outcome_and_log_path() {
+        let passed = DirectFlashResult {
+            engine: FlashEngine::MtkV5,
+            verified: true,
+            process_exit_code: 0,
+            write_confirmation: WriteConfirmation::Confirmed,
+            adb_reconnect: AdbReconnectStatus::Unauthorized,
+            log_path: Some(PathBuf::from("C:\\logs\\pass.log")),
+            output: String::new(),
+            resolved_file: "scatter.txt".into(),
+            port: Some(3),
+            adb_serial: Some("DEV1".into()),
+            adb_boot_completed: None,
+            adb_build_id: None,
+        };
+        let ok_entry = build_history_entry(
+            "D:\\fw",
+            "scatter.txt",
+            FlashEngine::MtkV5,
+            "COM3",
+            None,
+            Some(3),
+            Ok(&passed),
+        );
+        assert_eq!(ok_entry.status, "passed");
+        assert_eq!(
+            ok_entry.outcome_kind.as_deref(),
+            Some("written_unauthorized")
+        );
+        assert_eq!(
+            ok_entry.adb_reconnect,
+            Some(AdbReconnectStatus::Unauthorized)
+        );
+
+        let err_msg = "MediaTek PreLoader handshake failed (0xC0010001). No partitions written. Log: C:\\logs\\fail.log";
+        let err_entry = build_history_entry(
+            "D:\\fw",
+            "scatter.txt",
+            FlashEngine::MtkV5,
+            "COM3",
+            None,
+            Some(3),
+            Err(err_msg),
+        );
+        assert_eq!(err_entry.status, "failed");
+        assert_eq!(err_entry.outcome_kind.as_deref(), Some("handshake_failed"));
+        assert_eq!(
+            err_entry.log_path,
+            Some(PathBuf::from("C:\\logs\\fail.log"))
+        );
+
+        assert_eq!(
+            classify_history_outcome_err("Extraction cancelled by user."),
+            "cancelled"
+        );
+        assert_eq!(
+            classify_history_outcome_err("Timed out after 120s waiting for a download COM port."),
+            "port_not_detected"
+        );
+        assert_eq!(extract_log_path_from_error("No log here"), None);
+    }
 }

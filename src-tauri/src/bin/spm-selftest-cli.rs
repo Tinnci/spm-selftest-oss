@@ -3,8 +3,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use spm_selftest::flash_core::{
-    DirectFlashOptions, FlashHistoryEntry, FlashProgressEvent, discover_targets, execute_version,
-    history, resolve_version, tools,
+    DirectFlashOptions, FlashProgressEvent, discover_targets, execute_version, history,
+    resolve_version, tools,
 };
 use spm_selftest::self_test::{
     SelfTestError, SelfTestRecord, XlsxOptions, compute_diff, data_dir, encode_text,
@@ -848,25 +848,15 @@ fn run() -> ExitCode {
             };
             match execute_version(options, &cache_root, desktop.as_deref(), &mut emit) {
                 Ok(result) => {
-                    let now = chrono::Utc::now();
-                    let _ = history::append_history(FlashHistoryEntry {
-                        id: format!("{}-{}", now.timestamp_millis(), std::process::id()),
-                        timestamp: now.to_rfc3339(),
-                        input_path,
-                        resolved_file: result.resolved_file.clone(),
-                        engine: result.engine,
-                        target_label,
-                        serial: result.adb_serial.clone().or(serial_copy),
-                        port: result.port.or(port),
-                        status: "passed".into(),
-                        verified: result.verified,
-                        error: spm_selftest::flash_core::execute::vendor_exit_warning(
-                            result.process_exit_code,
-                        ),
-                        log_path: result.log_path.clone(),
-                        adb_reconnect: Some(result.adb_reconnect),
-                        outcome_kind: None,
-                    });
+                    let _ = history::append_history(history::build_history_entry(
+                        &input_path,
+                        &result.resolved_file,
+                        result.engine,
+                        &target_label,
+                        serial_copy,
+                        port,
+                        Ok(&result),
+                    ));
                     if json {
                         print_json(&result)
                     } else {
@@ -899,23 +889,15 @@ fn run() -> ExitCode {
                 }
                 Err(error) => {
                     if let Some(eng) = engine {
-                        let now = chrono::Utc::now();
-                        let _ = history::append_history(FlashHistoryEntry {
-                            id: format!("{}-{}", now.timestamp_millis(), std::process::id()),
-                            timestamp: now.to_rfc3339(),
-                            input_path,
-                            resolved_file,
-                            engine: eng,
-                            target_label,
-                            serial: serial_copy,
+                        let _ = history::append_history(history::build_history_entry(
+                            &input_path,
+                            &resolved_file,
+                            eng,
+                            &target_label,
+                            serial_copy,
                             port,
-                            status: "failed".into(),
-                            verified: false,
-                            error: Some(error.clone()),
-                            log_path: None,
-                            adb_reconnect: None,
-                            outcome_kind: None,
-                        });
+                            Err(error.as_str()),
+                        ));
                     }
                     fail(
                         SelfTestError::with_message("flash_failed", error),

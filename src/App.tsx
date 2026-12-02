@@ -13,6 +13,14 @@ import {
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { BrandMark } from "@/components/brand-mark";
 import { WindowControls } from "@/components/window-controls";
@@ -56,6 +64,7 @@ function AppShell() {
   const [view, setView] = useState<"selftest" | "flash" | "guide">("selftest");
   const [currentTheme, setCurrentTheme] = useState(themePreference);
   const [preferences, setPreferences] = useState(readPreferences);
+  const [closePromptKey, setClosePromptKey] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [busy, setBusy] = useState(false);
   const [recordsRevision, setRecordsRevision] = useState(0);
@@ -117,9 +126,8 @@ function AppShell() {
                   : b
                     ? "app.confirmCloseCapturing"
                     : "app.confirmCloseBusy";
-            if (!window.confirm(t(key))) {
-              event.preventDefault();
-            }
+            event.preventDefault();
+            setClosePromptKey(key);
           });
         })
         .then((fn) => {
@@ -617,6 +625,38 @@ function AppShell() {
           </div>
         </div>
       ) : null}
+
+      <Dialog
+        open={closePromptKey !== null}
+        onOpenChange={(next) => {
+          if (!next) setClosePromptKey(null);
+        }}
+      >
+        <DialogContent className="settings-dialog max-w-md">
+          <DialogHeader>
+            <DialogTitle>{t("app.confirmCloseTitle")}</DialogTitle>
+            <DialogDescription>
+              {closePromptKey ? t(closePromptKey) : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setClosePromptKey(null)}>
+              {t("app.keepOpen")}
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setClosePromptKey(null);
+                void import("@tauri-apps/api/window").then(
+                  ({ getCurrentWindow }) => getCurrentWindow().destroy(),
+                );
+              }}
+            >
+              {t("app.closeAnyway")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
