@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::soc;
@@ -10,7 +10,7 @@ use super::device_cmd::{
     probe_adb_boot_and_build, run_capture, wait_for_adb_device, wait_for_fastboot_serial,
 };
 use super::logs::append_flash_log_lines;
-use super::ports::{list_com_ports, wait_for_com_port};
+use super::ports::{list_com_ports, matches_engine_port, wait_for_com_port};
 use super::resolve::{
     DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, find_mtk_companion_files,
     normalize_path, parse_scatter_summary, resolve_adb, resolve_fastboot, resolve_vendor_engine,
@@ -24,7 +24,7 @@ use super::types::{
     DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FlashEngine, FlashProgressEvent,
     FlashStage, ResolvedFirmware, WriteConfirmation,
 };
-use super::vendor_runner::run_vendor_streaming;
+use super::vendor_runner::{run_vendor_streaming, run_vendor_streaming_with_trigger};
 
 pub use super::logs::prune_flash_logs;
 pub use super::staging::{is_prepare_cancelled, request_prepare_cancel, reset_prepare_cancel};
@@ -67,59 +67,130 @@ struct TargetExecutionParams<'a> {
     ctx: Option<(&'a str, usize, usize)>,
 }
 
-fn reboot_mtk_adb_for_download(
+fn parse_com_port_number(label: &str) -> Option<u16> {
+    let trimmed = label.trim();
+    if trimmed.len() >= 4 && trimmed[..3].eq_ignore_ascii_case("COM") {
+        trimmed[3..].parse::<u16>().ok().filter(|&port| port > 0)
+    } else {
+        None
+    }
+}
+
+fn expected_soc_for_engine(engine: FlashEngine) -> Option<(&'static str, &'static str)> {
+    match engine {
+        FlashEngine::Unisoc => Some((soc::UNISOC, "Unisoc")),
+        FlashEngine::MtkV5 | FlashEngine::MtkV6 => Some((soc::MEDIATEK, "MediaTek")),
+        FlashEngine::Fastboot => None,
+    }
+}
+
+fn prepare_adb_download_reboot(engine: FlashEngine, adb_serial: &str) -> Result<PathBuf, String> {
+    let adb = resolve_adb().ok_or("ADB was not found.")?;
+    if let Some((expected_soc, label)) = expected_soc_for_engine(engine) {
+        let vendor = adb_vendor_sync(&adb, adb_serial)?;
+        if vendor != expected_soc {
+            return Err(format!(
+                "ADB device {adb_serial} reported SoC '{vendor}', expected {label}."
+            ));
+        }
+    }
+    Ok(adb)
+}
+
+fn trigger_adb_download_reboot(
+    engine: FlashEngine,
+    adb: &Path,
     adb_serial: &str,
     mtk_reboot_mode: Option<&str>,
     ctx: Option<(&str, usize, usize)>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
-) -> Result<bool, String> {
-    if mtk_reboot_mode == Some("manual") {
-        return Ok(false);
+) -> Result<(), String> {
+    match engine {
+        FlashEngine::Unisoc => {
+            emit_event(
+                on_progress,
+                FlashStage::Rebooting,
+                format!("Rebooting {adb_serial} to UNISOC download mode…"),
+                None,
+                None,
+                ctx,
+            );
+            run_capture(
+                adb,
+                &[
+                    OsStr::new("-s"),
+                    OsStr::new(adb_serial),
+                    OsStr::new("reboot"),
+                    OsStr::new("autodloader"),
+                ],
+            )?;
+        }
+        FlashEngine::MtkV5 | FlashEngine::MtkV6 => {
+            let use_download = mtk_reboot_mode == Some("download");
+            emit_event(
+                on_progress,
+                FlashStage::Rebooting,
+                if use_download {
+                    format!(
+                        "Rebooting {adb_serial} to MediaTek download mode (`adb reboot download`)…"
+                    )
+                } else {
+                    format!("Rebooting {adb_serial} to trigger MediaTek PreLoader VCOM mode…")
+                },
+                None,
+                None,
+                ctx,
+            );
+            if use_download {
+                run_capture(
+                    adb,
+                    &[
+                        OsStr::new("-s"),
+                        OsStr::new(adb_serial),
+                        OsStr::new("reboot"),
+                        OsStr::new("download"),
+                    ],
+                )?;
+            } else {
+                run_capture(
+                    adb,
+                    &[
+                        OsStr::new("-s"),
+                        OsStr::new(adb_serial),
+                        OsStr::new("reboot"),
+                    ],
+                )?;
+            }
+        }
+        FlashEngine::Fastboot => {}
     }
-    let adb = resolve_adb().ok_or("ADB was not found.")?;
-    let vendor = adb_vendor_sync(&adb, adb_serial)?;
-    if vendor != soc::MEDIATEK {
-        return Err(format!(
-            "ADB device {adb_serial} reported SoC '{vendor}', expected MediaTek."
-        ));
-    }
-    let use_download = mtk_reboot_mode == Some("download");
-    emit_event(
-        on_progress,
-        FlashStage::Rebooting,
-        if use_download {
-            format!("Rebooting {adb_serial} to MediaTek download mode (`adb reboot download`)…")
-        } else {
-            format!("Rebooting {adb_serial} to trigger MediaTek PreLoader VCOM mode…")
-        },
-        None,
-        None,
-        ctx,
-    );
-    if use_download {
-        run_capture(
-            &adb,
-            &[
-                OsStr::new("-s"),
-                OsStr::new(adb_serial),
-                OsStr::new("reboot"),
-                OsStr::new("download"),
-            ],
-        )?;
-    } else {
-        run_capture(
-            &adb,
-            &[
-                OsStr::new("-s"),
-                OsStr::new(adb_serial),
-                OsStr::new("reboot"),
-            ],
-        )?;
-    }
-    Ok(true)
+    Ok(())
 }
 
-fn wait_for_mtk_download_port(
+fn should_prelaunch_for_adb(engine: FlashEngine, params: &TargetExecutionParams<'_>) -> bool {
+    let has_adb = params
+        .adb_serial
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if !has_adb {
+        return false;
+    }
+    if matches!(engine, FlashEngine::MtkV5 | FlashEngine::MtkV6)
+        && params.mtk_reboot_mode == Some("manual")
+    {
+        return false;
+    }
+    if params.port.filter(|&p| p > 0).is_some() {
+        return true;
+    }
+    let single_target = params.ctx.is_none_or(|(_, _, total)| total <= 1);
+    single_target
+        && !list_com_ports()
+            .iter()
+            .any(|p| matches_engine_port(p, engine))
+}
+
+fn wait_for_download_port(
     engine: FlashEngine,
     params: &TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
@@ -129,20 +200,120 @@ fn wait_for_mtk_download_port(
     }
     let baseline = list_com_ports();
     let mut prefer_new = false;
-    if let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty()) {
-        prefer_new =
-            reboot_mtk_adb_for_download(serial, params.mtk_reboot_mode, params.ctx, on_progress)?;
+    let manual_mtk = matches!(engine, FlashEngine::MtkV5 | FlashEngine::MtkV6)
+        && params.mtk_reboot_mode == Some("manual");
+    if !manual_mtk && let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let adb = prepare_adb_download_reboot(engine, serial)?;
+        trigger_adb_download_reboot(
+            engine,
+            &adb,
+            serial,
+            params.mtk_reboot_mode,
+            params.ctx,
+            on_progress,
+        )?;
+        prefer_new = true;
     }
+    let wait_msg = match engine {
+        FlashEngine::Unisoc => "Waiting for UNISOC download COM port…",
+        _ => "Waiting for MediaTek VCOM / PreLoader COM port…",
+    };
     emit_event(
         on_progress,
         FlashStage::WaitingPort,
-        "Waiting for MediaTek VCOM / PreLoader COM port…".into(),
+        wait_msg.into(),
         None,
         None,
         params.ctx,
     );
     let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
     Ok(wait_for_com_port(engine, &baseline, timeout, prefer_new)?.port)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_download_tool_target<F>(
+    engine: FlashEngine,
+    exe: &Path,
+    log_path: &Path,
+    used_port: &mut Option<u16>,
+    params: &TargetExecutionParams<'_>,
+    label: &str,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+    build_args: F,
+) -> Result<(i32, bool, String), String>
+where
+    F: FnOnce(Option<u16>) -> Result<Vec<OsString>, String>,
+{
+    let explicit_port = params.port.filter(|&port| port > 0);
+    let adb_serial = params.adb_serial.map(str::trim).filter(|s| !s.is_empty());
+
+    if should_prelaunch_for_adb(engine, params)
+        && let Some(serial) = adb_serial
+    {
+        let adb = prepare_adb_download_reboot(engine, serial)?;
+        if let Some(port) = explicit_port {
+            *used_port = Some(port);
+        }
+        let args = build_args(explicit_port)?;
+        let port_label = explicit_port
+            .map(|port| format!("COM{port}"))
+            .unwrap_or_else(|| "auto USB".to_owned());
+        emit_event(
+            on_progress,
+            FlashStage::Flashing,
+            format!("Starting {label} on {port_label}…"),
+            None,
+            None,
+            params.ctx,
+        );
+        let reboot_mode = params.mtk_reboot_mode;
+        let ctx = params.ctx;
+        let mut trigger = |progress: &mut (dyn FnMut(FlashProgressEvent) + Send)| {
+            trigger_adb_download_reboot(engine, &adb, serial, reboot_mode, ctx, progress)
+        };
+        let (exit_code, verified, tail, detected_port) = run_vendor_streaming_with_trigger(
+            exe,
+            &args,
+            engine,
+            log_path,
+            params.ctx,
+            on_progress,
+            Some(&mut trigger),
+        )?;
+        if used_port.is_none()
+            && let Some(port_num) = detected_port.as_deref().and_then(parse_com_port_number)
+        {
+            *used_port = Some(port_num);
+        }
+        return Ok((exit_code, verified, tail));
+    }
+
+    let port = wait_for_download_port(engine, params, on_progress)?;
+    *used_port = Some(port);
+    let args = build_args(Some(port))?;
+    emit_event(
+        on_progress,
+        FlashStage::Flashing,
+        format!("Flashing {label} on COM{port}…"),
+        None,
+        None,
+        params.ctx,
+    );
+    run_vendor_streaming(exe, &args, engine, log_path, params.ctx, on_progress)
+}
+
+fn resolve_target_file(
+    resolved: &ResolvedFirmware,
+    local_root: &Path,
+    missing_msg: &str,
+) -> Result<PathBuf, String> {
+    if local_root.is_file() {
+        Ok(local_root.to_path_buf())
+    } else {
+        let rel = resolved.selected_file.as_deref().ok_or(missing_msg)?;
+        Ok(local_root.join(rel))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -156,15 +327,7 @@ fn execute_unisoc_target(
     params: &TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
-    let pac_path = if local_root.is_file() {
-        local_root.to_path_buf()
-    } else {
-        let rel = resolved
-            .selected_file
-            .as_deref()
-            .ok_or("Missing PAC file path.")?;
-        local_root.join(rel)
-    };
+    let pac_path = resolve_target_file(resolved, local_root, "Missing PAC file path.")?;
     emit_event(
         on_progress,
         FlashStage::Verifying,
@@ -178,83 +341,32 @@ fn execute_unisoc_target(
         .ok_or("CmdDloader.exe was not found.")?;
     let runtime = staging.path().join(format!("research-tool{suffix}"));
     let staged_exe = stage_research_tool(&exe, &runtime, params.reset)?;
+    let reset = params.reset;
 
-    let port = match params.port {
-        Some(port) if port > 0 => port,
-        _ => {
-            let baseline = list_com_ports();
-            let mut prefer_new = false;
-            if let Some(serial) = params.adb_serial.map(str::trim).filter(|s| !s.is_empty()) {
-                let adb = resolve_adb().ok_or("ADB was not found.")?;
-                let vendor = adb_vendor_sync(&adb, serial)?;
-                if vendor != soc::UNISOC {
-                    return Err(format!(
-                        "ADB device {serial} reported SoC '{vendor}', expected Unisoc."
-                    ));
-                }
-                emit_event(
-                    on_progress,
-                    FlashStage::Rebooting,
-                    format!("Rebooting {serial} to UNISOC download mode…"),
-                    None,
-                    None,
-                    params.ctx,
-                );
-                run_capture(
-                    &adb,
-                    &[
-                        OsStr::new("-s"),
-                        OsStr::new(serial),
-                        OsStr::new("reboot"),
-                        OsStr::new("autodloader"),
-                    ],
-                )?;
-                prefer_new = true;
-            }
-            emit_event(
-                on_progress,
-                FlashStage::WaitingPort,
-                "Waiting for UNISOC download COM port…".into(),
-                None,
-                None,
-                params.ctx,
-            );
-            let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
-            wait_for_com_port(FlashEngine::Unisoc, &baseline, timeout, prefer_new)?.port
-        }
-    };
-    *used_port = Some(port);
-
-    let mut args = vec![
-        OsString::from("-Pac"),
-        pac_path.into_os_string(),
-        OsString::from("-Version"),
-        OsString::from("0"),
-        OsString::from("-Port"),
-        OsString::from(port.to_string()),
-        OsString::from("-Timeout"),
-        OsString::from("60000"),
-    ];
-    args.push(OsString::from(if params.reset {
-        "-Reset"
-    } else {
-        "-PowerOff"
-    }));
-    emit_event(
-        on_progress,
-        FlashStage::Flashing,
-        format!("Flashing UNISOC PAC on COM{port}…"),
-        None,
-        None,
-        params.ctx,
-    );
-    run_vendor_streaming(
-        &staged_exe,
-        &args,
+    run_download_tool_target(
         FlashEngine::Unisoc,
+        &staged_exe,
         log_path,
-        params.ctx,
+        used_port,
+        params,
+        "UNISOC PAC",
         on_progress,
+        move |port| {
+            let mut args = vec![
+                OsString::from("-Pac"),
+                pac_path.into_os_string(),
+                OsString::from("-Version"),
+                OsString::from("0"),
+            ];
+            if let Some(port) = port {
+                args.push(OsString::from("-Port"));
+                args.push(OsString::from(port.to_string()));
+            }
+            args.push(OsString::from("-Timeout"));
+            args.push(OsString::from("60000"));
+            args.push(OsString::from(if reset { "-Reset" } else { "-PowerOff" }));
+            Ok(args)
+        },
     )
 }
 
@@ -269,15 +381,7 @@ fn execute_mtk_v5_target(
     params: &TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
-    let scatter_path = if local_root.is_file() {
-        local_root.to_path_buf()
-    } else {
-        let rel = resolved
-            .selected_file
-            .as_deref()
-            .ok_or("Missing scatter file path.")?;
-        local_root.join(rel)
-    };
+    let scatter_path = resolve_target_file(resolved, local_root, "Missing scatter file path.")?;
     let scatter_text = small_text_file(&scatter_path)?;
     let (chip, storage) = parse_scatter_summary(&scatter_text)?;
     validate_scatter_images(&scatter_path)?;
@@ -304,36 +408,31 @@ fn execute_mtk_v5_target(
         .or_else(|| resolved.auth_path.clone());
     let exe = resolve_vendor_engine(FlashEngine::MtkV5, params.desktop_dir)
         .ok_or("SP Flash Tool V5 was not found.")?;
-    let port = wait_for_mtk_download_port(FlashEngine::MtkV5, params, on_progress)?;
-    *used_port = Some(port);
-    let port_name = format!("COM{port}");
-    let xml = v5_config(
-        &chip,
-        storage,
-        &port_name,
-        &scatter_path,
-        &da_path,
-        auth_path.as_deref(),
-    );
-    let config_path = staging.path().join(format!("v5-console{suffix}.xml"));
-    fs::write(&config_path, xml).map_err(|error| error.to_string())?;
-    emit_event(
-        on_progress,
-        FlashStage::Flashing,
-        format!("Flashing MTK V5 ({chip}) on {port_name}…"),
-        None,
-        None,
-        params.ctx,
-    );
     let _v5_option_guard = V5OptionIniGuard::apply(&exe, params.reset)?;
-    let args = vec![OsString::from("-i"), config_path.into_os_string()];
-    run_vendor_streaming(
-        &exe,
-        &args,
+    let label = format!("MTK V5 ({chip})");
+    let config_path = staging.path().join(format!("v5-console{suffix}.xml"));
+
+    run_download_tool_target(
         FlashEngine::MtkV5,
+        &exe,
         log_path,
-        params.ctx,
+        used_port,
+        params,
+        &label,
         on_progress,
+        move |port| {
+            let port_name = port.map(|p| format!("COM{p}")).unwrap_or_default();
+            let xml = v5_config(
+                &chip,
+                storage,
+                &port_name,
+                &scatter_path,
+                &da_path,
+                auth_path.as_deref(),
+            );
+            fs::write(&config_path, xml).map_err(|error| error.to_string())?;
+            Ok(vec![OsString::from("-i"), config_path.into_os_string()])
+        },
     )
 }
 
@@ -348,15 +447,7 @@ fn execute_mtk_v6_target(
     params: &TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
-    let xml_path = if local_root.is_file() {
-        local_root.to_path_buf()
-    } else {
-        let rel = resolved
-            .selected_file
-            .as_deref()
-            .ok_or("Missing MTK V6 XML path.")?;
-        local_root.join(rel)
-    };
+    let xml_path = resolve_target_file(resolved, local_root, "Missing MTK V6 XML path.")?;
     let exe = resolve_vendor_engine(FlashEngine::MtkV6, params.desktop_dir)
         .ok_or("SP Flash Tool V6 was not found.")?;
     let raw_xml = small_text_file(&xml_path)?;
@@ -369,29 +460,23 @@ fn execute_mtk_v6_target(
     let command_xml = v6_reboot(&rebased, params.reset)?;
     let preflight_xml = rewrite_v6_port(&command_xml, "COM1")?;
     validate_v6(&preflight_xml, "COM1")?;
-    let port = wait_for_mtk_download_port(FlashEngine::MtkV6, params, on_progress)?;
-    *used_port = Some(port);
-    let port_name = format!("COM{port}");
-    let final_xml = rewrite_v6_port(&command_xml, &port_name)?;
-    validate_v6(&final_xml, &port_name)?;
     let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
-    fs::write(&config_path, final_xml).map_err(|error| error.to_string())?;
-    emit_event(
-        on_progress,
-        FlashStage::Flashing,
-        format!("Flashing MTK V6 on {port_name}…"),
-        None,
-        None,
-        params.ctx,
-    );
-    let args = vec![OsString::from("-i"), config_path.into_os_string()];
-    run_vendor_streaming(
-        &exe,
-        &args,
+
+    run_download_tool_target(
         FlashEngine::MtkV6,
+        &exe,
         log_path,
-        params.ctx,
+        used_port,
+        params,
+        "MTK V6",
         on_progress,
+        move |port| {
+            let port_name = port.map(|p| format!("COM{p}")).unwrap_or_default();
+            let final_xml = rewrite_v6_port(&command_xml, &port_name)?;
+            validate_v6(&final_xml, &port_name)?;
+            fs::write(&config_path, final_xml).map_err(|error| error.to_string())?;
+            Ok(vec![OsString::from("-i"), config_path.into_os_string()])
+        },
     )
 }
 
@@ -840,22 +925,24 @@ fn execute_target_with_payload(
     })
 }
 
-pub fn execute_version(
-    options: DirectFlashOptions,
+fn resolve_and_stage_for_execution(
+    path: &str,
+    candidate: Option<&str>,
     cache_root: &Path,
     desktop_dir: Option<&Path>,
+    resolving_msg: &str,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
-) -> Result<DirectFlashResult, String> {
+) -> Result<(ResolvedFirmware, FlashEngine, StagingDir, PathBuf), String> {
     reset_prepare_cancel();
     emit_event(
         on_progress,
         FlashStage::Resolving,
-        "Resolving firmware version…".into(),
+        resolving_msg.to_owned(),
         None,
         None,
         None,
     );
-    let resolved = resolve_version(&options.path, options.candidate.as_deref(), desktop_dir)?;
+    let resolved = resolve_version(path, candidate, desktop_dir)?;
     let engine = resolved.engine.ok_or_else(|| {
         "Multiple firmware candidates found; specify which candidate to flash.".to_owned()
     })?;
@@ -864,9 +951,25 @@ pub fn execute_version(
             .engine_hint
             .unwrap_or_else(|| "Required flashing engine is not installed.".into()));
     }
-
     let staging = StagingDir::create(cache_root)?;
     let local_root = prepare_local_payload(&resolved, &staging, on_progress)?;
+    Ok((resolved, engine, staging, local_root))
+}
+
+pub fn execute_version(
+    options: DirectFlashOptions,
+    cache_root: &Path,
+    desktop_dir: Option<&Path>,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+) -> Result<DirectFlashResult, String> {
+    let (resolved, engine, staging, local_root) = resolve_and_stage_for_execution(
+        &options.path,
+        options.candidate.as_deref(),
+        cache_root,
+        desktop_dir,
+        "Resolving firmware version…",
+        on_progress,
+    )?;
 
     execute_target_with_payload(
         &resolved,
@@ -899,30 +1002,17 @@ pub fn execute_batch(
     desktop_dir: Option<&Path>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<DirectFlashBatchResult, String> {
-    reset_prepare_cancel();
     if options.targets.is_empty() {
         return Err("Select at least one target device to run a batch flash.".into());
     }
-    emit_event(
+    let (resolved, engine, staging, local_root) = resolve_and_stage_for_execution(
+        &options.path,
+        options.candidate.as_deref(),
+        cache_root,
+        desktop_dir,
+        "Resolving firmware version for batch queue…",
         on_progress,
-        FlashStage::Resolving,
-        "Resolving firmware version for batch queue…".into(),
-        None,
-        None,
-        None,
-    );
-    let resolved = resolve_version(&options.path, options.candidate.as_deref(), desktop_dir)?;
-    let engine = resolved.engine.ok_or_else(|| {
-        "Multiple firmware candidates found; specify which candidate to flash.".to_owned()
-    })?;
-    if !resolved.engine_available {
-        return Err(resolved
-            .engine_hint
-            .unwrap_or_else(|| "Required flashing engine is not installed.".into()));
-    }
-
-    let staging = StagingDir::create(cache_root)?;
-    let local_root = prepare_local_payload(&resolved, &staging, on_progress)?;
+    )?;
     let resolved_file = resolved
         .selected_file
         .clone()

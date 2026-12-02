@@ -18,3 +18,20 @@ pub fn hidden_tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Comma
     }
     cmd
 }
+
+pub fn format_command_output(output: &std::process::Output, label: &str) -> Result<String, String> {
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+    .trim()
+    .to_owned();
+    if output.status.success() {
+        Ok(text)
+    } else if text.is_empty() {
+        Err(format!("{label} exited with {}", output.status))
+    } else {
+        Err(text)
+    }
+}

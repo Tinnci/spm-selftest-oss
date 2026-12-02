@@ -21,16 +21,13 @@ pub(crate) fn is_supported_pac_version(version: &str) -> bool {
     version.starts_with("BP_R1") || version.starts_with("BP_R2")
 }
 
-pub(crate) fn read_pac_header_info(
-    reader: &mut dyn Read,
+const PAC_HEADER_LEN: usize = 2124;
+const PAC_ENTRY_LEN: u64 = 2580;
+
+pub(crate) fn parse_pac_header(
+    header: &[u8; PAC_HEADER_LEN],
     length: u64,
 ) -> Result<PacHeaderInfo, String> {
-    const HEADER: usize = 2124;
-    const ENTRY: u64 = 2580;
-    let mut header = [0_u8; HEADER];
-    reader
-        .read_exact(&mut header)
-        .map_err(|error| error.to_string())?;
     let text = |start: usize, end: usize| {
         String::from_utf16_lossy(
             &header[start..end]
@@ -49,8 +46,8 @@ pub(crate) fn read_pac_header_info(
     if !is_supported_pac_version(&text(0, 44))
         || word(2116) != 0xFFFAFFFA
         || count == 0
-        || index < HEADER as u64
-        || index + ENTRY * count > length
+        || index < PAC_HEADER_LEN as u64
+        || index + PAC_ENTRY_LEN * count > length
     {
         return Err("Invalid or unsupported PAC header.".into());
     }
@@ -61,37 +58,24 @@ pub(crate) fn read_pac_header_info(
     })
 }
 
+pub(crate) fn read_pac_header_info(
+    reader: &mut dyn Read,
+    length: u64,
+) -> Result<PacHeaderInfo, String> {
+    let mut header = [0_u8; PAC_HEADER_LEN];
+    reader
+        .read_exact(&mut header)
+        .map_err(|error| error.to_string())?;
+    parse_pac_header(&header, length)
+}
+
 pub fn verify_pac_full(path: &Path) -> Result<String, String> {
-    const HEADER: usize = 2124;
-    const ENTRY: u64 = 2580;
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     let length = file.metadata().map_err(|error| error.to_string())?.len();
-    let mut header = [0_u8; HEADER];
+    let mut header = [0_u8; PAC_HEADER_LEN];
     file.read_exact(&mut header)
         .map_err(|error| error.to_string())?;
-    let text = |start: usize, end: usize| {
-        String::from_utf16_lossy(
-            &header[start..end]
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .copied()
-                .map(u16::from_le_bytes)
-                .take_while(|code| *code != 0)
-                .collect::<Vec<_>>(),
-        )
-    };
-    let word = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
-    let count = u64::from(word(1076));
-    let index = u64::from(word(1080));
-    if !is_supported_pac_version(&text(0, 44))
-        || word(2116) != 0xFFFAFFFA
-        || count == 0
-        || index < HEADER as u64
-        || index + ENTRY * count > length
-    {
-        return Err("Invalid or unsupported PAC header.".into());
-    }
+    let info = parse_pac_header(&header, length)?;
     let table: [u16; 256] = std::array::from_fn(|idx| {
         (0..8).fold(idx as u16, |crc, _| {
             (crc >> 1) ^ if crc & 1 == 1 { 0xa001 } else { 0 }
@@ -117,10 +101,5 @@ pub fn verify_pac_full(path: &Path) -> Result<String, String> {
     if checksum != u16::from_le_bytes([header[2122], header[2123]]) {
         return Err("The PAC data checksum does not match.".into());
     }
-    Ok(format!(
-        "{} · {} · {} entries",
-        text(52, 564),
-        text(564, 1076),
-        count
-    ))
+    Ok(info.summary())
 }

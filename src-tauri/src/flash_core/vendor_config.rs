@@ -3,7 +3,10 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::self_test;
 
-use super::resolve::{is_remote_path, resolve_vendor_engine, small_text_file};
+use super::resolve::{
+    active_scatter_partitions, is_remote_path, resolve_vendor_engine, scatter_partition_field,
+    small_text_file,
+};
 use super::types::{FlashEngine, ResolvedFirmware};
 
 pub fn rewrite_v6_port(config: &str, port: &str) -> Result<String, String> {
@@ -437,12 +440,17 @@ pub fn v5_config(
     let auth = auth
         .map(|path| format!("<authentication>{}</authentication>", xml(path)))
         .unwrap_or_default();
+    let port_attr = if port.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" com-port=\"{}\"", quick_xml::escape::escape(port.trim()))
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <flashtool-config version="2.0"><general>
 <chip-name>{chip}</chip-name><storage-type>{storage}</storage-type>
 <download-agent>{}</download-agent><scatter>{}</scatter>{auth}
-<connection type="BromUSB" high-speed="true" power="AutoDetect" com-port="{port}" brom_timeout_ms="60000" da_timeout_ms="60000" />
+<connection type="BromUSB" high-speed="true" power="AutoDetect"{port_attr} brom_timeout_ms="60000" da_timeout_ms="60000" />
 <checksum-level>both</checksum-level></general>
 <commands><download-only/></commands></flashtool-config>"#,
         xml(da),
@@ -675,23 +683,8 @@ pub fn research_storage_summary(desktop_dir: Option<&Path>, chinese: bool) -> Op
 
 pub fn summarize_v5_scatter_storage(scatter_text: &str, chinese: bool) -> String {
     let mut active: Vec<String> = Vec::new();
-    for partition in scatter_text.split("- partition_index:").skip(1) {
-        let field = |name: &str| {
-            partition.lines().find_map(|line| {
-                let (key, value) = line.trim().split_once(':')?;
-                (key == name).then(|| value.trim().trim_matches(['"', '\'']))
-            })
-        };
-        if field("is_download").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
-            continue;
-        }
-        let Some(file_name) = field("file_name") else {
-            continue;
-        };
-        if file_name.is_empty() || file_name.eq_ignore_ascii_case("NONE") {
-            continue;
-        }
-        if let Some(name) = field("partition_name") {
+    for (partition, _) in active_scatter_partitions(scatter_text) {
+        if let Some(name) = scatter_partition_field(partition, "partition_name") {
             let lower = name.to_ascii_lowercase();
             if (lower == "userdata" || lower == "metadata")
                 && !active.iter().any(|item| item.eq_ignore_ascii_case(name))
@@ -815,4 +808,51 @@ pub fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<Pa
     let staged = runtime.join("CmdDloader.exe");
     fs::copy(exe, &staged).map_err(|error| error.to_string())?;
     Ok(staged)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{rewrite_v6_port, v5_config, validate_v6};
+    use std::path::Path;
+
+    #[test]
+    fn v5_config_handles_explicit_and_auto_port() {
+        let explicit = v5_config(
+            "MT6765",
+            "EMMC",
+            "COM9",
+            Path::new("scatter.txt"),
+            Path::new("da.bin"),
+            None,
+        );
+        assert!(explicit.contains(r#"power="AutoDetect" com-port="COM9" brom_timeout_ms="60000""#));
+
+        let auto = v5_config(
+            "MT6765",
+            "EMMC",
+            "",
+            Path::new("scatter.txt"),
+            Path::new("da.bin"),
+            None,
+        );
+        assert!(!auto.contains("com-port="));
+        assert!(auto.contains(r#"power="AutoDetect" brom_timeout_ms="60000""#));
+    }
+
+    #[test]
+    fn v6_port_rewrite_and_validation_allow_auto_empty_port() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<cflashtool-config version="2.0">
+  <general>
+    <connect-args com_port_name="COM5"/>
+  </general>
+  <commands>
+    <WRITE-PARTITIONS/>
+  </commands>
+</cflashtool-config>"#;
+        let rewritten = rewrite_v6_port(xml, "").unwrap();
+        assert!(rewritten.contains(r#"com_port_name="""#));
+        assert!(validate_v6(&rewritten, "").is_ok());
+        assert!(validate_v6(&rewritten, "COM3").is_err());
+    }
 }

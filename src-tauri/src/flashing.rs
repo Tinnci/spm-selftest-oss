@@ -84,20 +84,7 @@ async fn run_fastboot(
         command.output().await
     }
     .map_err(|err| format!("Failed to start Fastboot: {err}"))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-    .trim()
-    .to_owned();
-    if output.status.success() {
-        Ok(text)
-    } else if text.is_empty() {
-        Err(format!("Fastboot exited with {}", output.status))
-    } else {
-        Err(text)
-    }
+    spm_selftest::cmd_util::format_command_output(&output, "Fastboot")
 }
 
 async fn read_fastboot(path: &Path, args: &[&str]) -> Result<String, String> {

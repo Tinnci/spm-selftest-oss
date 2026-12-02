@@ -275,6 +275,19 @@ export function DirectFlashDialog({
       setCachedMatch(null);
       setStatus("");
       setCapturedSerial(null);
+      const lookupCachedMatch = async (source: string, reqToken: number) => {
+        if (!desktop()) return;
+        const matched = await findCachedFirmwareForSource(source).catch(
+          () => null,
+        );
+        if (
+          reqToken === inspectTokenRef.current &&
+          matched &&
+          (matched.download || matched.extracted)
+        ) {
+          setCachedMatch(matched);
+        }
+      };
       try {
         const route = desktop()
           ? await routeFirmwarePath(trimmed).catch(() => undefined)
@@ -284,34 +297,14 @@ export function DirectFlashDialog({
           setResolved(null);
           setRemoteRoute(route);
           setRecentPaths(saveRecentPath(trimmed));
-          if (desktop()) {
-            const matched = await findCachedFirmwareForSource(trimmed).catch(
-              () => null,
-            );
-            if (
-              token === inspectTokenRef.current &&
-              matched &&
-              (matched.download || matched.extracted)
-            ) {
-              setCachedMatch(matched);
-            }
-          }
+          await lookupCachedMatch(trimmed, token);
           return;
         }
         const info = await resolveFirmwareVersion(trimmed, selectedCandidate);
         if (token !== inspectTokenRef.current) return;
         setResolved(info);
-        if (desktop() && info.isArchive) {
-          const matched = await findCachedFirmwareForSource(trimmed).catch(
-            () => null,
-          );
-          if (
-            token === inspectTokenRef.current &&
-            matched &&
-            (matched.download || matched.extracted)
-          ) {
-            setCachedMatch(matched);
-          }
+        if (info.isArchive) {
+          await lookupCachedMatch(trimmed, token);
         }
         const nextCandidate = selectedCandidate ?? info.selectedFile ?? "";
         setCandidate(nextCandidate);
@@ -460,18 +453,11 @@ export function DirectFlashDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toolsRevision]);
 
-  async function handleScanTools() {
+  async function runToolUpdate(action: () => Promise<string>) {
     setScanningTools(true);
     setStatus("");
     try {
-      const result = await scanFlashTools();
-      setStatus(
-        t("flashTools.scanDone", {
-          count: result.found.length,
-          saved: result.saved.length,
-          method: result.method,
-        }),
-      );
+      setStatus(await action());
       if (path.trim()) {
         await inspect(path, candidate || undefined);
       }
@@ -486,32 +472,28 @@ export function DirectFlashDialog({
     }
   }
 
+  async function handleScanTools() {
+    await runToolUpdate(async () => {
+      const result = await scanFlashTools();
+      return t("flashTools.scanDone", {
+        count: result.found.length,
+        saved: result.saved.length,
+        method: result.method,
+      });
+    });
+  }
+
   async function handleBrowseTool(pickType: "tool" | "folder") {
     const picked = await pickFlashPath(pickType);
     if (!picked) return;
-    setScanningTools(true);
-    setStatus("");
-    try {
+    await runToolUpdate(async () => {
       const result = await configureFlashToolPath(picked);
-      setStatus(
-        t("flashTools.configured", {
-          tools: result.matched
-            .map((kind) => t(`flashTools.kind.${kind}`))
-            .join(", "),
-        }),
-      );
-      if (path.trim()) {
-        await inspect(path, candidate || undefined);
-      }
-    } catch (error) {
-      setStatus(
-        localizeFlashText(
-          error instanceof Error ? error.message : String(error),
-        ),
-      );
-    } finally {
-      setScanningTools(false);
-    }
+      return t("flashTools.configured", {
+        tools: result.matched
+          .map((kind) => t(`flashTools.kind.${kind}`))
+          .join(", "),
+      });
+    });
   }
 
   async function handlePasteLink() {

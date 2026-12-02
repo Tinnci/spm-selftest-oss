@@ -21,24 +21,7 @@ pub fn run_capture(program: &Path, args: &[&OsStr]) -> Result<String, String> {
     let output = cmd
         .output()
         .map_err(|error| format!("Failed to start {}: {error}", program.display()))?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-    .trim()
-    .to_owned();
-    if output.status.success() {
-        Ok(text)
-    } else if text.is_empty() {
-        Err(format!(
-            "{} exited with {}",
-            program.display(),
-            output.status
-        ))
-    } else {
-        Err(text)
-    }
+    crate::cmd_util::format_command_output(&output, &program.display().to_string())
 }
 
 pub fn adb_vendor_sync(adb: &Path, serial: &str) -> Result<String, String> {

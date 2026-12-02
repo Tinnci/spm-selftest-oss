@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use serde::Deserialize;
 use spm_selftest::flash_core::{
     self, BatchTargetSpec, CacheEntry, CachedFirmwareMatch, ComPortInfo, DirectFlashBatchOptions,
@@ -299,24 +301,26 @@ fn engine_label(engine: FlashEngine) -> &'static str {
     }
 }
 
-#[tauri::command]
-pub async fn flash_execute_version(
-    app: AppHandle,
-    request: DirectFlashCommandRequest,
-    progress: Channel<FlashProgressEvent>,
-) -> Result<Option<DirectFlashResult>, String> {
-    let guard = super::flashing::FLASH
-        .try_lock()
-        .map_err(|_| "A device operation is already running.")?;
+struct FlashCommandContext {
+    desktop: Option<PathBuf>,
+    cache_root: PathBuf,
+    resolved: flash_core::ResolvedFirmware,
+    engine: FlashEngine,
+    file_label: String,
+}
 
+async fn resolve_flash_command_context(
+    app: &AppHandle,
+    path: &str,
+    candidate: Option<&str>,
+) -> Result<FlashCommandContext, String> {
     let desktop = app.path().desktop_dir().ok();
     let cache_root = app
         .path()
         .app_cache_dir()
         .map_err(|error| error.to_string())?;
-
-    let path_for_resolve = request.path.clone();
-    let candidate_for_resolve = request.candidate.clone();
+    let path_for_resolve = path.to_owned();
+    let candidate_for_resolve = candidate.map(str::to_owned);
     let desktop_for_resolve = desktop.clone();
     let resolved = tauri::async_runtime::spawn_blocking(move || {
         flash_core::resolve_version(
@@ -336,11 +340,36 @@ pub async fn flash_execute_version(
             .engine_hint
             .unwrap_or_else(|| "Required flashing tool is not installed.".into()));
     }
-
     let file_label = resolved
         .selected_file
         .clone()
-        .unwrap_or_else(|| request.path.clone());
+        .unwrap_or_else(|| path.to_owned());
+    Ok(FlashCommandContext {
+        desktop,
+        cache_root,
+        resolved,
+        engine,
+        file_label,
+    })
+}
+
+#[tauri::command]
+pub async fn flash_execute_version(
+    app: AppHandle,
+    request: DirectFlashCommandRequest,
+    progress: Channel<FlashProgressEvent>,
+) -> Result<Option<DirectFlashResult>, String> {
+    let guard = super::flashing::FLASH
+        .try_lock()
+        .map_err(|_| "A device operation is already running.")?;
+
+    let FlashCommandContext {
+        desktop,
+        cache_root,
+        resolved,
+        engine,
+        file_label,
+    } = resolve_flash_command_context(&app, &request.path, request.candidate.as_deref()).await?;
     let target_label = if let Some(port) = request.port {
         format!("COM{port}")
     } else if let Some(serial) = request.fastboot_serial.as_deref().filter(|s| !s.is_empty()) {
@@ -477,38 +506,13 @@ pub async fn flash_execute_batch(
         return Err("Select at least one target device to run a batch flash.".into());
     }
 
-    let desktop = app.path().desktop_dir().ok();
-    let cache_root = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
-
-    let path_for_resolve = request.path.clone();
-    let candidate_for_resolve = request.candidate.clone();
-    let desktop_for_resolve = desktop.clone();
-    let resolved = tauri::async_runtime::spawn_blocking(move || {
-        flash_core::resolve_version(
-            &path_for_resolve,
-            candidate_for_resolve.as_deref(),
-            desktop_for_resolve.as_deref(),
-        )
-    })
-    .await
-    .map_err(|error| error.to_string())??;
-
-    let engine = resolved.engine.ok_or_else(|| {
-        "Multiple firmware candidates found; select a specific firmware file first.".to_owned()
-    })?;
-    if !resolved.engine_available {
-        return Err(resolved
-            .engine_hint
-            .unwrap_or_else(|| "Required flashing tool is not installed.".into()));
-    }
-
-    let file_label = resolved
-        .selected_file
-        .clone()
-        .unwrap_or_else(|| request.path.clone());
+    let FlashCommandContext {
+        desktop,
+        cache_root,
+        resolved: _,
+        engine,
+        file_label,
+    } = resolve_flash_command_context(&app, &request.path, request.candidate.as_deref()).await?;
     let target_list: Vec<_> = request
         .targets
         .iter()

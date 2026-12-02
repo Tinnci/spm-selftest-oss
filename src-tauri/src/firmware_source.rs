@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Url};
+use tauri::{AppHandle, Manager};
 
 pub mod python_download;
 
@@ -17,13 +17,7 @@ pub fn directory(value: Option<&str>) -> Result<Option<PathBuf>, String> {
         return Ok(None);
     };
     let path = if let Some(smb) = value.strip_prefix("smb://") {
-        let url = Url::parse(&format!("file://{smb}")).map_err(|error| error.to_string())?;
-        if url.host_str().is_none() || url.query().is_some() || url.fragment().is_some() {
-            return Err("Enter an SMB server and share without URL options.".into());
-        }
-        url.to_file_path().map_err(|_| {
-            "Use a Windows UNC path or an absolute path to the mounted SMB share.".to_owned()
-        })?
+        spm_selftest::flash_core::resolve::parse_smb_url_to_path(smb)?
     } else {
         PathBuf::from(value)
     };

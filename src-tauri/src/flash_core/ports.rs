@@ -1,41 +1,64 @@
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use super::types::{ComPortInfo, FlashEngine};
 
+fn com_port_regex() -> &'static regex::Regex {
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(r"\(COM(\d+)\)").expect("static COM pattern"))
+}
+
+pub fn classify_vendor_hint(desc: &str, hardware_ids: &[&str]) -> Option<String> {
+    for id in hardware_ids {
+        let lower = id.to_ascii_lowercase();
+        if lower.contains("vid_0e8d") {
+            return Some("mtk".to_owned());
+        }
+        if lower.contains("vid_1782") {
+            return Some("unisoc".to_owned());
+        }
+    }
+    let lower = desc.to_ascii_lowercase();
+    if lower.contains("sprd") || lower.contains("unisoc") || lower.contains("sci ") {
+        Some("unisoc".to_owned())
+    } else if lower.contains("mediatek")
+        || lower.contains("mtk")
+        || lower.contains("preloader")
+        || lower.contains("da usb vcom")
+    {
+        Some("mtk".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn com_port_from_device_info(
+    friendly_name: &str,
+    hardware_ids: &[&str],
+) -> Option<ComPortInfo> {
+    let captures = com_port_regex().captures(friendly_name)?;
+    let port = captures[1].parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let vendor_hint = classify_vendor_hint(friendly_name, hardware_ids);
+    Some(ComPortInfo {
+        port,
+        name: format!("COM{port}"),
+        description: friendly_name.trim().to_owned(),
+        vendor_hint,
+    })
+}
+
 pub fn parse_pnputil_ports(output: &str) -> Vec<ComPortInfo> {
-    let com_re = regex::Regex::new(r"\(COM(\d+)\)").expect("static COM pattern");
     let mut ports = Vec::new();
     let mut current_desc = String::new();
     let flush = |desc: &str, ports: &mut Vec<ComPortInfo>| {
-        let Some(captures) = com_re.captures(desc) else {
+        let Some(info) = com_port_from_device_info(desc, &[]) else {
             return;
         };
-        let Ok(port) = captures[1].parse::<u16>() else {
-            return;
-        };
-        if port == 0 {
-            return;
-        }
-        let lower = desc.to_ascii_lowercase();
-        let vendor_hint =
-            if lower.contains("sprd") || lower.contains("unisoc") || lower.contains("sci ") {
-                Some("unisoc".to_owned())
-            } else if lower.contains("mediatek")
-                || lower.contains("mtk")
-                || lower.contains("preloader")
-                || lower.contains("da usb vcom")
-            {
-                Some("mtk".to_owned())
-            } else {
-                None
-            };
-        if !ports.iter().any(|existing| existing.port == port) {
-            ports.push(ComPortInfo {
-                port,
-                name: format!("COM{port}"),
-                description: desc.trim().to_owned(),
-                vendor_hint,
-            });
+        if !ports.iter().any(|existing| existing.port == info.port) {
+            ports.push(info);
         }
     };
     for line in output.lines() {
@@ -61,7 +84,7 @@ pub fn parse_pnputil_ports(output: &str) -> Vec<ComPortInfo> {
     ports
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 fn parse_pnputil_bytes(output: &[u8]) -> Vec<ComPortInfo> {
     if let Some((encoding, bom_len)) = encoding_rs::Encoding::for_bom(output) {
         return parse_pnputil_ports(&encoding.decode_without_bom_handling(&output[bom_len..]).0);
@@ -72,43 +95,120 @@ fn parse_pnputil_bytes(output: &[u8]) -> Vec<ComPortInfo> {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn finds_download_ports_in_simplified_chinese_pnputil_output() {
-    let sample = "设备描述:         SPRD U2S Diag (COM28)\r\n\r\n设备描述:         MediaTek PreLoader USB VCOM (COM7)\r\n";
-    let (gbk, _, _) = encoding_rs::GBK.encode(sample);
-    assert!(std::str::from_utf8(&gbk).is_err());
+#[cfg(windows)]
+struct DevInfoSetGuard(windows_sys::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO);
 
-    let ports = parse_pnputil_bytes(&gbk);
-    assert_eq!(ports, parse_pnputil_bytes(sample.as_bytes()));
-    assert_eq!(ports.len(), 2);
-    assert_eq!(ports[0].port, 7);
-    assert!(matches_engine_port(&ports[0], FlashEngine::MtkV6));
-    assert_eq!(ports[1].port, 28);
-    assert!(matches_engine_port(&ports[1], FlashEngine::Unisoc));
+#[cfg(windows)]
+impl Drop for DevInfoSetGuard {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Devices::DeviceAndDriverInstallation::SetupDiDestroyDeviceInfoList(
+                self.0,
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_dev_registry_u16(
+    hdevinfo: windows_sys::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO,
+    dev_info: &windows_sys::Win32::Devices::DeviceAndDriverInstallation::SP_DEVINFO_DATA,
+    property: u32,
+) -> Option<Vec<u16>> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::SetupDiGetDeviceRegistryPropertyW;
+
+    let mut required = 0_u32;
+    unsafe {
+        SetupDiGetDeviceRegistryPropertyW(
+            hdevinfo,
+            dev_info,
+            property,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+            &mut required,
+        );
+    }
+    if required == 0 {
+        return None;
+    }
+    let mut buf = vec![0_u16; (required as usize).div_ceil(2)];
+    let ok = unsafe {
+        SetupDiGetDeviceRegistryPropertyW(
+            hdevinfo,
+            dev_info,
+            property,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut u8,
+            required,
+            &mut required,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let len = (required as usize / 2).min(buf.len());
+    buf.truncate(len);
+    Some(buf)
 }
 
 #[cfg(windows)]
 pub fn list_com_ports() -> Vec<ComPortInfo> {
-    use std::path::PathBuf;
-    use std::process::Stdio;
-
-    let system_root = std::env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let pnputil = system_root.join("System32").join("pnputil.exe");
-    let mut cmd = crate::cmd_util::hidden_std_command(pnputil);
-    cmd.args(["/enum-devices", "/connected", "/class", "Ports"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let Ok(output) = cmd.output() else {
-        return Vec::new();
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DIGCF_PRESENT, GUID_DEVCLASS_PORTS, SP_DEVINFO_DATA, SPDRP_FRIENDLYNAME, SPDRP_HARDWAREID,
+        SetupDiEnumDeviceInfo, SetupDiGetClassDevsW,
     };
-    if !output.status.success() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+
+    let hdevinfo = unsafe {
+        SetupDiGetClassDevsW(
+            &GUID_DEVCLASS_PORTS,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            DIGCF_PRESENT,
+        )
+    };
+    if hdevinfo == INVALID_HANDLE_VALUE as isize {
         return Vec::new();
     }
-    parse_pnputil_bytes(&output.stdout)
+    let guard = DevInfoSetGuard(hdevinfo);
+    let mut ports = Vec::new();
+    let mut index = 0_u32;
+    loop {
+        let mut dev_info = SP_DEVINFO_DATA {
+            cbSize: std::mem::size_of::<SP_DEVINFO_DATA>() as u32,
+            ClassGuid: unsafe { std::mem::zeroed() },
+            DevInst: 0,
+            Reserved: 0,
+        };
+        let ok = unsafe { SetupDiEnumDeviceInfo(guard.0, index, &mut dev_info) };
+        if ok == 0 {
+            break;
+        }
+        index += 1;
+        let Some(friendly_u16) = read_dev_registry_u16(guard.0, &dev_info, SPDRP_FRIENDLYNAME)
+        else {
+            continue;
+        };
+        let end = friendly_u16
+            .iter()
+            .position(|&ch| ch == 0)
+            .unwrap_or(friendly_u16.len());
+        let friendly = String::from_utf16_lossy(&friendly_u16[..end]);
+        let hw_raw = read_dev_registry_u16(guard.0, &dev_info, SPDRP_HARDWAREID)
+            .map(|buf| String::from_utf16_lossy(&buf))
+            .unwrap_or_default();
+        let hw_ids: Vec<&str> = hw_raw.split('\0').filter(|s| !s.is_empty()).collect();
+        if let Some(info) = com_port_from_device_info(&friendly, &hw_ids)
+            && !ports
+                .iter()
+                .any(|existing: &ComPortInfo| existing.port == info.port)
+        {
+            ports.push(info);
+        }
+    }
+    ports.sort_by_key(|item| item.port);
+    ports
 }
 
 #[cfg(not(windows))]
@@ -259,9 +359,8 @@ pub fn wait_for_com_port(
 
     loop {
         let now_nums = list_com_port_numbers();
-        let should_query_pnp = now_nums != last_nums
-            || now_nums.is_empty()
-            || last_pnp.elapsed() >= Duration::from_millis(800);
+        let should_query_pnp =
+            now_nums != last_nums || last_pnp.elapsed() >= Duration::from_millis(500);
 
         if should_query_pnp {
             let current = list_com_ports();
@@ -282,6 +381,51 @@ pub fn wait_for_com_port(
                 timeout,
             ));
         }
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_download_ports_in_simplified_chinese_pnputil_output() {
+        let sample = "设备描述:         SPRD U2S Diag (COM28)\r\n\r\n设备描述:         MediaTek PreLoader USB VCOM (COM7)\r\n";
+        let (gbk, _, _) = encoding_rs::GBK.encode(sample);
+        assert!(std::str::from_utf8(&gbk).is_err());
+
+        let ports = parse_pnputil_bytes(&gbk);
+        assert_eq!(ports, parse_pnputil_bytes(sample.as_bytes()));
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0].port, 7);
+        assert!(matches_engine_port(&ports[0], FlashEngine::MtkV6));
+        assert_eq!(ports[1].port, 28);
+        assert!(matches_engine_port(&ports[1], FlashEngine::Unisoc));
+    }
+
+    #[test]
+    fn classifies_ports_by_hardware_id_and_friendly_name() {
+        let mtk = com_port_from_device_info(
+            "USB Serial Device (COM3)",
+            &[r"USB\VID_0E8D&PID_2000&REV_0100", r"USB\VID_0E8D&PID_2000"],
+        )
+        .unwrap();
+        assert_eq!(mtk.port, 3);
+        assert_eq!(mtk.name, "COM3");
+        assert_eq!(mtk.vendor_hint.as_deref(), Some("mtk"));
+        assert!(matches_engine_port(&mtk, FlashEngine::MtkV5));
+
+        let unisoc =
+            com_port_from_device_info("USB Serial Device (COM11)", &[r"USB\VID_1782&PID_4D00"])
+                .unwrap();
+        assert_eq!(unisoc.port, 11);
+        assert_eq!(unisoc.vendor_hint.as_deref(), Some("unisoc"));
+        assert!(matches_engine_port(&unisoc, FlashEngine::Unisoc));
+
+        let fallback =
+            com_port_from_device_info("MediaTek DA USB VCOM (Android) (COM14)", &[]).unwrap();
+        assert_eq!(fallback.port, 14);
+        assert_eq!(fallback.vendor_hint.as_deref(), Some("mtk"));
     }
 }

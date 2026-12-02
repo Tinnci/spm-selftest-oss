@@ -36,116 +36,133 @@ fn run_probe_capture(program: &Path, args: &[&OsStr]) -> Result<String, String> 
 
 use crate::device_probe::{parse_fastboot_devices, parse_fastboot_var};
 
-fn collect_raw_targets() -> Vec<RawTarget> {
-    let mut raw = Vec::new();
-    if let Some(adb) = resolve_adb()
-        && let Ok(out) = run_probe_capture(&adb, &[OsStr::new("devices"), OsStr::new("-l")])
-    {
-        for dev in self_test::parse_adb_devices(&out) {
-            if !is_token(&dev.serial) {
-                continue;
-            }
-            if dev.state != "device" {
-                raw.push(RawTarget::Adb {
-                    serial: dev.serial,
-                    state: dev.state,
-                    model: (!dev.model.trim().is_empty()).then(|| dev.model.trim().to_owned()),
-                    product: (!dev.product.trim().is_empty())
-                        .then(|| dev.product.trim().to_owned()),
-                    device: (!dev.device.trim().is_empty()).then(|| dev.device.trim().to_owned()),
-                    soc_vendor: None,
-                    soc_model: None,
-                });
-                continue;
-            }
-            let mut model = (!dev.model.trim().is_empty()).then(|| dev.model.trim().to_owned());
-            let mut product =
-                (!dev.product.trim().is_empty()).then(|| dev.product.trim().to_owned());
-            let mut device = (!dev.device.trim().is_empty()).then(|| dev.device.trim().to_owned());
-            let mut soc_vendor = None;
-            let mut soc_model = None;
-            if let Ok(props_raw) = run_probe_capture(
-                &adb,
-                &[
-                    OsStr::new("-s"),
-                    OsStr::new(&dev.serial),
-                    OsStr::new("shell"),
-                    OsStr::new("getprop"),
-                ],
-            ) {
-                let props = self_test::parse_getprop_map(&props_raw);
-                let (vendor, chip) = soc::from_props(&props);
-                if !vendor.is_empty() && vendor != soc::UNKNOWN {
-                    soc_vendor = Some(vendor);
-                }
-                if !chip.is_empty() {
-                    soc_model = Some(chip);
-                }
-                if model.is_none() {
-                    model = props
-                        .get("ro.product.model")
-                        .map(|v| v.trim().to_owned())
-                        .filter(|v| !v.is_empty());
-                }
-                if product.is_none() {
-                    product = props
-                        .get("ro.product.name")
-                        .map(|v| v.trim().to_owned())
-                        .filter(|v| !v.is_empty());
-                }
-                if device.is_none() {
-                    device = props
-                        .get("ro.product.device")
-                        .map(|v| v.trim().to_owned())
-                        .filter(|v| !v.is_empty());
-                }
-            }
-            raw.push(RawTarget::Adb {
+fn collect_adb_targets() -> Vec<RawTarget> {
+    let mut out_targets = Vec::new();
+    let Some(adb) = resolve_adb() else {
+        return out_targets;
+    };
+    let Ok(out) = run_probe_capture(&adb, &[OsStr::new("devices"), OsStr::new("-l")]) else {
+        return out_targets;
+    };
+    for dev in self_test::parse_adb_devices(&out) {
+        if !is_token(&dev.serial) {
+            continue;
+        }
+        if dev.state != "device" {
+            out_targets.push(RawTarget::Adb {
                 serial: dev.serial,
                 state: dev.state,
-                model,
-                product,
-                device,
-                soc_vendor,
-                soc_model,
+                model: (!dev.model.trim().is_empty()).then(|| dev.model.trim().to_owned()),
+                product: (!dev.product.trim().is_empty()).then(|| dev.product.trim().to_owned()),
+                device: (!dev.device.trim().is_empty()).then(|| dev.device.trim().to_owned()),
+                soc_vendor: None,
+                soc_model: None,
             });
+            continue;
         }
-    }
-
-    if let Ok(fastboot) = resolve_fastboot()
-        && let Ok(out) = run_probe_capture(&fastboot, &[OsStr::new("devices")])
-    {
-        for serial in parse_fastboot_devices(&out) {
-            let get_var = |name: &str| -> Option<String> {
-                run_probe_capture(
-                    &fastboot,
-                    &[
-                        OsStr::new("-s"),
-                        OsStr::new(&serial),
-                        OsStr::new("getvar"),
-                        OsStr::new(name),
-                    ],
-                )
-                .ok()
-                .and_then(|raw_var| parse_fastboot_var(&raw_var, name).map(str::to_owned))
-            };
-            let product = get_var("product");
-            let unlocked = get_var("unlocked").map(|v| v == "yes");
-            let userspace = get_var("is-userspace").map(|v| v == "yes");
-            raw.push(RawTarget::Fastboot {
-                serial,
-                product,
-                unlocked,
-                userspace,
-            });
+        let mut model = (!dev.model.trim().is_empty()).then(|| dev.model.trim().to_owned());
+        let mut product = (!dev.product.trim().is_empty()).then(|| dev.product.trim().to_owned());
+        let mut device = (!dev.device.trim().is_empty()).then(|| dev.device.trim().to_owned());
+        let mut soc_vendor = None;
+        let mut soc_model = None;
+        if let Ok(props_raw) = run_probe_capture(
+            &adb,
+            &[
+                OsStr::new("-s"),
+                OsStr::new(&dev.serial),
+                OsStr::new("shell"),
+                OsStr::new("getprop"),
+            ],
+        ) {
+            let props = self_test::parse_getprop_map(&props_raw);
+            let (vendor, chip) = soc::from_props(&props);
+            if !vendor.is_empty() && vendor != soc::UNKNOWN {
+                soc_vendor = Some(vendor);
+            }
+            if !chip.is_empty() {
+                soc_model = Some(chip);
+            }
+            if model.is_none() {
+                model = props
+                    .get("ro.product.model")
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty());
+            }
+            if product.is_none() {
+                product = props
+                    .get("ro.product.name")
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty());
+            }
+            if device.is_none() {
+                device = props
+                    .get("ro.product.device")
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty());
+            }
         }
+        out_targets.push(RawTarget::Adb {
+            serial: dev.serial,
+            state: dev.state,
+            model,
+            product,
+            device,
+            soc_vendor,
+            soc_model,
+        });
     }
+    out_targets
+}
 
-    for port in list_com_ports() {
-        raw.push(RawTarget::ComPort(port));
+fn collect_fastboot_targets() -> Vec<RawTarget> {
+    let mut out_targets = Vec::new();
+    let Ok(fastboot) = resolve_fastboot() else {
+        return out_targets;
+    };
+    let Ok(out) = run_probe_capture(&fastboot, &[OsStr::new("devices")]) else {
+        return out_targets;
+    };
+    for serial in parse_fastboot_devices(&out) {
+        let get_var = |name: &str| -> Option<String> {
+            run_probe_capture(
+                &fastboot,
+                &[
+                    OsStr::new("-s"),
+                    OsStr::new(&serial),
+                    OsStr::new("getvar"),
+                    OsStr::new(name),
+                ],
+            )
+            .ok()
+            .and_then(|raw_var| parse_fastboot_var(&raw_var, name).map(str::to_owned))
+        };
+        let product = get_var("product");
+        let unlocked = get_var("unlocked").map(|v| v == "yes");
+        let userspace = get_var("is-userspace").map(|v| v == "yes");
+        out_targets.push(RawTarget::Fastboot {
+            serial,
+            product,
+            unlocked,
+            userspace,
+        });
     }
+    out_targets
+}
 
-    raw
+fn collect_raw_targets() -> Vec<RawTarget> {
+    std::thread::scope(|scope| {
+        let adb_handle = scope.spawn(collect_adb_targets);
+        let fastboot_handle = scope.spawn(collect_fastboot_targets);
+        let com_ports: Vec<RawTarget> = list_com_ports()
+            .into_iter()
+            .map(RawTarget::ComPort)
+            .collect();
+
+        let mut raw = adb_handle.join().unwrap_or_default();
+        raw.extend(fastboot_handle.join().unwrap_or_default());
+        raw.extend(com_ports);
+        raw
+    })
 }
 
 fn required_mode_for(firmware: Option<&ResolvedFirmware>) -> Option<DeviceMode> {

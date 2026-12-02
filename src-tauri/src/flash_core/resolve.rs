@@ -73,6 +73,16 @@ fn extract_path_candidate(raw: &str) -> String {
     stripped.to_owned()
 }
 
+pub fn parse_smb_url_to_path(smb: &str) -> Result<PathBuf, String> {
+    let url = Url::parse(&format!("file://{smb}")).map_err(|error| error.to_string())?;
+    if url.host_str().is_none() || url.query().is_some() || url.fragment().is_some() {
+        return Err("Enter an SMB server and share without URL options.".into());
+    }
+    url.to_file_path().map_err(|_| {
+        "Use a Windows UNC path or an absolute path to the mounted SMB share.".to_owned()
+    })
+}
+
 pub fn normalize_path(raw: &str) -> Result<PathBuf, String> {
     let candidate = extract_path_candidate(raw);
     let trimmed = candidate.trim();
@@ -80,13 +90,7 @@ pub fn normalize_path(raw: &str) -> Result<PathBuf, String> {
         return Err("Enter a firmware file, folder, or archive path.".into());
     }
     let path = if let Some(smb) = trimmed.strip_prefix("smb://") {
-        let url = Url::parse(&format!("file://{smb}")).map_err(|error| error.to_string())?;
-        if url.host_str().is_none() || url.query().is_some() || url.fragment().is_some() {
-            return Err("Enter an SMB server and share without URL options.".into());
-        }
-        url.to_file_path().map_err(|_| {
-            "Use a Windows UNC path or an absolute path to the mounted SMB share.".to_owned()
-        })?
+        parse_smb_url_to_path(smb)?
     } else if trimmed.starts_with("file://") {
         let url = Url::parse(trimmed).map_err(|error| error.to_string())?;
         url.to_file_path()
@@ -805,6 +809,30 @@ fn build_bundle_resolution(
     })
 }
 
+pub(crate) fn scatter_partition_field<'a>(partition: &'a str, name: &str) -> Option<&'a str> {
+    partition.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key == name).then(|| value.trim().trim_matches(['"', '\'']))
+    })
+}
+
+pub(crate) fn active_scatter_partitions(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.split("- partition_index:")
+        .skip(1)
+        .filter_map(|partition| {
+            if scatter_partition_field(partition, "is_download")
+                .is_some_and(|value| value.eq_ignore_ascii_case("false"))
+            {
+                return None;
+            }
+            let file_name = scatter_partition_field(partition, "file_name")?;
+            if file_name.is_empty() || file_name.eq_ignore_ascii_case("NONE") {
+                return None;
+            }
+            Some((partition, file_name))
+        })
+}
+
 pub fn collect_scatter_images(
     scatter_path: &Path,
     confined_root: Option<&Path>,
@@ -821,22 +849,7 @@ pub fn collect_scatter_images(
             .canonicalize()
             .unwrap_or_else(|_| scatter_path.to_path_buf()),
     ];
-    for partition in text.split("- partition_index:").skip(1) {
-        let field = |name: &str| {
-            partition.lines().find_map(|line| {
-                let (key, value) = line.trim().split_once(':')?;
-                (key == name).then(|| value.trim().trim_matches(['"', '\'']))
-            })
-        };
-        if field("is_download").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
-            continue;
-        }
-        let Some(value) = field("file_name") else {
-            continue;
-        };
-        if value.is_empty() || value.eq_ignore_ascii_case("NONE") {
-            continue;
-        }
+    for (_, value) in active_scatter_partitions(&text) {
         let relative = Path::new(value);
         if relative.is_absolute()
             || value.contains(':')

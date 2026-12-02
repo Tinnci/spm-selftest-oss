@@ -39,24 +39,7 @@ export function useSelfTestShortcuts<T extends string>({
   onSaveMeta: () => Promise<boolean> | void;
   onExportExcel: (id: string) => Promise<void> | void;
 }) {
-  const actionRef = useRef({
-    run: onRun,
-    select: onSelect,
-    clear: onClear,
-    recheck: onRecheck,
-    openCollection: onOpenCollection,
-    selectTab: onSelectTab,
-    toggleShortcuts: onToggleShortcuts,
-    saveMeta: () => {
-      if (metaDirty && !savingMeta) void onSaveMeta();
-    },
-    exportExcel: () => {
-      if (detail) void onExportExcel(detail.id);
-    },
-    metaDirty,
-    visibleTabs,
-  });
-  actionRef.current = {
+  const actions = {
     run: onRun,
     select: onSelect,
     clear: onClear,
@@ -73,6 +56,8 @@ export function useSelfTestShortcuts<T extends string>({
     metaDirty,
     visibleTabs,
   };
+  const actionRef = useRef(actions);
+  actionRef.current = actions;
 
   useEffect(() => {
     if (!active) return;

@@ -180,6 +180,17 @@ impl VendorStreamParser {
         self.reset_reported
     }
 
+    pub fn detected_port(&self) -> Option<&str> {
+        self.detected_port.as_deref()
+    }
+
+    fn format_write_progress(&self, pct: u8) -> String {
+        match &self.current_partition {
+            Some(part) => format!("Writing {part} · {pct}% of this image"),
+            None => format!("Writing firmware · {pct}%"),
+        }
+    }
+
     fn apply_update(
         &mut self,
         stage: FlashStage,
@@ -327,10 +338,7 @@ impl VendorStreamParser {
                 return None;
             }
             self.writes_started = true;
-            let msg = match &self.current_partition {
-                Some(part) => format!("Writing {part} · {pct}% of this image"),
-                None => format!("Writing firmware · {pct}%"),
-            };
+            let msg = self.format_write_progress(pct);
             return Some(self.apply_update(FlashStage::Flashing, msg, Some(pct)));
         }
 
@@ -416,10 +424,7 @@ impl VendorStreamParser {
             if !in_prep {
                 self.writes_started = true;
             }
-            let msg = match &self.current_partition {
-                Some(part) => format!("Writing {part} · {pct}% of this image"),
-                None => format!("Writing firmware · {pct}%"),
-            };
+            let msg = self.format_write_progress(pct);
             return Some(self.apply_update(FlashStage::Flashing, msg, Some(pct)));
         }
 
@@ -487,6 +492,21 @@ impl VendorStreamParser {
         Err(format!(
             "The vendor tool did not confirm a successful download ({status}). Log: {log_display}"
         ))
+    }
+}
+
+pub fn is_vendor_port_search_line(engine: FlashEngine, line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    match engine {
+        FlashEngine::MtkV5 | FlashEngine::MtkV6 => {
+            lower.contains("search usb")
+                || lower.contains("searching usb port")
+                || lower.contains("searching user specified com port")
+        }
+        FlashEngine::Unisoc => {
+            lower.contains("insert device") || lower.contains("waiting for device")
+        }
+        FlashEngine::Fastboot => false,
     }
 }
 
@@ -641,5 +661,42 @@ mod tests {
         assert_eq!(parse_vendor_progress_percent("62%"), Some(62));
         assert_eq!(parse_vendor_progress_percent("Download Flash 150%"), None);
         assert_eq!(parse_vendor_progress_percent("Battery level: 80%"), None);
+    }
+
+    #[test]
+    fn detects_vendor_port_search_lines_and_detected_port() {
+        assert!(super::is_vendor_port_search_line(
+            FlashEngine::MtkV5,
+            "Search usb, timeout set as 120000 ms"
+        ));
+        assert!(super::is_vendor_port_search_line(
+            FlashEngine::MtkV6,
+            "Searching user specified com port COM3"
+        ));
+        assert!(super::is_vendor_port_search_line(
+            FlashEngine::MtkV5,
+            "Searching USB port..."
+        ));
+        assert!(!super::is_vendor_port_search_line(
+            FlashEngine::MtkV5,
+            "Load DA 100%"
+        ));
+        assert!(super::is_vendor_port_search_line(
+            FlashEngine::Unisoc,
+            "Insert Device"
+        ));
+        assert!(super::is_vendor_port_search_line(
+            FlashEngine::Unisoc,
+            "Waiting for device..."
+        ));
+        assert!(!super::is_vendor_port_search_line(
+            FlashEngine::Unisoc,
+            "Loading PAC 50%"
+        ));
+
+        let mut parser = VendorStreamParser::new(FlashEngine::MtkV5);
+        assert_eq!(parser.detected_port(), None);
+        parser.observe("Searching user specified com port COM3");
+        assert_eq!(parser.detected_port(), Some("COM3"));
     }
 }

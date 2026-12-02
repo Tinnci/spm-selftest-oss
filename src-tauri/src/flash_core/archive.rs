@@ -86,26 +86,47 @@ where
         }
     }
 
+    fn copy_zip_entry(
+        entry: &mut impl Read,
+        target: &Path,
+        entry_size: u64,
+        buffer: &mut [u8],
+        is_cancelled: impl Fn() -> bool,
+        mut on_chunk: impl FnMut(u64),
+    ) -> Result<(), String> {
+        let mut out = File::create(target).map_err(|error| error.to_string())?;
+        let _ = out.set_len(entry_size);
+        loop {
+            if is_cancelled() {
+                return Err("Extraction cancelled by user.".into());
+            }
+            let count = entry.read(buffer).map_err(|error| error.to_string())?;
+            if count == 0 {
+                break;
+            }
+            out.write_all(&buffer[..count])
+                .map_err(|error| error.to_string())?;
+            on_chunk(count as u64);
+        }
+        Ok(())
+    }
+
     if jobs.len() <= 1 {
         let mut extracted_bytes = 0_u64;
         let mut buffer = vec![0_u8; 4 * 1024 * 1024];
         for (index, target, entry_size) in jobs {
             let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-            let mut out = File::create(&target).map_err(|error| error.to_string())?;
-            let _ = out.set_len(entry_size);
-            loop {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("Extraction cancelled by user.".into());
-                }
-                let count = entry.read(&mut buffer).map_err(|error| error.to_string())?;
-                if count == 0 {
-                    break;
-                }
-                out.write_all(&buffer[..count])
-                    .map_err(|error| error.to_string())?;
-                extracted_bytes = extracted_bytes.saturating_add(count as u64);
-                on_progress(extracted_bytes, total_bytes);
-            }
+            copy_zip_entry(
+                &mut entry,
+                &target,
+                entry_size,
+                &mut buffer,
+                || cancel.load(Ordering::Relaxed),
+                |chunk| {
+                    extracted_bytes = extracted_bytes.saturating_add(chunk);
+                    on_progress(extracted_bytes, total_bytes);
+                },
+            )?;
         }
         return Ok(());
     }
@@ -144,22 +165,19 @@ where
                         let mut entry = local_archive
                             .by_index(*entry_index)
                             .map_err(|error| error.to_string())?;
-                        let mut out = File::create(target).map_err(|error| error.to_string())?;
-                        let _ = out.set_len(*entry_size);
-                        loop {
-                            if aborted_ref.load(Ordering::Relaxed) || cancel.load(Ordering::Relaxed)
-                            {
-                                return Err("Extraction cancelled by user.".into());
-                            }
-                            let count =
-                                entry.read(&mut buffer).map_err(|error| error.to_string())?;
-                            if count == 0 {
-                                break;
-                            }
-                            out.write_all(&buffer[..count])
-                                .map_err(|error| error.to_string())?;
-                            let _ = tx.send(count as u64);
-                        }
+                        copy_zip_entry(
+                            &mut entry,
+                            target,
+                            *entry_size,
+                            &mut buffer,
+                            || {
+                                aborted_ref.load(Ordering::Relaxed)
+                                    || cancel.load(Ordering::Relaxed)
+                            },
+                            |chunk| {
+                                let _ = tx.send(chunk);
+                            },
+                        )?;
                     }
                     Ok(())
                 })();
