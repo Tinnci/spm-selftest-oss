@@ -10,15 +10,10 @@ import {
   type LogOverview,
 } from "@/api/shell";
 import { desktop } from "@/api/transport";
+import { formatBytes } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
-
-function formatSize(bytes: number): string {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${bytes} B`;
-}
 
 export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
   const { t } = useTranslation();
@@ -87,8 +82,8 @@ export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
       <p className="text-muted-foreground">
         {t("logSettings.summary", {
           count: overview.flashLogCount,
-          flashSize: formatSize(overview.flashLogBytes),
-          appSize: formatSize(overview.appLogBytes),
+          flashSize: formatBytes(overview.flashLogBytes),
+          appSize: formatBytes(overview.appLogBytes),
         })}
       </p>
 

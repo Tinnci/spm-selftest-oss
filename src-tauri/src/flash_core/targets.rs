@@ -54,16 +54,7 @@ fn run_probe_capture(program: &Path, args: &[&OsStr]) -> Result<String, String> 
     }
 }
 
-fn parse_fastboot_var<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
-    raw.lines().find_map(|line| {
-        let line = line.trim();
-        let (key, value) = line
-            .strip_prefix("(bootloader) ")
-            .unwrap_or(line)
-            .split_once(':')?;
-        (key == name).then(|| value.trim())
-    })
-}
+use crate::device_probe::{parse_fastboot_devices, parse_fastboot_var};
 
 fn collect_raw_targets() -> Vec<RawTarget> {
     let mut raw = Vec::new();
@@ -144,20 +135,13 @@ fn collect_raw_targets() -> Vec<RawTarget> {
     if let Ok(fastboot) = resolve_fastboot()
         && let Ok(out) = run_probe_capture(&fastboot, &[OsStr::new("devices")])
     {
-        for line in out.lines() {
-            let mut fields = line.split_whitespace();
-            let Some(serial) = fields.next() else {
-                continue;
-            };
-            if fields.next() != Some("fastboot") || !is_token(serial) {
-                continue;
-            }
+        for serial in parse_fastboot_devices(&out) {
             let get_var = |name: &str| -> Option<String> {
                 run_probe_capture(
                     &fastboot,
                     &[
                         OsStr::new("-s"),
-                        OsStr::new(serial),
+                        OsStr::new(&serial),
                         OsStr::new("getvar"),
                         OsStr::new(name),
                     ],
@@ -169,7 +153,7 @@ fn collect_raw_targets() -> Vec<RawTarget> {
             let unlocked = get_var("unlocked").map(|v| v == "yes");
             let userspace = get_var("is-userspace").map(|v| v == "yes");
             raw.push(RawTarget::Fastboot {
-                serial: serial.to_owned(),
+                serial,
                 product,
                 unlocked,
                 userspace,

@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use spm_selftest::device_probe::{
+    is_token, parse_fastboot_devices, parse_fastboot_var, resolve_adb,
+};
 use spm_selftest::{self_test, soc};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -46,7 +49,7 @@ fn fastboot() -> Result<PathBuf, String> {
 }
 
 fn adb() -> Option<PathBuf> {
-    spm_selftest::flash_core::resolve::resolve_adb()
+    resolve_adb(None)
 }
 
 fn vendor_tool(app: &AppHandle, vendor: &str) -> Option<PathBuf> {
@@ -75,15 +78,6 @@ pub fn launch_flash_vendor(app: AppHandle, vendor: String) -> Result<(), String>
         .spawn()
         .map(|_| ())
         .map_err(|err| err.to_string())
-}
-
-fn is_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && !value.starts_with('-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
 async fn run_fastboot(
@@ -128,30 +122,12 @@ async fn read_fastboot(path: &Path, args: &[&str]) -> Result<String, String> {
 #[tauri::command]
 pub async fn flash_devices() -> Result<Vec<String>, String> {
     let raw = read_fastboot(&fastboot()?, &["devices"]).await?;
-    Ok(raw
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let serial = fields.next()?;
-            (fields.next() == Some("fastboot") && is_token(serial)).then(|| serial.to_owned())
-        })
-        .collect())
-}
-
-fn parse_var<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
-    raw.lines().find_map(|line| {
-        let line = line.trim();
-        let (key, value) = line
-            .strip_prefix("(bootloader) ")
-            .unwrap_or(line)
-            .split_once(':')?;
-        (key == name).then(|| value.trim())
-    })
+    Ok(parse_fastboot_devices(&raw))
 }
 
 async fn get_var(path: &Path, serial: &str, name: &str) -> Result<String, String> {
     let raw = read_fastboot(path, &["-s", serial, "getvar", name]).await?;
-    parse_var(&raw, name)
+    parse_fastboot_var(&raw, name)
         .map(str::to_owned)
         .ok_or_else(|| format!("Device did not report {name}."))
 }
@@ -542,7 +518,7 @@ mod tests {
     #[test]
     fn reads_fastboot_values_and_enforces_device_state() {
         assert_eq!(
-            parse_var("(bootloader) product: demo\nFinished", "product"),
+            parse_fastboot_var("(bootloader) product: demo\nFinished", "product"),
             Some("demo")
         );
         assert!(!is_token("--force"));

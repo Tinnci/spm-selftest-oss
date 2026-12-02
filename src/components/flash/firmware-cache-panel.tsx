@@ -20,7 +20,11 @@ import {
 } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
-import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
+import {
+  compactPath,
+  formatBytes,
+  localizeFlashText,
+} from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -30,15 +34,6 @@ const GIB = 1024 * 1024 * 1024;
 const SIZE_OPTIONS_GB = [10, 20, 50, 100];
 const selectClass =
   "h-8 rounded-md border border-input bg-background px-2 text-xs";
-
-function formatBytes(bytes: number): string {
-  if (bytes >= GIB) return `${(bytes / GIB).toFixed(2)} GB`;
-  const mib = 1024 * 1024;
-  if (bytes >= mib) return `${(bytes / mib).toFixed(1)} MB`;
-  const kib = 1024;
-  if (bytes >= kib) return `${(bytes / kib).toFixed(0)} KB`;
-  return `${bytes} B`;
-}
 
 function formatDuration(ms: number): string {
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;

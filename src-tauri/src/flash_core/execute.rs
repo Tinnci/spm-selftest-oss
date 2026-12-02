@@ -199,25 +199,11 @@ fn probe_adb_boot_and_build(adb: &Path, serial: &str) -> (Option<bool>, Option<S
 
 fn fastboot_devices_sync(fastboot: &Path) -> Result<Vec<String>, String> {
     let raw = run_capture(fastboot, &[OsStr::new("devices")])?;
-    Ok(raw
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            let serial = fields.next()?;
-            (fields.next() == Some("fastboot") && is_token(serial)).then(|| serial.to_owned())
-        })
-        .collect())
+    Ok(crate::device_probe::parse_fastboot_devices(&raw))
 }
 
 fn parse_fastboot_var<'a>(raw: &'a str, name: &str) -> Option<&'a str> {
-    raw.lines().find_map(|line| {
-        let line = line.trim();
-        let (key, value) = line
-            .strip_prefix("(bootloader) ")
-            .unwrap_or(line)
-            .split_once(':')?;
-        (key == name).then(|| value.trim())
-    })
+    crate::device_probe::parse_fastboot_var(raw, name)
 }
 
 fn fastboot_getvar_sync(fastboot: &Path, serial: &str, name: &str) -> Result<String, String> {

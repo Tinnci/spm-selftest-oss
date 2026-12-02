@@ -1,0 +1,818 @@
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use crate::self_test;
+
+use super::resolve::{is_remote_path, resolve_vendor_engine, small_text_file};
+use super::types::{FlashEngine, ResolvedFirmware};
+
+pub fn rewrite_v6_port(config: &str, port: &str) -> Result<String, String> {
+    use quick_xml::{Reader, Writer, XmlVersion, events::Event};
+
+    let mut reader = Reader::from_str(config);
+    let mut writer = Writer::new(Vec::with_capacity(config.len() + 32));
+    let mut saw_connect = false;
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        let next = match event {
+            Event::Start(mut tag) | Event::Empty(mut tag)
+                if tag.name().as_ref() == "connect-args" =>
+            {
+                saw_connect = true;
+                let mut attrs = Vec::new();
+                let mut replaced = false;
+                for attr in tag.attributes() {
+                    let attr = attr.map_err(|error| error.to_string())?;
+                    let key = attr.key.as_ref().to_owned();
+                    let value = if key == "com_port_name" {
+                        replaced = true;
+                        port.to_owned()
+                    } else {
+                        attr.normalized_value(XmlVersion::Implicit1_0)
+                            .map_err(|error| error.to_string())?
+                            .into_owned()
+                    };
+                    attrs.push((key, value));
+                }
+                if !replaced {
+                    attrs.push(("com_port_name".to_owned(), port.to_owned()));
+                }
+                tag.clear_attributes();
+                for (key, value) in &attrs {
+                    tag.push_attribute((key.as_str(), value.as_str()));
+                }
+                if empty {
+                    Event::Empty(tag)
+                } else {
+                    Event::Start(tag)
+                }
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            other => other,
+        };
+        writer
+            .write_event(next)
+            .map_err(|error| error.to_string())?;
+    }
+    if !saw_connect {
+        return Err("V6 configuration is missing <connect-args>.".into());
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+pub fn validate_v6(text: &str, port: &str) -> Result<(), String> {
+    use quick_xml::{Reader, events::Event};
+    let mut xml = Reader::from_str(text);
+    let mut stack = Vec::<String>::new();
+    let mut port_ok = None;
+    let mut writes = 0;
+    let mut commands = 0;
+    let mut reboots = 0;
+    let mut valid_root = false;
+    loop {
+        let event = xml.read_event().map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        match event {
+            Event::Start(e) | Event::Empty(e) => {
+                let name = e.name().as_ref().to_owned();
+                let allowed: &[&str] = match stack.last().map(String::as_str) {
+                    None if !valid_root => &["cflashtool-config"],
+                    Some("cflashtool-config") => &["general", "commands"],
+                    Some("general") => &["connect-args", "runtime-parameter", "log-info"],
+                    Some("connect-args") => &[
+                        "flash-xml",
+                        "auth-file",
+                        "cert-file",
+                        "fmc-file",
+                        "fw-file",
+                        "per-device-cert-file",
+                        "da-file",
+                    ],
+                    Some("commands") => &["WRITE-PARTITIONS", "REBOOT"],
+                    Some("WRITE-PARTITIONS") => &["source-file", "flash_list"],
+                    Some("flash_list") => &["pt"],
+                    _ => &[],
+                };
+                if !allowed.contains(&name.as_str()) {
+                    return Err(
+                        "Use a V6 console XML with WRITE-PARTITIONS and optional REBOOT only."
+                            .into(),
+                    );
+                }
+                if name == "cflashtool-config" {
+                    valid_root = true;
+                }
+                if name == "WRITE-PARTITIONS" {
+                    writes += 1;
+                }
+                if name == "commands" {
+                    commands += 1;
+                }
+                let mut local_file = false;
+                let mut existing_file = false;
+                let mut reboot_version = false;
+                let mut reboot_action = false;
+                for attr in e.attributes() {
+                    let attr = attr.map_err(|error| error.to_string())?;
+                    let value = attr
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map_err(|error| error.to_string())?;
+                    if name == "REBOOT" {
+                        match attr.key.as_ref() {
+                            "version" => {
+                                let version = value.trim();
+                                let decimal = version.strip_prefix(['+', '-']).unwrap_or(version);
+                                reboot_version = decimal.bytes().any(|byte| byte.is_ascii_digit())
+                                    && decimal
+                                        .bytes()
+                                        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                                    && decimal.bytes().filter(|byte| *byte == b'.').count() <= 1;
+                            }
+                            "action" => {
+                                reboot_action = matches!(
+                                    value.as_ref(),
+                                    "DISCONNECT" | "IMMEDIATE" | "WARM-RESET" | "COLD-RESET"
+                                );
+                            }
+                            _ => return Err("Unexpected attribute on V6 REBOOT.".into()),
+                        }
+                    }
+                    if name == "source-file" && attr.key.as_ref() == "file_type" {
+                        local_file = value == "LOCAL_FILE";
+                    }
+                    if name == "source-file" && attr.key.as_ref() == "file_name" {
+                        let source = Path::new(value.as_ref());
+                        existing_file = source.is_absolute() && source.is_file();
+                    }
+                    if name == "connect-args"
+                        && attr.key.as_ref() == "com_port_name"
+                        && port_ok.replace(value.eq_ignore_ascii_case(port)).is_some()
+                    {
+                        return Err("The V6 configuration may select only one COM port.".into());
+                    }
+                }
+                if name == "REBOOT" {
+                    reboots += 1;
+                    if reboots != 1 || !reboot_version || !reboot_action {
+                        return Err("V6 REBOOT requires one command with a decimal version and a supported uppercase action.".into());
+                    }
+                }
+                if name == "source-file" && !(local_file && existing_file) {
+                    return Err("The V6 configuration must use a local source file.".into());
+                }
+                if !empty {
+                    stack.push(name);
+                }
+            }
+            Event::End(_) => {
+                stack.pop().ok_or("Unexpected XML close tag.")?;
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !valid_root || port_ok != Some(true) || writes != 1 || commands != 1 || !stack.is_empty() {
+        return Err("V6 configuration must contain one WRITE-PARTITIONS command and match the chosen COM port.".into());
+    }
+    Ok(())
+}
+
+pub fn v6_reboot(config: &str, enabled: bool) -> Result<String, String> {
+    use quick_xml::{
+        Reader, Writer,
+        events::{BytesStart, Event},
+    };
+
+    let mut reader = Reader::from_str(config);
+    let mut writer = Writer::new(Vec::with_capacity(config.len()));
+    let mut reboot = None;
+    let mut in_commands = false;
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        match &event {
+            Event::Start(tag) if tag.name().as_ref() == "commands" => in_commands = true,
+            Event::Empty(tag) | Event::Start(tag) if tag.name().as_ref() == "REBOOT" => {
+                if !in_commands {
+                    return Err("V6 REBOOT must appear inside <commands>.".into());
+                }
+                if matches!(event, Event::Start(_))
+                    && !reader
+                        .read_text(tag.name())
+                        .map_err(|error| error.to_string())?
+                        .trim()
+                        .is_empty()
+                {
+                    return Err("V6 REBOOT cannot contain content.".into());
+                }
+                if enabled && reboot.replace(tag.to_owned()).is_some() {
+                    return Err("The V6 configuration may contain only one REBOOT command.".into());
+                }
+                continue;
+            }
+            Event::End(tag) if tag.name().as_ref() == "commands" => {
+                in_commands = false;
+                if enabled {
+                    let mut command = reboot.take().unwrap_or_else(|| BytesStart::new("REBOOT"));
+                    if command.attributes().next().is_none() {
+                        command.push_attribute(("version", "1.0"));
+                        command.push_attribute(("action", "WARM-RESET"));
+                    }
+                    writer
+                        .write_event(Event::Empty(command))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            _ => {}
+        }
+        writer
+            .write_event(event)
+            .map_err(|error| error.to_string())?;
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+pub fn v6_effective_reboot_action(xml: &str, enabled: bool) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    let rewritten = v6_reboot(xml, true).ok()?;
+    let mut reader = quick_xml::Reader::from_str(&rewritten);
+    loop {
+        match reader.read_event().ok()? {
+            quick_xml::events::Event::Empty(tag) | quick_xml::events::Event::Start(tag)
+                if tag.name().as_ref() == "REBOOT" =>
+            {
+                for attr in tag.attributes().flatten() {
+                    if attr.key.as_ref() == "action" {
+                        let val = attr
+                            .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            .ok()?;
+                        return Some(val.into_owned());
+                    }
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn resolved_local_package_file(resolved: &ResolvedFirmware) -> Option<PathBuf> {
+    if resolved.is_archive || resolved.is_remote {
+        return None;
+    }
+    if resolved.normalized_path.is_file() {
+        return Some(resolved.normalized_path.clone());
+    }
+    let rel = resolved.selected_file.as_deref()?;
+    Some(resolved.normalized_path.join(rel))
+}
+
+pub fn v6_reboot_action_note(
+    resolved: &ResolvedFirmware,
+    reset: bool,
+    chinese: bool,
+) -> Option<String> {
+    if resolved.engine != Some(FlashEngine::MtkV6) || !reset {
+        return None;
+    }
+    let xml_path = resolved_local_package_file(resolved)?;
+    let xml = small_text_file(&xml_path).ok()?;
+    let action = v6_effective_reboot_action(&xml, true)?;
+    if action == "DISCONNECT" {
+        Some(if chinese {
+            "MTK V6 REBOOT 动作：DISCONNECT（由固件包指定；仅断开连接，不会自动重启）".into()
+        } else {
+            "MTK V6 REBOOT action: DISCONNECT (supplied by package; disconnects without rebooting)"
+                .into()
+        })
+    } else {
+        Some(if chinese {
+            format!("MTK V6 REBOOT 动作：{action}")
+        } else {
+            format!("MTK V6 REBOOT action: {action}")
+        })
+    }
+}
+
+fn rebase_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let relative = path.strip_prefix(from).ok()?;
+    relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+        .then(|| to.join(relative))
+}
+
+pub fn v6_rebase_paths(text: &str, mapping: Option<(&Path, &Path)>) -> Result<String, String> {
+    use quick_xml::{
+        Reader, Writer, XmlVersion,
+        events::{BytesText, Event},
+    };
+    const PATH_FIELDS: &[&str] = &[
+        "flash-xml",
+        "auth-file",
+        "cert-file",
+        "fmc-file",
+        "fw-file",
+        "per-device-cert-file",
+        "da-file",
+    ];
+    let mut reader = Reader::from_str(text);
+    let mut writer = Writer::new(Vec::with_capacity(text.len()));
+    let mut path_text: Option<String> = None;
+    let map = |original: &str| -> Result<String, String> {
+        let trimmed = original.trim();
+        if trimmed.is_empty() {
+            return Ok(original.into());
+        }
+        let path = Path::new(trimmed);
+        if let Some((from, to)) = mapping
+            && let Some(copied) = rebase_path(path, from, to)
+        {
+            if !copied.is_file() {
+                return Err(format!("Missing staged firmware file: {}", path.display()));
+            }
+            return Ok(copied.to_string_lossy().into_owned());
+        }
+        if is_remote_path(path) || trimmed.starts_with("smb://") {
+            return Err(format!(
+                "Remote path in V6 XML could not be mapped locally: {}",
+                path.display()
+            ));
+        }
+        Ok(original.into())
+    };
+
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let empty = matches!(event, Event::Empty(_));
+        let write = match event {
+            Event::Start(mut tag) | Event::Empty(mut tag) => {
+                let name = tag.name();
+                if !empty && PATH_FIELDS.contains(&name.as_ref()) {
+                    path_text = Some(String::new());
+                }
+                if name.as_ref() == "source-file" {
+                    let mut attributes = Vec::new();
+                    for attribute in tag.attributes() {
+                        let attribute = attribute.map_err(|error| error.to_string())?;
+                        let key = attribute.key.as_ref().to_owned();
+                        let original = attribute
+                            .normalized_value(XmlVersion::Implicit1_0)
+                            .map_err(|error| error.to_string())?;
+                        let value = if key == "file_name" {
+                            map(&original)?
+                        } else {
+                            original.into_owned()
+                        };
+                        attributes.push((key, value));
+                    }
+                    tag.clear_attributes();
+                    for (name, value) in &attributes {
+                        tag.push_attribute((name.as_str(), value.as_str()));
+                    }
+                }
+                if empty {
+                    Event::Empty(tag)
+                } else {
+                    Event::Start(tag)
+                }
+            }
+            Event::Text(value) if path_text.is_some() => {
+                if let Some(path) = &mut path_text {
+                    path.push_str(&value.xml_content(XmlVersion::Implicit1_0));
+                }
+                continue;
+            }
+            Event::GeneralRef(reference) if path_text.is_some() => {
+                let raw = format!("&{};", reference.into_inner());
+                if let Some(path) = &mut path_text {
+                    path.push_str(
+                        &quick_xml::escape::unescape(&raw).map_err(|error| error.to_string())?,
+                    );
+                }
+                continue;
+            }
+            Event::CData(value) if path_text.is_some() => {
+                if let Some(path) = &mut path_text {
+                    path.push_str(&value.xml_content(XmlVersion::Implicit1_0));
+                }
+                continue;
+            }
+            Event::End(end) => {
+                if let Some(path) = path_text.take() {
+                    let mapped = map(&path)?;
+                    writer
+                        .write_event(Event::Text(BytesText::new(&mapped)))
+                        .map_err(|error| error.to_string())?;
+                }
+                Event::End(end)
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            other => other,
+        };
+        writer
+            .write_event(write)
+            .map_err(|error| error.to_string())?;
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
+pub fn v5_config(
+    chip: &str,
+    storage: &str,
+    port: &str,
+    scatter: &Path,
+    da: &Path,
+    auth: Option<&Path>,
+) -> String {
+    let xml = |path: &Path| quick_xml::escape::escape(path.to_string_lossy()).into_owned();
+    let auth = auth
+        .map(|path| format!("<authentication>{}</authentication>", xml(path)))
+        .unwrap_or_default();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<flashtool-config version="2.0"><general>
+<chip-name>{chip}</chip-name><storage-type>{storage}</storage-type>
+<download-agent>{}</download-agent><scatter>{}</scatter>{auth}
+<connection type="BromUSB" high-speed="true" power="AutoDetect" com-port="{port}" brom_timeout_ms="60000" da_timeout_ms="60000" />
+<checksum-level>both</checksum-level></general>
+<commands><download-only/></commands></flashtool-config>"#,
+        xml(da),
+        xml(scatter)
+    )
+}
+
+pub fn update_v5_option_ini(original: &[u8], reset: bool) -> Vec<u8> {
+    let desired = if reset {
+        b"true".as_slice()
+    } else {
+        b"false".as_slice()
+    };
+    let mut updated = Vec::with_capacity(original.len() + 48);
+    let mut replaced = false;
+    for line in original.split_inclusive(|byte| *byte == b'\n') {
+        let trimmed = line.trim_ascii();
+        if let Some(equals) = trimmed.iter().position(|byte| *byte == b'=')
+            && trimmed[..equals]
+                .trim_ascii_end()
+                .eq_ignore_ascii_case(b"AutoRebootAfterDL")
+        {
+            if !replaced {
+                let ending: &[u8] = if line.ends_with(b"\r\n") {
+                    b"\r\n"
+                } else if line.ends_with(b"\n") {
+                    b"\n"
+                } else {
+                    b""
+                };
+                updated.extend_from_slice(b"AutoRebootAfterDL=");
+                updated.extend_from_slice(desired);
+                updated.extend_from_slice(ending);
+                replaced = true;
+            }
+            continue;
+        }
+        updated.extend_from_slice(line);
+    }
+    if replaced {
+        return updated;
+    }
+
+    updated.clear();
+    for line in original.split_inclusive(|byte| *byte == b'\n') {
+        updated.extend_from_slice(line);
+        if !replaced && line.trim_ascii().eq_ignore_ascii_case(b"[Download]") {
+            if !line.ends_with(b"\n") {
+                updated.extend_from_slice(b"\r\n");
+            }
+            updated.extend_from_slice(b"AutoRebootAfterDL=");
+            updated.extend_from_slice(desired);
+            updated.extend_from_slice(b"\r\n");
+            replaced = true;
+        }
+    }
+    if replaced {
+        return updated;
+    }
+
+    if !original.is_empty() && !original.ends_with(b"\n") {
+        updated.extend_from_slice(b"\r\n");
+    }
+    updated.extend_from_slice(b"[Download]\r\nAutoRebootAfterDL=");
+    updated.extend_from_slice(desired);
+    updated.extend_from_slice(b"\r\n");
+    updated
+}
+
+pub struct V5OptionIniGuard {
+    path: PathBuf,
+    original: Option<Vec<u8>>,
+}
+
+impl V5OptionIniGuard {
+    pub fn apply(exe: &Path, reset: bool) -> Result<Self, String> {
+        let dir = exe
+            .parent()
+            .ok_or("Missing SP Flash Tool V5 installation directory.")?;
+        let path = dir.join("option.ini");
+        let original = match fs::read(&path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(format!(
+                    "Could not read {} for AutoRebootAfterDL: {error}",
+                    path.display()
+                ));
+            }
+        };
+        let next = update_v5_option_ini(original.as_deref().unwrap_or(b""), reset);
+        fs::write(&path, next).map_err(|error| {
+            format!(
+                "Could not update {} for AutoRebootAfterDL: {error}",
+                path.display()
+            )
+        })?;
+        Ok(Self { path, original })
+    }
+}
+
+impl Drop for V5OptionIniGuard {
+    fn drop(&mut self) {
+        if let Some(bytes) = &self.original {
+            let _ = fs::write(&self.path, bytes);
+        } else {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub fn research_profile(original: &[u8], reset: bool) -> Result<Vec<u8>, String> {
+    let settings = [
+        (b"PowerOff".as_slice(), if reset { b'0' } else { b'1' }),
+        (b"Reset".as_slice(), if reset { b'1' } else { b'0' }),
+        (b"WriteEfuse".as_slice(), b'0'),
+    ];
+    let mut seen = [false; 3];
+    let mut in_options = false;
+    let mut updated = Vec::with_capacity(original.len());
+    for line in original.split_inclusive(|byte| *byte == b'\n') {
+        let text = line.trim_ascii();
+        if text.starts_with(b"[") {
+            in_options = text.eq_ignore_ascii_case(b"[Options]");
+        }
+        if in_options
+            && let Some(equals) = text.iter().position(|byte| *byte == b'=')
+            && let Some((index, &(key, value))) = settings
+                .iter()
+                .enumerate()
+                .find(|(_, (key, _))| text[..equals].trim_ascii_end().eq_ignore_ascii_case(key))
+        {
+            if std::mem::replace(&mut seen[index], true) {
+                return Err("Duplicate setting in the installed ResearchDownload profile.".into());
+            }
+            updated.extend_from_slice(key);
+            updated.extend_from_slice(&[b'=', value, b'\r', b'\n']);
+        } else {
+            updated.extend_from_slice(line);
+        }
+    }
+    if !seen.into_iter().all(|found| found) {
+        return Err(
+            "The installed ResearchDownload profile is missing required device-action settings."
+                .into(),
+        );
+    }
+    Ok(updated)
+}
+
+pub fn summarize_research_storage(original: &[u8], chinese: bool) -> String {
+    let text = String::from_utf8_lossy(original);
+    let mut in_options = false;
+    let mut erase_all = None;
+    let mut repartition = None;
+    let mut active_erase_keys: Vec<String> = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_options = trimmed.eq_ignore_ascii_case("[Options]");
+            continue;
+        }
+        let Some((raw_key, raw_val)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        if in_options {
+            if key.eq_ignore_ascii_case("EraseAll") {
+                erase_all = Some(val.to_owned());
+            } else if key.eq_ignore_ascii_case("Repartition") {
+                repartition = Some(val.to_owned());
+            }
+        }
+        if val == "1" && !key.eq_ignore_ascii_case("EraseAll") {
+            let upper = key.to_ascii_uppercase();
+            if (upper == "USERDATA" || upper.starts_with("ERASE"))
+                && !active_erase_keys
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(key))
+            {
+                active_erase_keys.push(key.to_owned());
+            }
+        }
+    }
+
+    let erase_all_val = erase_all.as_deref().unwrap_or("?");
+    let repartition_val = repartition.as_deref().unwrap_or("?");
+    let may_modify =
+        erase_all_val == "1" || repartition_val == "1" || !active_erase_keys.is_empty();
+
+    if chinese {
+        let mut out = format!("配置摘要：EraseAll={erase_all_val}, Repartition={repartition_val}");
+        if !active_erase_keys.is_empty() {
+            out.push_str(&format!(
+                "，已启用分区/擦除项：{}",
+                active_erase_keys.join(", ")
+            ));
+        }
+        out.push_str(if may_modify {
+            "（可能重新分区或清除用户数据）"
+        } else {
+            "（未启用整片擦除或重分区）"
+        });
+        out
+    } else {
+        let mut out = format!("Profile: EraseAll={erase_all_val}, Repartition={repartition_val}");
+        if !active_erase_keys.is_empty() {
+            out.push_str(&format!(
+                ", active erase/userdata entries: {}",
+                active_erase_keys.join(", ")
+            ));
+        }
+        out.push_str(if may_modify {
+            " (may repartition or erase user data)"
+        } else {
+            " (no full erase or repartition configured)"
+        });
+        out
+    }
+}
+
+pub fn research_storage_summary(desktop_dir: Option<&Path>, chinese: bool) -> Option<String> {
+    let exe = resolve_vendor_engine(FlashEngine::Unisoc, desktop_dir)?;
+    let profile = exe.parent()?.join("Setting").join("ResearchDownload.ini");
+    let bytes = fs::read(profile).ok()?;
+    Some(summarize_research_storage(&bytes, chinese))
+}
+
+pub fn summarize_v5_scatter_storage(scatter_text: &str, chinese: bool) -> String {
+    let mut active: Vec<String> = Vec::new();
+    for partition in scatter_text.split("- partition_index:").skip(1) {
+        let field = |name: &str| {
+            partition.lines().find_map(|line| {
+                let (key, value) = line.trim().split_once(':')?;
+                (key == name).then(|| value.trim().trim_matches(['"', '\'']))
+            })
+        };
+        if field("is_download").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
+            continue;
+        }
+        let Some(file_name) = field("file_name") else {
+            continue;
+        };
+        if file_name.is_empty() || file_name.eq_ignore_ascii_case("NONE") {
+            continue;
+        }
+        if let Some(name) = field("partition_name") {
+            let lower = name.to_ascii_lowercase();
+            if (lower == "userdata" || lower == "metadata")
+                && !active.iter().any(|item| item.eq_ignore_ascii_case(name))
+            {
+                active.push(name.to_owned());
+            }
+        }
+    }
+    if active.is_empty() {
+        if chinese {
+            "存储摘要：MTK V5 Download Only 未启用 userdata/metadata 下载".into()
+        } else {
+            "Storage: MTK V5 Download Only does not enable userdata/metadata".into()
+        }
+    } else if chinese {
+        format!(
+            "存储摘要：MTK V5 Download Only 包含 {}（可能覆盖用户数据）",
+            active.join(", ")
+        )
+    } else {
+        format!(
+            "Storage: MTK V5 Download Only includes {} (may overwrite user data)",
+            active.join(", ")
+        )
+    }
+}
+
+pub fn summarize_v6_xml_storage(xml: &str, chinese: bool) -> String {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut in_flash_list = false;
+    let mut total_pts = 0_usize;
+    let mut active: Vec<String> = Vec::new();
+    while let Ok(event) = reader.read_event() {
+        match event {
+            quick_xml::events::Event::Start(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = true;
+            }
+            quick_xml::events::Event::End(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = false;
+            }
+            quick_xml::events::Event::Empty(tag) | quick_xml::events::Event::Start(tag)
+                if in_flash_list && tag.name().as_ref() == "pt" =>
+            {
+                total_pts += 1;
+                for attr in tag.attributes().flatten() {
+                    if attr.key.as_ref() == "name"
+                        && let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                    {
+                        let name = val.into_owned();
+                        let lower = name.to_ascii_lowercase();
+                        if (lower == "userdata" || lower == "metadata")
+                            && !active.iter().any(|item| item.eq_ignore_ascii_case(&name))
+                        {
+                            active.push(name);
+                        }
+                    }
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !active.is_empty() {
+        if chinese {
+            format!(
+                "存储摘要：MTK V6 WRITE-PARTITIONS 包含 {}（可能覆盖用户数据）",
+                active.join(", ")
+            )
+        } else {
+            format!(
+                "Storage: MTK V6 WRITE-PARTITIONS includes {} (may overwrite user data)",
+                active.join(", ")
+            )
+        }
+    } else if total_pts > 0 {
+        if chinese {
+            "存储摘要：MTK V6 WRITE-PARTITIONS 未列出 userdata/metadata".into()
+        } else {
+            "Storage: MTK V6 WRITE-PARTITIONS does not list userdata/metadata".into()
+        }
+    } else if chinese {
+        "存储摘要：MTK V6 分区列表由 flash-xml 决定（请确认是否包含 userdata）".into()
+    } else {
+        "Storage: MTK V6 partition list comes from flash-xml (verify whether userdata is included)"
+            .into()
+    }
+}
+
+pub fn package_storage_summary(
+    resolved: &ResolvedFirmware,
+    desktop_dir: Option<&Path>,
+    chinese: bool,
+) -> Option<String> {
+    match resolved.engine {
+        Some(FlashEngine::Unisoc) => research_storage_summary(desktop_dir, chinese),
+        Some(FlashEngine::MtkV5) => {
+            let scatter = resolved_local_package_file(resolved)?;
+            let text = small_text_file(&scatter).ok()?;
+            Some(summarize_v5_scatter_storage(&text, chinese))
+        }
+        Some(FlashEngine::MtkV6) => {
+            let xml_path = resolved_local_package_file(resolved)?;
+            let text = small_text_file(&xml_path).ok()?;
+            Some(summarize_v6_xml_storage(&text, chinese))
+        }
+        _ => None,
+    }
+}
+
+pub fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<PathBuf, String> {
+    let source = exe
+        .parent()
+        .ok_or("Missing ResearchDownload installation directory.")?;
+    for folder in ["App", "System", "Setting"] {
+        self_test::copy_tree(&source.join(folder), &runtime.join(folder))
+            .map_err(|error| error.to_string())?;
+    }
+    let profile = runtime.join("Setting/ResearchDownload.ini");
+    let original = fs::read(&profile).map_err(|error| error.to_string())?;
+    fs::write(profile, research_profile(&original, reset)?).map_err(|error| error.to_string())?;
+    let staged = runtime.join("CmdDloader.exe");
+    fs::copy(exe, &staged).map_err(|error| error.to_string())?;
+    Ok(staged)
+}

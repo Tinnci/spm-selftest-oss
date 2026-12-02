@@ -316,3 +316,13 @@ export function formatTransferStats(
   }
   return parts.join(" · ");
 }
+
+export function formatBytes(bytes: number): string {
+  const gib = 1024 * 1024 * 1024;
+  if (bytes >= gib) return `${(bytes / gib).toFixed(2)} GB`;
+  const mib = 1024 * 1024;
+  if (bytes >= mib) return `${(bytes / mib).toFixed(1)} MB`;
+  const kib = 1024;
+  if (bytes >= kib) return `${(bytes / kib).toFixed(0)} KB`;
+  return `${bytes} B`;
+}

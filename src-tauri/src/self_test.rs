@@ -265,7 +265,7 @@ pub struct SelfTestDiff {
 
 #[tauri::command]
 pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
-    let Some(adb) = resolve_adb_path(adb_path.as_deref()) else {
+    let Some(adb) = crate::device_probe::resolve_adb(adb_path.as_deref()) else {
         return SelfTestEnv {
             adb_found: false,
             adb_path: String::new(),
@@ -373,7 +373,7 @@ fn record_with_checks(mut record: SelfTestRecord) -> SelfTestRecord {
 
 #[tauri::command]
 pub async fn self_test_adb_restart(adb_path: Option<String>) -> SelfTestEnv {
-    let Some(adb) = resolve_adb_path(adb_path.as_deref()) else {
+    let Some(adb) = crate::device_probe::resolve_adb(adb_path.as_deref()) else {
         return SelfTestEnv {
             adb_found: false,
             adb_path: String::new(),
@@ -397,8 +397,8 @@ pub async fn self_test_wait_device(
     if serial.is_empty() {
         return Err(SelfTestError::new("invalid_id"));
     }
-    let adb =
-        resolve_adb_path(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
+    let adb = crate::device_probe::resolve_adb(adb_path.as_deref())
+        .ok_or_else(|| SelfTestError::new("adb_missing"))?;
     let timeout = timeout_secs.unwrap_or(30).clamp(1, 600);
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
     loop {
@@ -435,8 +435,8 @@ pub async fn self_test_run(
     if serial.is_empty() {
         return Err(SelfTestError::new("collect_failed"));
     }
-    let adb =
-        resolve_adb_path(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
+    let adb = crate::device_probe::resolve_adb(adb_path.as_deref())
+        .ok_or_else(|| SelfTestError::new("adb_missing"))?;
     let adb_version = run_adb(&adb, &["version"])
         .await
         .unwrap_or_default()
@@ -612,8 +612,8 @@ pub async fn self_test_launcher_layout(
     if serial.is_empty() {
         return Err(SelfTestError::new("collect_failed"));
     }
-    let adb =
-        resolve_adb_path(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
+    let adb = crate::device_probe::resolve_adb(adb_path.as_deref())
+        .ok_or_else(|| SelfTestError::new("adb_missing"))?;
     Ok(collect_launcher_layout(&adb, &serial).await)
 }
 

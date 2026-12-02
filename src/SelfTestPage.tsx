@@ -71,6 +71,7 @@ import { RecordSidebar } from "./components/self-test/record-sidebar";
 import { ShortcutsDialog } from "./components/shortcuts-dialog";
 import { useCopyWithToast } from "./hooks/useCopyWithToast";
 import { useSelfTestCollection } from "./hooks/useSelfTestCollection";
+import { useSelfTestDiffFilters } from "./hooks/useSelfTestDiffFilters";
 import { revealPath } from "./api/shell";
 import { compactPath } from "./selftest/flash-i18n";
 import {
@@ -960,120 +961,28 @@ export function SelfTestPage({
     ? records.find((record) => record.id === compareId)
     : undefined;
 
-  const deferredListFilter = useDeferredValue(listFilter);
-
-  const filteredPackages = useMemo(() => {
-    if (!detail) return [];
-    const q = deferredListFilter.trim().toLowerCase();
-    return q
-      ? detail.packages.filter((p) => p.toLowerCase().includes(q))
-      : detail.packages;
-  }, [detail, deferredListFilter]);
-
-  const filteredFeatures = useMemo(() => {
-    if (!detail) return [];
-    const q = deferredListFilter.trim().toLowerCase();
-    return q
-      ? detail.features.filter((f) => f.toLowerCase().includes(q))
-      : detail.features;
-  }, [detail, deferredListFilter]);
-
-  const compareCandidates = useMemo(() => {
-    const model = detail?.model_code || detail?.fields.model || "";
-    return records
-      .filter((record) => record.id !== detail?.id)
-      .sort((left, right) => {
-        const leftSame = (left.model_code || left.model) === model ? 0 : 1;
-        const rightSame = (right.model_code || right.model) === model ? 0 : 1;
-        if (leftSame !== rightSame) return leftSame - rightSame;
-        return right.collected_at.localeCompare(left.collected_at);
-      });
-  }, [records, detail]);
-
-  const diffCounts = diff
-    ? {
-        fields: diff.field_changes.length,
-        packages: diff.packages_added.length + diff.packages_removed.length,
-        features: diff.features_added.length + diff.features_removed.length,
-        drm: diff.drm_facts_added.length + diff.drm_facts_removed.length,
-      }
-    : { fields: 0, packages: 0, features: 0, drm: 0 };
-  const diffTotal =
-    diffCounts.fields +
-    diffCounts.packages +
-    diffCounts.features +
-    diffCounts.drm;
-
-  const diffTerm = diffFilter.trim().toLowerCase();
-  const shownFieldChanges = useMemo(
-    () =>
-      !diff
-        ? []
-        : !diffTerm
-          ? diff.field_changes
-          : diff.field_changes.filter((c) =>
-              `${t(`selftest.field.${c.key}`)} ${c.key} ${c.left} ${c.right}`
-                .toLowerCase()
-                .includes(diffTerm),
-            ),
-    [diff, diffTerm],
-  );
-  const shownDrmAdded = useMemo(
-    () =>
-      (diff?.drm_facts_added ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
-  const shownDrmRemoved = useMemo(
-    () =>
-      (diff?.drm_facts_removed ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
-  const shownPkgsAdded = useMemo(
-    () =>
-      (diff?.packages_added ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
-  const shownPkgsRemoved = useMemo(
-    () =>
-      (diff?.packages_removed ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
-  const shownFeatsAdded = useMemo(
-    () =>
-      (diff?.features_added ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
-  const shownFeatsRemoved = useMemo(
-    () =>
-      (diff?.features_removed ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
-  const shownPkgsSame = useMemo(
-    () =>
-      (diff?.packages_same ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
-  const shownFeatsSame = useMemo(
-    () =>
-      (diff?.features_same ?? []).filter(
-        (x) => !diffTerm || x.toLowerCase().includes(diffTerm),
-      ),
-    [diff, diffTerm],
-  );
+  const {
+    filteredPackages,
+    filteredFeatures,
+    compareCandidates,
+    diffCounts,
+    diffTotal,
+    shownFieldChanges,
+    shownDrmAdded,
+    shownDrmRemoved,
+    shownPkgsAdded,
+    shownPkgsRemoved,
+    shownFeatsAdded,
+    shownFeatsRemoved,
+    shownPkgsSame,
+    shownFeatsSame,
+  } = useSelfTestDiffFilters({
+    records,
+    detail,
+    diff,
+    listFilter,
+    diffFilter,
+  });
 
   const checkField = (check: SelfTestCheck) => {
     const key = check.params?.field || CHECK_FIELD[check.code];
