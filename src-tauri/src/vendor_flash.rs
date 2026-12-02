@@ -66,6 +66,40 @@ fn scatter_files(scatter: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
     spm_selftest::flash_core::resolve::collect_scatter_images(scatter, Some(root))
 }
 
+fn format_staging_progress(
+    done: u64,
+    total: u64,
+    rate: Option<u64>,
+    eta: Option<u64>,
+    chinese: bool,
+) -> String {
+    let pct = done
+        .saturating_mul(100)
+        .checked_div(total)
+        .map(|r| r.min(100))
+        .unwrap_or(100);
+    let mut parts = vec![if chinese {
+        format!("正在创建临时文件（{pct}%）")
+    } else {
+        format!("Staging temp files ({pct}%)")
+    }];
+    if let Some(rate) = rate.filter(|&r| r > 0) {
+        if rate >= 1024 * 1024 {
+            parts.push(format!("{:.1} MB/s", rate as f64 / (1024.0 * 1024.0)));
+        } else {
+            parts.push(format!("{} KB/s", (rate / 1024).max(1)));
+        }
+    }
+    if let Some(eta) = eta {
+        if eta >= 60 {
+            parts.push(format!("~{}m {}s", eta / 60, eta % 60));
+        } else {
+            parts.push(format!("~{eta}s"));
+        }
+    }
+    parts.join(" · ")
+}
+
 fn package_root(path: &Path, source: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(source) =
         source.filter(|source| path.starts_with(source) && source.parent().is_some())
@@ -197,6 +231,12 @@ pub async fn vendor_flash_run(
             } else {
                 None
             };
+            let stage_progress: firmware_source::SharedStagingProgressFn = {
+                let progress = progress.clone();
+                std::sync::Arc::new(move |done, total, rate, eta| {
+                    let _ = progress.send(format_staging_progress(done, total, rate, eta, chinese));
+                })
+            };
             if firmware_source::needs_staging(&firmware, source.as_deref()) {
                 let root = package_root(&firmware, source.as_deref())?;
                 let scatter = firmware.clone();
@@ -205,25 +245,37 @@ pub async fn vendor_flash_run(
                     tauri::async_runtime::spawn_blocking(move || scatter_files(&scatter, &folder))
                         .await
                         .map_err(|error| error.to_string())??;
-                let staged =
-                    firmware_source::stage_package(&app, &mut staging, root.clone(), Some(inputs))
-                        .await?;
+                let staged = firmware_source::stage_package_with_progress(
+                    &app,
+                    &mut staging,
+                    root.clone(),
+                    Some(inputs),
+                    Some(stage_progress.clone()),
+                )
+                .await?;
                 firmware = firmware_source::rebase(&firmware, &root, &staged)
                     .ok_or("Could not locate the staged scatter file.")?;
                 scatter_files(&firmware, &staged)?;
             }
             let (chip, storage) = scatter_info(&firmware)?;
-            let da =
-                firmware_source::stage_file(&app, &mut staging, da, source.as_deref(), "agent")
-                    .await?;
+            let da = firmware_source::stage_file_with_progress(
+                &app,
+                &mut staging,
+                da,
+                source.as_deref(),
+                "agent",
+                Some(stage_progress.clone()),
+            )
+            .await?;
             let auth = match auth {
                 Some(auth) => Some(
-                    firmware_source::stage_file(
+                    firmware_source::stage_file_with_progress(
                         &app,
                         &mut staging,
                         auth,
                         source.as_deref(),
                         "auth",
+                        Some(stage_progress),
                     )
                     .await?,
                 ),
@@ -254,8 +306,21 @@ pub async fn vendor_flash_run(
                 source.clone()
             };
             let config = if let Some(root) = root {
-                let staged =
-                    firmware_source::stage_package(&app, &mut staging, root.clone(), None).await?;
+                let stage_progress: firmware_source::SharedStagingProgressFn = {
+                    let progress = progress.clone();
+                    std::sync::Arc::new(move |done, total, rate, eta| {
+                        let _ =
+                            progress.send(format_staging_progress(done, total, rate, eta, chinese));
+                    })
+                };
+                let staged = firmware_source::stage_package_with_progress(
+                    &app,
+                    &mut staging,
+                    root.clone(),
+                    None,
+                    Some(stage_progress),
+                )
+                .await?;
                 v6_rebase_paths(&config, Some((&root, &staged)))?
             } else {
                 v6_rebase_paths(&config, None)?
@@ -273,9 +338,21 @@ pub async fn vendor_flash_run(
             (Some(config), summary)
         }
         Vendor::Unisoc => {
-            firmware =
-                firmware_source::stage_file(&app, &mut staging, firmware, source.as_deref(), "pac")
-                    .await?;
+            let stage_progress: firmware_source::SharedStagingProgressFn = {
+                let progress = progress.clone();
+                std::sync::Arc::new(move |done, total, rate, eta| {
+                    let _ = progress.send(format_staging_progress(done, total, rate, eta, chinese));
+                })
+            };
+            firmware = firmware_source::stage_file_with_progress(
+                &app,
+                &mut staging,
+                firmware,
+                source.as_deref(),
+                "pac",
+                Some(stage_progress),
+            )
+            .await?;
             let path = firmware.clone();
             let _ = progress.send(
                 if chinese {

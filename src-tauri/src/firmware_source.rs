@@ -1,8 +1,8 @@
 use std::fs;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Url};
@@ -349,21 +349,44 @@ impl Staging {
         Ok(Self(root))
     }
 
+    #[cfg(test)]
     pub fn copy_file(&self, source: &Path, section: &str) -> Result<PathBuf, String> {
+        self.copy_file_with_progress(source, section, None)
+    }
+
+    pub fn copy_file_with_progress(
+        &self,
+        source: &Path,
+        section: &str,
+        on_progress: Option<StagingProgressFn<'_>>,
+    ) -> Result<PathBuf, String> {
         let path = self
             .0
             .join(section)
             .join(source.file_name().ok_or("Firmware file name is missing.")?);
         fs::create_dir_all(path.parent().ok_or("Missing staging directory.")?)
             .map_err(|error| error.to_string())?;
-        copy_files(&[Transfer::prepare(source.to_path_buf(), path.clone())?])?;
+        copy_files_with_progress(
+            &[Transfer::prepare(source.to_path_buf(), path.clone())?],
+            on_progress,
+        )?;
         Ok(path)
     }
 
+    #[cfg(test)]
     pub fn copy_package(
         &self,
         source: &Path,
         selected: Option<&[PathBuf]>,
+    ) -> Result<PathBuf, String> {
+        self.copy_package_with_progress(source, selected, None)
+    }
+
+    pub fn copy_package_with_progress(
+        &self,
+        source: &Path,
+        selected: Option<&[PathBuf]>,
+        on_progress: Option<StagingProgressFn<'_>>,
     ) -> Result<PathBuf, String> {
         if !source.is_absolute()
             || source.parent().is_none()
@@ -393,7 +416,7 @@ impl Staging {
         } else {
             plan_tree(source, &target, &mut files)?;
         }
-        copy_files(&files)?;
+        copy_files_with_progress(&files, on_progress)?;
         Ok(target)
     }
 }
@@ -408,6 +431,52 @@ struct Transfer {
     source: PathBuf,
     target: PathBuf,
     initial: fs::Metadata,
+}
+
+pub type StagingProgressFn<'a> = &'a (dyn Fn(u64, u64, Option<u64>, Option<u64>) + Send + Sync);
+pub type SharedStagingProgressFn =
+    std::sync::Arc<dyn Fn(u64, u64, Option<u64>, Option<u64>) + Send + Sync>;
+
+struct CopyProgressTracker<'a> {
+    total: u64,
+    done: AtomicU64,
+    started: Instant,
+    last_emit_ms: AtomicU64,
+    on_progress: StagingProgressFn<'a>,
+}
+
+impl<'a> CopyProgressTracker<'a> {
+    fn new(total: u64, on_progress: StagingProgressFn<'a>) -> Self {
+        Self {
+            total,
+            done: AtomicU64::new(0),
+            started: Instant::now(),
+            last_emit_ms: AtomicU64::new(0),
+            on_progress,
+        }
+    }
+
+    fn advance(&self, delta: u64) {
+        let done = self.done.fetch_add(delta, Ordering::Relaxed) + delta;
+        let now_ms = self.started.elapsed().as_millis() as u64;
+        let prev_ms = self.last_emit_ms.load(Ordering::Relaxed);
+        if done < self.total && now_ms.saturating_sub(prev_ms) < 500 {
+            return;
+        }
+        if self
+            .last_emit_ms
+            .compare_exchange(prev_ms, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+            || done >= self.total
+        {
+            let (rate, eta) = spm_selftest::flash_core::staging::compute_transfer_stats(
+                done.min(self.total),
+                self.total,
+                self.started,
+            );
+            (self.on_progress)(done.min(self.total), self.total, rate, eta);
+        }
+    }
 }
 
 impl Transfer {
@@ -449,7 +518,14 @@ impl Transfer {
         })
     }
 
-    fn copy_range(&self, offset: u64, len: u64) -> Result<(), String> {
+    fn copy_range(
+        &self,
+        offset: u64,
+        len: u64,
+        tracker: Option<&CopyProgressTracker<'_>>,
+    ) -> Result<(), String> {
+        use std::io::Write;
+
         let check =
             |error: std::io::Error| format!("Could not stage {}: {error}", self.source.display());
         let mut input = fs::File::open(&self.source).map_err(check)?;
@@ -459,8 +535,23 @@ impl Transfer {
             .map_err(check)?;
         input.seek(SeekFrom::Start(offset)).map_err(check)?;
         output.seek(SeekFrom::Start(offset)).map_err(check)?;
-        let mut input = BufReader::with_capacity(len.min(1024 * 1024) as usize, input.take(len));
-        if std::io::copy(&mut input, &mut output).map_err(check)? != len {
+        let mut remaining = len;
+        let mut copied = 0_u64;
+        let mut buf = vec![0_u8; len.min(1024 * 1024) as usize];
+        while remaining > 0 {
+            let to_read = remaining.min(buf.len() as u64) as usize;
+            let count = input.read(&mut buf[..to_read]).map_err(check)?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buf[..count]).map_err(check)?;
+            copied += count as u64;
+            remaining -= count as u64;
+            if let Some(tracker) = tracker {
+                tracker.advance(count as u64);
+            }
+        }
+        if copied != len {
             return Err(format!(
                 "{} ended during staging. Select the firmware again.",
                 self.source.display()
@@ -484,13 +575,18 @@ impl Transfer {
     }
 }
 
-fn copy_files(files: &[Transfer]) -> Result<(), String> {
+fn copy_files_with_progress(
+    files: &[Transfer],
+    on_progress: Option<StagingProgressFn<'_>>,
+) -> Result<(), String> {
+    let total: u64 = files.iter().map(|file| file.initial.len()).sum();
+    let tracker = on_progress.map(|cb| CopyProgressTracker::new(total, cb));
     let tasks: Vec<_> = files
         .iter()
         .flat_map(|file| file.ranges().map(move |(offset, len)| (file, offset, len)))
         .collect();
     if let [(file, offset, len)] = tasks.as_slice() {
-        file.copy_range(*offset, *len)?;
+        file.copy_range(*offset, *len, tracker.as_ref())?;
     } else if !tasks.is_empty() {
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
@@ -501,7 +597,7 @@ fn copy_files(files: &[Transfer]) -> Result<(), String> {
                     else {
                         break;
                     };
-                    if let Err(error) = file.copy_range(*offset, *len) {
+                    if let Err(error) = file.copy_range(*offset, *len, tracker.as_ref()) {
                         failed.store(true, Ordering::Relaxed);
                         return Err(error);
                     }
@@ -524,6 +620,11 @@ fn copy_files(files: &[Transfer]) -> Result<(), String> {
         })?;
     }
     files.iter().try_for_each(Transfer::verify)
+}
+
+#[cfg(test)]
+fn copy_files(files: &[Transfer]) -> Result<(), String> {
+    copy_files_with_progress(files, None)
 }
 
 fn plan_tree(source: &Path, target: &Path, files: &mut Vec<Transfer>) -> Result<(), String> {
@@ -565,12 +666,24 @@ pub async fn stage_file(
     source: Option<&Path>,
     section: &'static str,
 ) -> Result<PathBuf, String> {
+    stage_file_with_progress(app, staging, path, source, section, None).await
+}
+
+pub async fn stage_file_with_progress(
+    app: &AppHandle,
+    staging: &mut Option<Staging>,
+    path: PathBuf,
+    source: Option<&Path>,
+    section: &'static str,
+    on_progress: Option<SharedStagingProgressFn>,
+) -> Result<PathBuf, String> {
     if !needs_staging(&path, source) {
         return Ok(path);
     }
     let cache = staging.take().map_or_else(|| Staging::new(app), Ok)?;
     let (cache, staged) = tauri::async_runtime::spawn_blocking(move || {
-        let staged = cache.copy_file(&path, section);
+        let cb = on_progress.as_deref().map(|f| f as StagingProgressFn<'_>);
+        let staged = cache.copy_file_with_progress(&path, section, cb);
         (cache, staged)
     })
     .await
@@ -579,15 +692,27 @@ pub async fn stage_file(
     staged
 }
 
+#[allow(dead_code)]
 pub async fn stage_package(
     app: &AppHandle,
     staging: &mut Option<Staging>,
     folder: PathBuf,
     selected: Option<Vec<PathBuf>>,
 ) -> Result<PathBuf, String> {
+    stage_package_with_progress(app, staging, folder, selected, None).await
+}
+
+pub async fn stage_package_with_progress(
+    app: &AppHandle,
+    staging: &mut Option<Staging>,
+    folder: PathBuf,
+    selected: Option<Vec<PathBuf>>,
+    on_progress: Option<SharedStagingProgressFn>,
+) -> Result<PathBuf, String> {
     let cache = staging.take().map_or_else(|| Staging::new(app), Ok)?;
     let (cache, staged) = tauri::async_runtime::spawn_blocking(move || {
-        let staged = cache.copy_package(&folder, selected.as_deref());
+        let cb = on_progress.as_deref().map(|f| f as StagingProgressFn<'_>);
+        let staged = cache.copy_package_with_progress(&folder, selected.as_deref(), cb);
         (cache, staged)
     })
     .await
@@ -686,7 +811,7 @@ mod tests {
 
         let serial_target = staging.0.join("serial.pac");
         let serial = Transfer::prepare(source.clone(), serial_target.clone()).unwrap();
-        serial.copy_range(0, serial.initial.len()).unwrap();
+        serial.copy_range(0, serial.initial.len(), None).unwrap();
         serial.verify().unwrap();
         let target = staging.copy_package(&bundle, None).unwrap();
         let destination = target.join("large.pac");

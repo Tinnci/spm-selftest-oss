@@ -90,9 +90,82 @@ pub fn emit_transfer_event(
     });
 }
 
-pub fn copy_file_with_progress(
+struct StagingProgress {
+    started: Instant,
+    done: u64,
+    total: u64,
+    last_percent: u8,
+    last_tick: Instant,
+}
+
+impl StagingProgress {
+    fn new(total: u64) -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            done: 0,
+            total,
+            last_percent: 255,
+            last_tick: now,
+        }
+    }
+
+    fn advance(
+        &mut self,
+        delta: u64,
+        label: &str,
+        on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+    ) {
+        self.done = self.done.saturating_add(delta);
+        let percent = self
+            .done
+            .saturating_mul(100)
+            .checked_div(self.total)
+            .map(|r| r.min(100) as u8)
+            .unwrap_or(100);
+        if (percent != self.last_percent && (percent.is_multiple_of(5) || percent == 100))
+            || self.last_tick.elapsed() >= Duration::from_millis(500)
+        {
+            self.last_percent = percent;
+            self.last_tick = Instant::now();
+            let (bytes_per_sec, eta_seconds) =
+                compute_transfer_stats(self.done, self.total, self.started);
+            emit_transfer_event(
+                on_progress,
+                FlashStage::Staging,
+                format!("Staging {label} ({percent}%)"),
+                Some(percent),
+                bytes_per_sec,
+                eta_seconds,
+            );
+        }
+    }
+}
+
+fn dir_total_bytes(source: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(source) else {
+        return 0;
+    };
+    let mut total = 0_u64;
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            total = total.saturating_add(dir_total_bytes(&entry.path()));
+        } else if kind.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+fn copy_file_tracked(
     source: &Path,
     dest: &Path,
+    tracker: &mut StagingProgress,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
@@ -108,10 +181,9 @@ pub fn copy_file_with_progress(
     let mut output = File::create(dest)
         .map_err(|error| format!("Could not create {}: {error}", dest.display()))?;
     let _ = output.set_len(total);
-    let mut buffer = vec![0_u8; 4 * 1024 * 1024];
+    let mut buffer = vec![0_u8; 1024 * 1024];
     let mut copied = 0_u64;
-    let mut last_percent = 255_u8;
-    let started = Instant::now();
+    let label = source.display().to_string();
     loop {
         if is_prepare_cancelled() {
             return Err("Staging cancelled by user.".into());
@@ -124,21 +196,7 @@ pub fn copy_file_with_progress(
             .write_all(&buffer[..count])
             .map_err(|error| error.to_string())?;
         copied += count as u64;
-        if let Some(ratio) = copied.saturating_mul(100).checked_div(total) {
-            let percent = ratio.min(100) as u8;
-            if percent != last_percent && (percent.is_multiple_of(5) || percent == 100) {
-                last_percent = percent;
-                let (bytes_per_sec, eta_seconds) = compute_transfer_stats(copied, total, started);
-                emit_transfer_event(
-                    on_progress,
-                    FlashStage::Staging,
-                    format!("Staging {} ({percent}%)", source.display()),
-                    Some(percent),
-                    bytes_per_sec,
-                    eta_seconds,
-                );
-            }
-        }
+        tracker.advance(count as u64, &label, on_progress);
     }
     output.flush().map_err(|error| error.to_string())?;
     let after = fs::metadata(source)
@@ -152,9 +210,20 @@ pub fn copy_file_with_progress(
     Ok(())
 }
 
-pub fn copy_dir_tree(
+pub fn copy_file_with_progress(
     source: &Path,
     dest: &Path,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+) -> Result<(), String> {
+    let total = fs::metadata(source).map(|m| m.len()).unwrap_or(0);
+    let mut tracker = StagingProgress::new(total);
+    copy_file_tracked(source, dest, &mut tracker, on_progress)
+}
+
+fn copy_dir_tree_tracked(
+    source: &Path,
+    dest: &Path,
+    tracker: &mut StagingProgress,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(), String> {
     fs::create_dir_all(dest).map_err(|error| error.to_string())?;
@@ -166,12 +235,21 @@ pub fn copy_dir_tree(
         let src_path = entry.path();
         let dst_path = dest.join(entry.file_name());
         if kind.is_dir() {
-            copy_dir_tree(&src_path, &dst_path, on_progress)?;
+            copy_dir_tree_tracked(&src_path, &dst_path, tracker, on_progress)?;
         } else if kind.is_file() {
-            copy_file_with_progress(&src_path, &dst_path, on_progress)?;
+            copy_file_tracked(&src_path, &dst_path, tracker, on_progress)?;
         }
     }
     Ok(())
+}
+
+pub fn copy_dir_tree(
+    source: &Path,
+    dest: &Path,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+) -> Result<(), String> {
+    let mut tracker = StagingProgress::new(dir_total_bytes(source));
+    copy_dir_tree_tracked(source, dest, &mut tracker, on_progress)
 }
 
 fn extract_with_progress(
@@ -343,4 +421,38 @@ pub fn prepare_local_payload(
     }
 
     Ok(local_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FlashStage, copy_dir_tree};
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn stages_directory_with_overall_progress_and_eta() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("spm-stage-eta-{}-{stamp}", std::process::id()));
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(src.join("nested")).unwrap();
+        fs::write(src.join("one.bin"), vec![1_u8; 4096]).unwrap();
+        fs::write(src.join("nested/two.bin"), vec![2_u8; 8192]).unwrap();
+
+        let mut events = Vec::new();
+        copy_dir_tree(&src, &dst, &mut |event| events.push(event)).unwrap();
+
+        assert!(events.iter().any(|e| e.stage == FlashStage::Staging));
+        assert_eq!(events.last().and_then(|e| e.percent), Some(100));
+        assert_eq!(fs::read(dst.join("one.bin")).unwrap(), vec![1_u8; 4096]);
+        assert_eq!(
+            fs::read(dst.join("nested/two.bin")).unwrap(),
+            vec![2_u8; 8192]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 }

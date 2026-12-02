@@ -3,7 +3,11 @@ import { downloadFirmware, type FirmwareDownloadProgress } from "@/api/flash";
 import { call, formatErrorMessage } from "@/api/transport";
 import { copyText } from "@/api/shell";
 import { t, type Language } from "@/i18n";
-import { formatDownloadPhase, localizeFlashText } from "@/selftest/flash-i18n";
+import {
+  formatDownloadPhase,
+  formatTransferStats,
+  localizeFlashText,
+} from "@/selftest/flash-i18n";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { SettingsGroup } from "@/components/settings-group";
 import { Button } from "@/components/ui/button";
@@ -409,6 +413,13 @@ export function FlashSettings({
         {downloadProgress && (
           <p role="status" className="text-sm">
             {formatDownloadPhase(downloadProgress)}
+            {(() => {
+              const stats = formatTransferStats(
+                downloadProgress.bytesPerSec,
+                downloadProgress.etaSeconds,
+              );
+              return stats ? ` · ${stats}` : "";
+            })()}
           </p>
         )}
         {tools?.catalog && (
