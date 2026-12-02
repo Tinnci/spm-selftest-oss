@@ -90,17 +90,15 @@ fn finds_download_ports_in_simplified_chinese_pnputil_output() {
 
 #[cfg(windows)]
 pub fn list_com_ports() -> Vec<ComPortInfo> {
-    use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let system_root = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let pnputil = system_root.join("System32").join("pnputil.exe");
-    let mut cmd = Command::new(pnputil);
+    let mut cmd = crate::cmd_util::hidden_std_command(pnputil);
     cmd.args(["/enum-devices", "/connected", "/class", "Ports"])
-        .creation_flags(0x0800_0000)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

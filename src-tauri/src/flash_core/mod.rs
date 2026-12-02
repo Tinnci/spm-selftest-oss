@@ -1,15 +1,19 @@
 pub mod archive;
 pub mod cache;
+pub mod device_cmd;
 pub mod execute;
 pub mod history;
+pub mod logs;
 pub mod pac;
 pub mod ports;
 pub mod resolve;
+pub mod staging;
 pub mod targets;
 pub mod tools;
 pub mod types;
 pub mod vendor_config;
 pub mod vendor_parser;
+pub mod vendor_runner;
 
 pub use cache::{CacheEntry, CacheLogEvent, FirmwareCacheConfig, FirmwareCacheOverview};
 pub use execute::{execute_batch, execute_version};

@@ -1,6 +1,8 @@
 pub mod app_log;
 pub mod checks;
+pub mod cmd_util;
 pub mod device_probe;
+pub mod dialog_util;
 pub mod flash_core;
 pub mod review;
 pub mod self_test;

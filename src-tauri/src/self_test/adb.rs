@@ -43,18 +43,10 @@ pub fn resolve_adb_path(custom: Option<&str>) -> Option<PathBuf> {
 }
 
 pub async fn run_adb(adb: &Path, args: &[&str]) -> Result<String, String> {
-    use tokio::process::Command;
-
-    let mut cmd = Command::new(adb);
+    let mut cmd = crate::cmd_util::hidden_tokio_command(adb);
     cmd.args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     let output = tokio::time::timeout(Duration::from_secs(ADB_TIMEOUT_SECS), cmd.output())
         .await

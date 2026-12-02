@@ -10,6 +10,7 @@ import { HighlightText } from "@/components/ui/highlight-text";
 import { SearchInput } from "@/components/ui/search-input";
 import { Spinner } from "@/components/ui/spinner";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
+import { formatIsoTimestamp } from "@/selftest/date";
 
 export type DiffScope = "all" | "fields" | "packages" | "features" | "drm";
 
@@ -19,6 +20,47 @@ type DiffCounts = {
   features: number;
   drm: number;
 };
+
+function DiffMonoList({
+  items,
+  query,
+  onCopy,
+  tone,
+  prefix = "",
+  keyPrefix = "",
+}: {
+  items: string[];
+  query: string;
+  onCopy: (text: string) => void;
+  tone?: "add" | "del";
+  prefix?: string;
+  keyPrefix?: string;
+}) {
+  const itemClass =
+    tone === "add"
+      ? "selftest-diff-add"
+      : tone === "del"
+        ? "selftest-diff-del"
+        : undefined;
+  return (
+    <ul className="selftest-mono-list">
+      {items.map((item) => (
+        <li key={`${keyPrefix}${item}`} className={itemClass}>
+          <button
+            type="button"
+            className="selftest-mono-item"
+            onClick={() => onCopy(item)}
+          >
+            <span>
+              {prefix}
+              <HighlightText text={item} query={query} />
+            </span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function DiffPanel({
   detail,
@@ -125,7 +167,7 @@ export function DiffPanel({
             <option key={r.id} value={r.id}>
               {r.model_code || r.model}
               {r.ota_version ? " · " + r.ota_version : ""} · {r.build} (
-              {r.collected_at.slice(0, 16).replace("T", " ")})
+              {formatIsoTimestamp(r.collected_at, false)})
             </option>
           ))}
         </select>
@@ -357,21 +399,13 @@ export function DiffPanel({
                       count: shownPkgsAdded.length,
                     })}
                   </h4>
-                  <ul className="selftest-mono-list">
-                    {shownPkgsAdded.map((p) => (
-                      <li key={p} className="selftest-diff-add">
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(p)}
-                        >
-                          <span>
-                            + <HighlightText text={p} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <DiffMonoList
+                    items={shownPkgsAdded}
+                    query={diffFilter}
+                    onCopy={(text) => void copyWithToast(text)}
+                    tone="add"
+                    prefix="+ "
+                  />
                 </div>
               ) : null}
 
@@ -383,21 +417,13 @@ export function DiffPanel({
                       count: shownPkgsRemoved.length,
                     })}
                   </h4>
-                  <ul className="selftest-mono-list">
-                    {shownPkgsRemoved.map((p) => (
-                      <li key={p} className="selftest-diff-del">
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(p)}
-                        >
-                          <span>
-                            - <HighlightText text={p} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <DiffMonoList
+                    items={shownPkgsRemoved}
+                    query={diffFilter}
+                    onCopy={(text) => void copyWithToast(text)}
+                    tone="del"
+                    prefix="- "
+                  />
                 </div>
               ) : null}
 
@@ -409,21 +435,13 @@ export function DiffPanel({
                       count: shownFeatsAdded.length,
                     })}
                   </h4>
-                  <ul className="selftest-mono-list">
-                    {shownFeatsAdded.map((f) => (
-                      <li key={f} className="selftest-diff-add">
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(f)}
-                        >
-                          <span>
-                            + <HighlightText text={f} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <DiffMonoList
+                    items={shownFeatsAdded}
+                    query={diffFilter}
+                    onCopy={(text) => void copyWithToast(text)}
+                    tone="add"
+                    prefix="+ "
+                  />
                 </div>
               ) : null}
 
@@ -435,21 +453,13 @@ export function DiffPanel({
                       count: shownFeatsRemoved.length,
                     })}
                   </h4>
-                  <ul className="selftest-mono-list">
-                    {shownFeatsRemoved.map((f) => (
-                      <li key={f} className="selftest-diff-del">
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(f)}
-                        >
-                          <span>
-                            - <HighlightText text={f} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <DiffMonoList
+                    items={shownFeatsRemoved}
+                    query={diffFilter}
+                    onCopy={(text) => void copyWithToast(text)}
+                    tone="del"
+                    prefix="- "
+                  />
                 </div>
               ) : null}
 
@@ -462,21 +472,11 @@ export function DiffPanel({
                       count: shownPkgsSame.length,
                     })}
                   </summary>
-                  <ul className="selftest-mono-list">
-                    {shownPkgsSame.map((entry) => (
-                      <li key={entry}>
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(entry)}
-                        >
-                          <span>
-                            <HighlightText text={entry} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <DiffMonoList
+                    items={shownPkgsSame}
+                    query={diffFilter}
+                    onCopy={(text) => void copyWithToast(text)}
+                  />
                 </details>
               ) : null}
 
@@ -489,21 +489,11 @@ export function DiffPanel({
                       count: shownFeatsSame.length,
                     })}
                   </summary>
-                  <ul className="selftest-mono-list">
-                    {shownFeatsSame.map((entry) => (
-                      <li key={entry}>
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(entry)}
-                        >
-                          <span>
-                            <HighlightText text={entry} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <DiffMonoList
+                    items={shownFeatsSame}
+                    query={diffFilter}
+                    onCopy={(text) => void copyWithToast(text)}
+                  />
                 </details>
               ) : null}
             </div>

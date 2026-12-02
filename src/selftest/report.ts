@@ -1,9 +1,23 @@
 import { t } from "../i18n";
 import type {
+  BackupArchiveSummary,
   SelfTestDiff,
   SelfTestRecord,
   SelfTestSummary,
 } from "../api/self_test";
+
+export function formatBackupImportMessage(res: BackupArchiveSummary): string {
+  return res.overwritten > 0
+    ? t("settings.backupImportedWithOverwrite", {
+        imported: res.imported,
+        overwritten: res.overwritten,
+        skipped: res.skipped,
+      })
+    : t("settings.backupImported", {
+        imported: res.imported,
+        skipped: res.skipped,
+      });
+}
 
 export const FIELD_ORDER = [
   "build",

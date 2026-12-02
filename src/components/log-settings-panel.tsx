@@ -9,11 +9,12 @@ import {
   type LogConfig,
   type LogOverview,
 } from "@/api/shell";
-import { desktop } from "@/api/transport";
+import { desktop, formatErrorMessage } from "@/api/transport";
 import { formatBytes } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
 
 export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
   const { t } = useTranslation();
@@ -25,7 +26,14 @@ export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
     maxFlashLogMb: 50,
     maxAppLogMb: 2,
   });
-  const [busy, setBusy] = useState(false);
+  const formatErr = useCallback(
+    (error: unknown) => {
+      toast.error(formatErrorMessage(error));
+      return "";
+    },
+    [toast],
+  );
+  const { busy, run } = useAsyncAction(formatErr);
 
   const load = useCallback(async () => {
     if (!desktop()) return;
@@ -41,30 +49,20 @@ export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
   }, [load]);
 
   async function handleSave() {
-    setBusy(true);
-    try {
+    await run(async () => {
       const next = await updateLogConfig(draft);
       setOverview(next);
       setDraft(next.config);
       toast.success(t("logSettings.saved"));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   async function handlePrune() {
-    setBusy(true);
-    try {
+    await run(async () => {
       const next = await pruneFlashLogsNow();
       setOverview(next);
       toast.success(t("logSettings.pruned"));
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   const effectiveDisabled = Boolean(disabled) || busy;

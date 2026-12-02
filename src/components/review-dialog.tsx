@@ -37,6 +37,7 @@ import {
   type SelfTestRecord,
 } from "@/api/self_test";
 import { t } from "@/i18n";
+import { formatIsoTimestamp } from "@/selftest/date";
 
 function emptyArtifact(): ArtifactRef {
   return { path: "", sha256: "", note: "", checked: false };
@@ -266,7 +267,7 @@ export function ReviewDialog({
             {plan?.updated_at ? (
               <span>
                 {t("selftest.review.lastReviewed", {
-                  time: plan.updated_at.slice(0, 16).replace("T", " "),
+                  time: formatIsoTimestamp(plan.updated_at, false),
                 })}
               </span>
             ) : (

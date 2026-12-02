@@ -6,7 +6,6 @@ use spm_selftest::flash_core::{
     ToolConfigureResult, ToolScanResult,
 };
 use tauri::{AppHandle, Manager, ipc::Channel};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,63 +95,18 @@ pub async fn flash_discover_targets(
 
 #[tauri::command]
 pub async fn flash_pick_path(app: AppHandle, kind: String) -> Result<Option<String>, String> {
-    let (send, receive) = tokio::sync::oneshot::channel();
-    match kind.as_str() {
-        "folder" => {
-            app.dialog().file().pick_folder(move |folder| {
-                let _ = send.send(
-                    folder
-                        .and_then(|path| path.into_path().ok())
-                        .map(|path| path.to_string_lossy().into_owned()),
-                );
-            });
-        }
-        "da" => {
-            app.dialog()
-                .file()
-                .add_filter("Download Agent", &["bin"])
-                .pick_file(move |file| {
-                    let _ = send.send(
-                        file.and_then(|path| path.into_path().ok())
-                            .map(|path| path.to_string_lossy().into_owned()),
-                    );
-                });
-        }
-        "auth" => {
-            app.dialog()
-                .file()
-                .add_filter("OEM Auth", &["auth"])
-                .pick_file(move |file| {
-                    let _ = send.send(
-                        file.and_then(|path| path.into_path().ok())
-                            .map(|path| path.to_string_lossy().into_owned()),
-                    );
-                });
-        }
-        "tool" => {
-            app.dialog()
-                .file()
-                .add_filter("Flashing tool", &["exe", "lnk"])
-                .pick_file(move |file| {
-                    let _ = send.send(
-                        file.and_then(|path| path.into_path().ok())
-                            .map(|path| path.to_string_lossy().into_owned()),
-                    );
-                });
-        }
-        _ => {
-            app.dialog()
-                .file()
-                .add_filter("Firmware package", &["pac", "zip", "img", "xml", "txt"])
-                .pick_file(move |file| {
-                    let _ = send.send(
-                        file.and_then(|path| path.into_path().ok())
-                            .map(|path| path.to_string_lossy().into_owned()),
-                    );
-                });
-        }
-    }
-    Ok(receive.await.ok().flatten())
+    let picked = if kind == "folder" {
+        spm_selftest::dialog_util::pick_folder(&app, |dialog| dialog).await
+    } else {
+        let (title, exts): (&str, &[&str]) = match kind.as_str() {
+            "da" => ("Download Agent", &["bin"]),
+            "auth" => ("OEM Auth", &["auth"]),
+            "tool" => ("Flashing tool", &["exe", "lnk"]),
+            _ => ("Firmware package", &["pac", "zip", "img", "xml", "txt"]),
+        };
+        spm_selftest::dialog_util::pick_file(&app, |dialog| dialog.add_filter(title, exts)).await
+    };
+    Ok(picked.map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -305,20 +259,17 @@ pub async fn flash_enter_download_mode(
     } else {
         format!("Reboot {serial} into download mode?\n{command}")
     };
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(message)
-        .title(if chinese {
+    if !spm_selftest::dialog_util::confirm_warning(
+        &app,
+        Some(if chinese {
             "确认进入下载模式"
         } else {
             "Enter download mode"
-        })
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |confirmed| {
-            let _ = send.send(confirmed);
-        });
-    if !receive.await.unwrap_or(false) {
+        }),
+        message,
+    )
+    .await
+    {
         return Ok(false);
     }
     spm_selftest::self_test::run_adb(&adb, &args).await?;
@@ -427,20 +378,17 @@ pub async fn flash_execute_version(
         message.push_str(&note);
     }
 
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(message)
-        .title(if request.chinese {
+    if !spm_selftest::dialog_util::confirm_warning(
+        &app,
+        Some(if request.chinese {
             "确认刷写版本"
         } else {
             "Confirm version flash"
-        })
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |confirmed| {
-            let _ = send.send(confirmed);
-        });
-    if !receive.await.unwrap_or(false) {
+        }),
+        message,
+    )
+    .await
+    {
         return Ok(None);
     }
 
@@ -570,20 +518,17 @@ pub async fn flash_execute_batch(
         )
     };
 
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(message)
-        .title(if request.chinese {
+    if !spm_selftest::dialog_util::confirm_warning(
+        &app,
+        Some(if request.chinese {
             "确认批量刷写"
         } else {
             "Confirm batch flash"
-        })
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |confirmed| {
-            let _ = send.send(confirmed);
-        });
-    if !receive.await.unwrap_or(false) {
+        }),
+        message,
+    )
+    .await
+    {
         return Ok(None);
     }
 

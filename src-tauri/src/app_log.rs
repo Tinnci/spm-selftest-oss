@@ -54,20 +54,11 @@ pub struct LogOverview {
 }
 
 pub fn log_config_path() -> Result<PathBuf, String> {
-    let dir = self_test::data_dir().map_err(|error| {
-        error
-            .message
-            .unwrap_or_else(|| format!("Storage error: {}", error.code))
-    })?;
-    Ok(dir.join("log-config.json"))
+    crate::self_test::storage::data_file_path("log-config.json")
 }
 
 pub fn load_log_config_from(path: &Path) -> LogConfig {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<LogConfig>(&bytes).ok())
-        .map(LogConfig::clamped)
-        .unwrap_or_default()
+    crate::self_test::storage::load_json_or_default::<LogConfig>(path).clamped()
 }
 
 pub fn load_log_config() -> LogConfig {
@@ -78,8 +69,7 @@ pub fn load_log_config() -> LogConfig {
 
 pub fn save_log_config_to(path: &Path, config: LogConfig) -> Result<LogConfig, String> {
     let clamped = config.clamped();
-    let json = serde_json::to_vec_pretty(&clamped).map_err(|error| error.to_string())?;
-    self_test::write_atomic(path, &json).map_err(|error| error.message.unwrap_or(error.code))?;
+    crate::self_test::storage::save_json_atomic(path, &clamped)?;
     Ok(clamped)
 }
 

@@ -7,8 +7,8 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use super::{
-    SelfTestError, SelfTestRecord, SelfTestSummary, StoredSelfTestRecord, normalize_record,
-    sanitize_id, summary_of, write_atomic,
+    SelfTestError, SelfTestSummary, StoredSelfTestRecord, normalize_record, sanitize_id,
+    summary_of, write_atomic,
 };
 
 const MAX_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
@@ -62,13 +62,6 @@ fn collect_json_paths(dir: &Path) -> Result<Vec<(String, PathBuf)>, SelfTestErro
     Ok(entries)
 }
 
-fn read_blob_from_dir(blobs_dir: &Path, hash: &str) -> Option<Vec<String>> {
-    let clean = sanitize_id(hash)?;
-    let path = blobs_dir.join(format!("{clean}.json"));
-    let bytes = fs::read(path).ok()?;
-    serde_json::from_slice::<Vec<String>>(&bytes).ok()
-}
-
 fn rebuild_index(root_dir: &Path) -> Result<(), SelfTestError> {
     let records_dir = root_dir.join("records");
     let blobs_dir = root_dir.join("blobs");
@@ -86,41 +79,7 @@ fn rebuild_index(root_dir: &Path) -> Result<(), SelfTestError> {
             if let Ok(bytes) = fs::read(&path)
                 && let Ok(stored) = serde_json::from_slice::<StoredSelfTestRecord>(&bytes)
             {
-                let packages = match &stored.packages_hash {
-                    Some(hash) => read_blob_from_dir(&blobs_dir, hash).unwrap_or(stored.packages),
-                    None => stored.packages,
-                };
-                let features = match &stored.features_hash {
-                    Some(hash) => read_blob_from_dir(&blobs_dir, hash).unwrap_or(stored.features),
-                    None => stored.features,
-                };
-                let mut rec = SelfTestRecord {
-                    id: stored.id,
-                    collected_at: stored.collected_at,
-                    name: stored.name,
-                    serial: stored.serial,
-                    adb_path: stored.adb_path,
-                    adb_version: stored.adb_version,
-                    note: stored.note,
-                    test_type: stored.test_type,
-                    tags: stored.tags,
-                    model_code: stored.model_code,
-                    ota_version: stored.ota_version,
-                    verdict: stored.verdict,
-                    baseline_id: stored.baseline_id,
-                    patch_reference: stored.patch_reference,
-                    patch_valid_days: stored.patch_valid_days,
-                    checks: stored.checks,
-                    fields: stored.fields,
-                    drm_facts: stored.drm_facts,
-                    drm_sections: stored.drm_sections,
-                    packages,
-                    features,
-                    launcher_layout: stored.launcher_layout,
-                    hardware: stored.hardware,
-                    review: stored.review,
-                    artifacts: stored.artifacts,
-                };
+                let mut rec = stored.into_record(&blobs_dir);
                 normalize_record(&mut rec);
                 summaries.push(summary_of(&rec));
             }
@@ -392,6 +351,7 @@ pub fn import_backup_zip(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::self_test::SelfTestRecord;
     use std::collections::BTreeMap;
 
     fn sample_record(id: &str, name: &str) -> SelfTestRecord {

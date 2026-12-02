@@ -1,8 +1,15 @@
-export function localDate(): string {
+export function localDate(daysOffset = 0): string {
   const now = new Date();
+  if (daysOffset !== 0) {
+    now.setDate(now.getDate() + daysOffset);
+  }
   const month = String(now.getMonth() + 1).padStart(2, "0");
   const day = String(now.getDate()).padStart(2, "0");
   return now.getFullYear() + "-" + month + "-" + day;
+}
+
+export function formatIsoTimestamp(iso: string, includeSeconds = true): string {
+  return iso.slice(0, includeSeconds ? 19 : 16).replace("T", " ");
 }
 
 function parseIsoDayUtc(value: string): number | null {

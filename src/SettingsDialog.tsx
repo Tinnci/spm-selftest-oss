@@ -43,6 +43,7 @@ import {
 import { desktop, formatErrorMessage } from "./api/transport";
 import { t, type Language, type LanguagePreference } from "./i18n";
 import { compactPath } from "./selftest/flash-i18n";
+import { formatBackupImportMessage } from "./selftest/report";
 import type { Theme } from "./theme";
 import {
   RECORD_TAGS,
@@ -132,17 +133,7 @@ export function SettingsDialog({
     try {
       const res = await importSelfTestBackup(language, backupOverwrite);
       if (res) {
-        const message =
-          res.overwritten > 0
-            ? t("settings.backupImportedWithOverwrite", {
-                imported: res.imported,
-                overwritten: res.overwritten,
-                skipped: res.skipped,
-              })
-            : t("settings.backupImported", {
-                imported: res.imported,
-                skipped: res.skipped,
-              });
+        const message = formatBackupImportMessage(res);
         setBackupStatus(message);
         toast.success(message, {
           timeout: 5000,

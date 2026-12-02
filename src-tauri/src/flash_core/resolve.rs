@@ -805,11 +805,22 @@ fn build_bundle_resolution(
     })
 }
 
-pub fn validate_scatter_images(scatter_path: &Path) -> Result<(), String> {
+pub fn collect_scatter_images(
+    scatter_path: &Path,
+    confined_root: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
     let parent = scatter_path
         .parent()
         .ok_or("Missing scatter package directory.")?;
+    let canonical_root = confined_root
+        .map(|root| root.canonicalize().map_err(|error| error.to_string()))
+        .transpose()?;
     let text = small_text_file(scatter_path)?;
+    let mut files = vec![
+        scatter_path
+            .canonicalize()
+            .unwrap_or_else(|_| scatter_path.to_path_buf()),
+    ];
     for partition in text.split("- partition_index:").skip(1) {
         let field = |name: &str| {
             partition.lines().find_map(|line| {
@@ -838,15 +849,42 @@ pub fn validate_scatter_images(scatter_path: &Path) -> Result<(), String> {
             ));
         }
         let image = parent.join(relative);
-        let metadata = fs::symlink_metadata(&image)
-            .map_err(|_| format!("Missing scatter partition image: {value}"))?;
-        if !metadata.is_file() || metadata.len() == 0 {
-            return Err(format!(
-                "Scatter partition image must be a non-empty file: {value}"
-            ));
+        if let Some(root) = canonical_root.as_ref() {
+            let resolved = image
+                .canonicalize()
+                .map_err(|error| format!("{}: {error}", image.display()))?;
+            if !resolved.starts_with(root) || !resolved.is_file() {
+                return Err(format!(
+                    "Scatter image is outside the staged package: {value}"
+                ));
+            }
+            if !image
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+            {
+                return Err(format!(
+                    "Scatter partition image must be a non-empty file: {value}"
+                ));
+            }
+            files.push(resolved);
+        } else {
+            let metadata = fs::symlink_metadata(&image)
+                .map_err(|_| format!("Missing scatter partition image: {value}"))?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(format!(
+                    "Scatter partition image must be a non-empty file: {value}"
+                ));
+            }
+            files.push(image);
         }
     }
-    Ok(())
+    files.sort_unstable();
+    files.dedup();
+    Ok(files)
+}
+
+pub fn validate_scatter_images(scatter_path: &Path) -> Result<(), String> {
+    collect_scatter_images(scatter_path, None).map(|_| ())
 }
 
 pub fn validate_fastboot_images(local_root: &Path, images: &[FastbootImage]) -> Result<(), String> {

@@ -19,7 +19,11 @@ import {
 import { revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
-import { formatTransferStats, localizeFlashText } from "@/selftest/flash-i18n";
+import {
+  formatExitCode,
+  formatTransferStats,
+  localizeFlashText,
+} from "@/selftest/flash-i18n";
 import {
   classifyFlashAttempt,
   extractLogPathFromError,
@@ -28,6 +32,55 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+
+function OpenLogButton({ logPath }: { logPath: string | null }) {
+  if (!logPath || !desktop()) return null;
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      onClick={() => void revealPath(logPath)}
+    >
+      <FileText aria-hidden="true" size={14} />
+      {t("directFlash.openLog")}
+    </Button>
+  );
+}
+
+function FailureActions({
+  busy,
+  canFlash,
+  logPath,
+  onRefreshTargets,
+  onRetry,
+}: {
+  busy: boolean;
+  canFlash: boolean;
+  logPath: string | null;
+  onRefreshTargets: () => void;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={busy}
+        onClick={onRefreshTargets}
+      >
+        <RefreshCw aria-hidden="true" size={14} />
+        {t("directFlash.action.refreshPorts")}
+      </Button>
+      {canFlash && (
+        <Button size="sm" onClick={onRetry}>
+          <RotateCcw aria-hidden="true" size={14} />
+          {t("directFlash.action.retry")}
+        </Button>
+      )}
+      <OpenLogButton logPath={logPath} />
+    </div>
+  );
+}
 
 export function CurrentAttemptCard({
   flashing,
@@ -159,10 +212,7 @@ export function CurrentAttemptCard({
           {lastResult && (
             <div className="text-muted-foreground">
               {lastResult.resolvedFile} · Exit{" "}
-              {(() => {
-                const code = lastResult.processExitCode ?? 0;
-                return code < 0 ? `0x${(code >>> 0).toString(16)}` : code;
-              })()}
+              {formatExitCode(lastResult.processExitCode ?? 0)}
             </div>
           )}
           {effectiveLogPath && (
@@ -280,33 +330,13 @@ export function CurrentAttemptCard({
                 })
               : t("directFlash.outcome.portNotDetectedGeneric")}
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={onRefreshTargets}
-            >
-              <RefreshCw aria-hidden="true" size={14} />
-              {t("directFlash.action.refreshPorts")}
-            </Button>
-            {canFlash && (
-              <Button size="sm" onClick={onRetry}>
-                <RotateCcw aria-hidden="true" size={14} />
-                {t("directFlash.action.retry")}
-              </Button>
-            )}
-            {effectiveLogPath && desktop() && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void revealPath(effectiveLogPath)}
-              >
-                <FileText aria-hidden="true" size={14} />
-                {t("directFlash.openLog")}
-              </Button>
-            )}
-          </div>
+          <FailureActions
+            busy={busy}
+            canFlash={canFlash}
+            logPath={effectiveLogPath}
+            onRefreshTargets={onRefreshTargets}
+            onRetry={onRetry}
+          />
         </div>
       )}
 
@@ -336,33 +366,13 @@ export function CurrentAttemptCard({
             )}
             <p>{t("directFlash.outcome.noPartitionsWritten")}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={onRefreshTargets}
-            >
-              <RefreshCw aria-hidden="true" size={14} />
-              {t("directFlash.action.refreshPorts")}
-            </Button>
-            {canFlash && (
-              <Button size="sm" onClick={onRetry}>
-                <RotateCcw aria-hidden="true" size={14} />
-                {t("directFlash.action.retry")}
-              </Button>
-            )}
-            {effectiveLogPath && desktop() && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void revealPath(effectiveLogPath)}
-              >
-                <FileText aria-hidden="true" size={14} />
-                {t("directFlash.openLog")}
-              </Button>
-            )}
-          </div>
+          <FailureActions
+            busy={busy}
+            canFlash={canFlash}
+            logPath={effectiveLogPath}
+            onRefreshTargets={onRefreshTargets}
+            onRetry={onRetry}
+          />
         </div>
       )}
 
@@ -405,23 +415,13 @@ export function CurrentAttemptCard({
             </p>
             <p>{t("directFlash.outcome.noPartitionsWritten")}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={onRefreshTargets}
-            >
-              <RefreshCw aria-hidden="true" size={14} />
-              {t("directFlash.action.refreshPorts")}
-            </Button>
-            {canFlash && (
-              <Button size="sm" onClick={onRetry}>
-                <RotateCcw aria-hidden="true" size={14} />
-                {t("directFlash.action.retry")}
-              </Button>
-            )}
-          </div>
+          <FailureActions
+            busy={busy}
+            canFlash={canFlash}
+            logPath={null}
+            onRefreshTargets={onRefreshTargets}
+            onRetry={onRetry}
+          />
         </div>
       )}
 
@@ -440,33 +440,13 @@ export function CurrentAttemptCard({
             </p>
             <p>{t("directFlash.outcome.writeUnknownHint")}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={onRefreshTargets}
-            >
-              <RefreshCw aria-hidden="true" size={14} />
-              {t("directFlash.action.refreshPorts")}
-            </Button>
-            {canFlash && (
-              <Button size="sm" onClick={onRetry}>
-                <RotateCcw aria-hidden="true" size={14} />
-                {t("directFlash.action.retry")}
-              </Button>
-            )}
-            {effectiveLogPath && desktop() && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void revealPath(effectiveLogPath)}
-              >
-                <FileText aria-hidden="true" size={14} />
-                {t("directFlash.openLog")}
-              </Button>
-            )}
-          </div>
+          <FailureActions
+            busy={busy}
+            canFlash={canFlash}
+            logPath={effectiveLogPath}
+            onRefreshTargets={onRefreshTargets}
+            onRetry={onRetry}
+          />
         </div>
       )}
 
@@ -482,33 +462,13 @@ export function CurrentAttemptCard({
           >
             {stripLogPathSuffix(lastError ?? status)}
           </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={onRefreshTargets}
-            >
-              <RefreshCw aria-hidden="true" size={14} />
-              {t("directFlash.action.refreshPorts")}
-            </Button>
-            {canFlash && (
-              <Button size="sm" onClick={onRetry}>
-                <RotateCcw aria-hidden="true" size={14} />
-                {t("directFlash.action.retry")}
-              </Button>
-            )}
-            {effectiveLogPath && desktop() && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void revealPath(effectiveLogPath)}
-              >
-                <FileText aria-hidden="true" size={14} />
-                {t("directFlash.openLog")}
-              </Button>
-            )}
-          </div>
+          <FailureActions
+            busy={busy}
+            canFlash={canFlash}
+            logPath={effectiveLogPath}
+            onRefreshTargets={onRefreshTargets}
+            onRetry={onRetry}
+          />
         </div>
       )}
 
@@ -578,16 +538,7 @@ export function CurrentAttemptCard({
                   {t("directFlash.captureNow")}
                 </Button>
               )}
-              {effectiveLogPath && desktop() && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void revealPath(effectiveLogPath)}
-                >
-                  <FileText aria-hidden="true" size={14} />
-                  {t("directFlash.openLog")}
-                </Button>
-              )}
+              <OpenLogButton logPath={effectiveLogPath} />
             </div>
           </div>
         )}
@@ -669,16 +620,7 @@ export function CurrentAttemptCard({
           <p role="status" className="whitespace-pre-wrap break-all text-sm">
             {status}
           </p>
-          {effectiveLogPath && desktop() && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void revealPath(effectiveLogPath)}
-            >
-              <FileText aria-hidden="true" size={14} />
-              {t("directFlash.openLog")}
-            </Button>
-          )}
+          <OpenLogButton logPath={effectiveLogPath} />
         </div>
       )}
 

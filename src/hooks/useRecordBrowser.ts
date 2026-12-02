@@ -139,16 +139,9 @@ export function useRecordBrowser(
       }
       return result;
     }
-    const shift = (days: number) => {
-      const date = new Date();
-      date.setDate(date.getDate() - days);
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return date.getFullYear() + "-" + month + "-" + day;
-    };
     const today = localDate();
-    const yesterday = shift(1);
-    const weekAgo = shift(6);
+    const yesterday = localDate(-1);
+    const weekAgo = localDate(-6);
     const groups = [
       {
         key: "today",

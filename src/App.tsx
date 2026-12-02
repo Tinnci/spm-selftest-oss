@@ -43,6 +43,7 @@ import { appendAppLog, appVersion } from "./api/shell";
 import { locale, setLanguage, t, type LanguagePreference } from "./i18n";
 import { readPreferences, savePreferences } from "./preferences";
 import { setTheme, themePreference, type Theme } from "./theme";
+import { formatBackupImportMessage } from "./selftest/report";
 
 function AppShell() {
   useTranslation();
@@ -191,18 +192,7 @@ function AppShell() {
       try {
         const res = await importSelfTestBackup(language, false, path);
         if (!res) return;
-        const message =
-          res.overwritten > 0
-            ? t("settings.backupImportedWithOverwrite", {
-                imported: res.imported,
-                overwritten: res.overwritten,
-                skipped: res.skipped,
-              })
-            : t("settings.backupImported", {
-                imported: res.imported,
-                skipped: res.skipped,
-              });
-        toast.success(message);
+        toast.success(formatBackupImportMessage(res));
         setRecordsRevision((n) => n + 1);
       } catch (error) {
         toast.error(

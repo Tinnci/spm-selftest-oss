@@ -19,6 +19,7 @@ import {
   type FirmwareCacheOverview,
 } from "@/api/flash";
 import { revealPath } from "@/api/shell";
+import { formatErrorMessage } from "@/api/transport";
 import { t } from "@/i18n";
 import {
   compactPath,
@@ -29,6 +30,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Progress } from "@/components/ui/progress";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
 
 const GIB = 1024 * 1024 * 1024;
 const SIZE_OPTIONS_GB = [10, 20, 50, 100];
@@ -48,22 +50,21 @@ export function FirmwareCachePanel({
   onUsePath?: (path: string) => void;
 }) {
   const [overview, setOverview] = useState<FirmwareCacheOverview | null>(null);
-  const [busy, setBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
-  const [status, setStatus] = useState("");
+  const formatErr = useCallback(
+    (error: unknown) => localizeFlashText(formatErrorMessage(error)),
+    [],
+  );
+  const { busy, status, setStatus, run } = useAsyncAction(formatErr);
 
   const load = useCallback(async () => {
     try {
       setOverview(await getFirmwareCacheOverview());
     } catch (error) {
-      setStatus(
-        localizeFlashText(
-          error instanceof Error ? error.message : String(error),
-        ),
-      );
+      setStatus(formatErr(error));
     }
-  }, []);
+  }, [formatErr, setStatus]);
 
   useEffect(() => {
     void load();
@@ -93,19 +94,9 @@ export function FirmwareCachePanel({
   const effectiveBusy = disabled || busy;
 
   async function runAction(action: () => Promise<FirmwareCacheOverview>) {
-    setBusy(true);
-    setStatus("");
-    try {
+    await run(async () => {
       setOverview(await action());
-    } catch (error) {
-      setStatus(
-        localizeFlashText(
-          error instanceof Error ? error.message : String(error),
-        ),
-      );
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   async function handleBrowseDir() {

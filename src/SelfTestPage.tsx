@@ -1,15 +1,6 @@
-import {
-  Fragment,
-  useDeferredValue,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-  AlertTriangle,
-  ChevronDown,
   CheckCircle2,
   ClipboardCheck,
   Copy,
@@ -17,14 +8,8 @@ import {
   FileSpreadsheet,
   FileText,
   GitCompare,
-  Inbox,
   LayoutGrid,
-  MoreHorizontal,
   Pin,
-  RefreshCw,
-  SearchX,
-  ShieldCheck,
-  Smartphone,
   Trash2,
   XCircle,
   Zap,
@@ -39,23 +24,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/empty-state";
 import { ReviewDialog } from "@/components/review-dialog";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
 import { type ContextAction } from "./components/context-menu";
 import { SelfTestWorkspace } from "./components/self-test/workspace";
 import { CollectionDialog } from "./components/self-test/collection-dialog";
-import { Field } from "./components/self-test/field";
 import { ChecksPanel } from "./components/self-test/checks-panel";
 import { DiffPanel } from "./components/self-test/diff-panel";
 import { LauncherLayoutPanel } from "./components/self-test/launcher-panel";
@@ -67,13 +42,19 @@ import { DrmPanel } from "./components/self-test/drm-panel";
 import { FilterableMonoList } from "./components/self-test/filterable-mono-list";
 import { HardwarePanel } from "./components/self-test/hardware-panel";
 import { KeyValueList } from "./components/self-test/key-value-list";
+import { RecordDetailHeader } from "./components/self-test/record-detail-header";
+import {
+  RecordMetaForm,
+  UnsavedSwitchDialog,
+} from "./components/self-test/record-meta-form";
 import { RecordSidebar } from "./components/self-test/record-sidebar";
 import { ShortcutsDialog } from "./components/shortcuts-dialog";
 import { useCopyWithToast } from "./hooks/useCopyWithToast";
+import { useRecordMetaEditor } from "./hooks/useRecordMetaEditor";
 import { useSelfTestCollection } from "./hooks/useSelfTestCollection";
 import { useSelfTestDiffFilters } from "./hooks/useSelfTestDiffFilters";
+import { useSelfTestShortcuts } from "./hooks/useSelfTestShortcuts";
 import { revealPath } from "./api/shell";
-import { compactPath } from "./selftest/flash-i18n";
 import {
   selfTestDelete,
   selfTestDiff,
@@ -83,7 +64,6 @@ import {
   selfTestList,
   selfTestRecheck,
   selfTestReviewPlan,
-  selfTestUpdateMeta,
   type ExportEncoding,
   type LauncherLayout,
   type SelfTestCheck,
@@ -92,8 +72,6 @@ import {
   type ReviewPlan,
   type SelfTestRecord,
   type SelfTestSummary,
-  type SelfTestVerdict,
-  type TestType,
 } from "./api/self_test";
 import { desktop } from "./api/transport";
 import { locale, t } from "./i18n";
@@ -112,8 +90,7 @@ import {
 } from "./selftest/report";
 import { errorText } from "./selftest/errors";
 import { groupedChecks, vendorBootBackupCheck } from "./selftest/checks";
-import { TEST_TYPES } from "./selftest/constants";
-import { localDate, patchCountdown } from "./selftest/date";
+import { patchCountdown } from "./selftest/date";
 import { useRecordBrowser } from "./hooks/useRecordBrowser";
 
 type DetailTab =
@@ -143,13 +120,6 @@ const CHECK_FIELD: Record<string, string> = {
   build_type_user: "buildtype",
   build_tags_release: "tags",
 };
-
-function splitTags(value: string): string[] {
-  return value
-    .split(/[,，;；]/)
-    .map((tag) => tag.trim())
-    .filter(Boolean);
-}
 
 export function SelfTestPage({
   active = true,
@@ -291,19 +261,6 @@ export function SelfTestPage({
     label: string;
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
-  const [switching, setSwitching] = useState(false);
-
-  const [editName, setEditName] = useState("");
-  const [editTestType, setEditTestType] = useState<TestType>("");
-  const [editTags, setEditTags] = useState("");
-  const [editNote, setEditNote] = useState("");
-  const [editModelCode, setEditModelCode] = useState("");
-  const [editOtaVersion, setEditOtaVersion] = useState("");
-  const [editVerdict, setEditVerdict] = useState<SelfTestVerdict>("pending");
-  const [editPatchReference, setEditPatchReference] = useState(localDate);
-  const [editPatchValidDays, setEditPatchValidDays] = useState(90);
-  const [savingMeta, setSavingMeta] = useState(false);
   const [checking, setChecking] = useState(false);
   const [liveLauncher, setLiveLauncher] = useState<LauncherLayout | null>(null);
   const [inspectingLauncher, setInspectingLauncher] = useState(false);
@@ -315,7 +272,6 @@ export function SelfTestPage({
   const [diffScope, setDiffScope] = useState<
     "all" | "fields" | "packages" | "features" | "drm"
   >("all");
-  const [metaOpen, setMetaOpen] = useState(false);
   const [exportedPath, setExportedPath] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
   const [loadedPlan, setLoadedPlan] = useState<{
@@ -329,20 +285,43 @@ export function SelfTestPage({
       ? loadedPlan.plan
       : null;
 
+  const refreshListRef = useRef<
+    (selectId?: string) => Promise<SelfTestSummary[]>
+  >(async () => []);
+  const openRecordRef = useRef<(id: string) => Promise<void>>(async () => {});
+
+  const metaEditor = useRecordMetaEditor({
+    detail,
+    selectedId,
+    onApplyDetail: (rec) => applyDetail(rec),
+    onRefreshList: (selectId) => refreshListRef.current(selectId),
+    onOpenRecord: (id) => openRecordRef.current(id),
+    onError: setError,
+    onSavedToast: () => toast.success(t("selftest.saved")),
+  });
+  const {
+    pendingSwitch,
+    setPendingSwitch,
+    switching,
+    savingMeta,
+    metaOpen,
+    setMetaOpen,
+    metaDirty,
+    resetMetaFields,
+    saveMetaDraft,
+    handleSaveMeta,
+    handleSaveAndSwitch,
+    handleDiscardAndSwitch,
+    handleQuickVerdict,
+    handleResetMeta,
+    quickSetVerdict,
+  } = metaEditor;
+
   const applyDetail = (rec: SelfTestRecord | null) => {
     setDetail(
       rec ? { ...rec, checks: rec.checks ?? [], tags: rec.tags ?? [] } : null,
     );
-    setEditName(rec?.name ?? "");
-    setEditTestType(rec?.test_type ?? "");
-    setEditTags((rec?.tags ?? []).join(", "));
-    setEditNote(rec?.note ?? "");
-    setEditModelCode(rec?.model_code ?? "");
-    setEditOtaVersion(rec?.ota_version ?? "");
-    setEditVerdict(rec?.verdict ?? "pending");
-    setEditPatchReference(rec?.patch_reference || localDate());
-    setEditPatchValidDays(rec?.patch_valid_days || 90);
-    setMetaOpen(false);
+    resetMetaFields(rec, true);
     setCompareId(
       rec?.baseline_id && rec.baseline_id !== rec.id ? rec.baseline_id : "",
     );
@@ -561,128 +540,8 @@ export function SelfTestPage({
     }
   };
 
-  const metaDirty =
-    detail &&
-    (editName !== detail.name ||
-      editTestType !== detail.test_type ||
-      editTags !== (detail.tags ?? []).join(", ") ||
-      editNote !== detail.note ||
-      editModelCode !== detail.model_code ||
-      editOtaVersion !== detail.ota_version ||
-      editVerdict !== detail.verdict ||
-      editPatchReference !== detail.patch_reference ||
-      editPatchValidDays !== detail.patch_valid_days);
-
-  const saveMetaDraft = async (): Promise<boolean> => {
-    if (!detail || savingMeta || !metaDirty) return false;
-    setSavingMeta(true);
-    setError("");
-    try {
-      const updated = await selfTestUpdateMeta({
-        id: detail.id,
-        note: editNote,
-        name: editName,
-        testType: editTestType,
-        tags: splitTags(editTags),
-        modelCode: editModelCode,
-        otaVersion: editOtaVersion,
-        verdict: editVerdict,
-        patchReference: editPatchReference,
-        patchValidDays: editPatchValidDays,
-      });
-      applyDetail(updated);
-      await refreshList(updated.id);
-      toast.success(t("selftest.saved"));
-      return true;
-    } catch (e) {
-      setError(errorText(e));
-      return false;
-    } finally {
-      setSavingMeta(false);
-    }
-  };
-
-  const handleSaveMeta = () => void saveMetaDraft();
-
-  const handleSaveAndSwitch = async () => {
-    const next = pendingSwitch;
-    if (!next) return;
-    setSwitching(true);
-    const saved = await saveMetaDraft();
-    setSwitching(false);
-    if (!saved) return;
-    setPendingSwitch(null);
-    await openRecord(next);
-  };
-
-  const handleDiscardAndSwitch = async () => {
-    const next = pendingSwitch;
-    if (!next) return;
-    setPendingSwitch(null);
-    await openRecord(next);
-  };
-
-  const handleQuickVerdict = async (verdict: SelfTestVerdict) => {
-    if (!detail || savingMeta || detail.verdict === verdict) return;
-    setError("");
-    try {
-      const updated = await selfTestUpdateMeta({
-        id: detail.id,
-        note: detail.note,
-        name: detail.name,
-        testType: detail.test_type,
-        tags: detail.tags,
-        modelCode: detail.model_code,
-        otaVersion: detail.ota_version,
-        verdict,
-        patchReference: detail.patch_reference,
-        patchValidDays: detail.patch_valid_days,
-      });
-      applyDetail(updated);
-      await refreshList(updated.id);
-      toast.success(t("selftest.saved"));
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
-
-  const handleResetMeta = () => {
-    if (!detail) return;
-    setEditName(detail.name);
-    setEditTestType(detail.test_type);
-    setEditTags((detail.tags ?? []).join(", "));
-    setEditNote(detail.note);
-    setEditModelCode(detail.model_code);
-    setEditOtaVersion(detail.ota_version);
-    setEditVerdict(detail.verdict);
-    setEditPatchReference(detail.patch_reference || localDate());
-    setEditPatchValidDays(detail.patch_valid_days || 90);
-  };
-
-  const quickSetVerdict = async (
-    rec: SelfTestSummary,
-    verdict: SelfTestVerdict,
-  ) => {
-    setError("");
-    try {
-      const updated = await selfTestUpdateMeta({
-        id: rec.id,
-        note: rec.note,
-        name: rec.name,
-        testType: rec.test_type,
-        tags: rec.tags,
-        modelCode: rec.model_code,
-        otaVersion: rec.ota_version,
-        verdict,
-        patchReference: rec.patch_reference,
-        patchValidDays: rec.patch_valid_days,
-      });
-      if (detail?.id === updated.id) applyDetail(updated);
-      await refreshList(selectedId ?? undefined);
-    } catch (e) {
-      setError(errorText(e));
-    }
-  };
+  refreshListRef.current = refreshList;
+  openRecordRef.current = openRecord;
 
   const requestDelete = (id: string, label: string) => {
     setPendingDelete({ ids: [id], label });
@@ -1080,131 +939,25 @@ export function SelfTestPage({
       ]
     : [];
 
-  const actionRef = useRef({
-    run: collection.run,
-    select: handleSelectRecord,
-    clear: handleClearFilters,
-    recheck: handleRecheck,
-    openCollection: () => collection.onOpenChange(true),
-    selectTab: selectDetailTab,
-    toggleShortcuts: () => setShortcutsOpen(!shortcutsOpen),
-    saveMeta: () => {
-      if (metaDirty && !savingMeta) void saveMetaDraft();
-    },
-    exportExcel: () => {
-      if (detail) void handleExport(detail.id, "xlsx");
-    },
-    metaDirty: Boolean(metaDirty),
+  useSelfTestShortcuts({
+    active,
+    filteredRecords,
+    selectedId,
+    searchRef,
+    metaDirty,
+    savingMeta,
+    detail,
     visibleTabs,
+    onRun: collection.run,
+    onSelect: handleSelectRecord,
+    onClear: handleClearFilters,
+    onRecheck: handleRecheck,
+    onOpenCollection: () => collection.onOpenChange(true),
+    onSelectTab: selectDetailTab,
+    onToggleShortcuts: () => setShortcutsOpen(!shortcutsOpen),
+    onSaveMeta: saveMetaDraft,
+    onExportExcel: (id) => handleExport(id, "xlsx"),
   });
-  actionRef.current = {
-    run: collection.run,
-    select: handleSelectRecord,
-    clear: handleClearFilters,
-    recheck: handleRecheck,
-    openCollection: () => collection.onOpenChange(true),
-    selectTab: selectDetailTab,
-    toggleShortcuts: () => setShortcutsOpen(!shortcutsOpen),
-    saveMeta: () => {
-      if (metaDirty && !savingMeta) void saveMetaDraft();
-    },
-    exportExcel: () => {
-      if (detail) void handleExport(detail.id, "xlsx");
-    },
-    metaDirty: Boolean(metaDirty),
-    visibleTabs,
-  };
-
-  useEffect(() => {
-    if (!active) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const meta = event.metaKey || event.ctrlKey;
-      if (meta && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        searchRef.current?.focus();
-        return;
-      }
-      if (meta && event.key.toLowerCase() === "s") {
-        if (actionRef.current.metaDirty) {
-          event.preventDefault();
-          actionRef.current.saveMeta();
-        }
-        return;
-      }
-      if (
-        meta &&
-        event.key.toLowerCase() === "e" &&
-        !event.shiftKey &&
-        !event.altKey
-      ) {
-        event.preventDefault();
-        actionRef.current.exportExcel();
-        return;
-      }
-      if (meta && event.key === "Enter") {
-        event.preventDefault();
-        void actionRef.current.run();
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName ?? "";
-      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-      if (
-        typing ||
-        target?.closest(
-          '[role="dialog"], .selftest-checks, .selftest-detail [role="tabpanel"]',
-        )
-      )
-        return;
-      const lower = event.key.toLowerCase();
-      if (
-        event.key === "ArrowDown" ||
-        lower === "j" ||
-        event.key === "ArrowUp" ||
-        lower === "k"
-      ) {
-        if (!filteredRecords.length) return;
-        event.preventDefault();
-        const index = filteredRecords.findIndex(
-          (record) => record.id === selectedId,
-        );
-        const down = event.key === "ArrowDown" || lower === "j";
-        const nextIndex = down
-          ? Math.min(index + 1, filteredRecords.length - 1)
-          : Math.max(index - 1, 0);
-        const next = filteredRecords[Math.max(nextIndex, 0)];
-        if (next && next.id !== selectedId)
-          void actionRef.current.select(next.id);
-        return;
-      }
-      if (event.key >= "1" && event.key <= "7") {
-        const tab = actionRef.current.visibleTabs[Number(event.key) - 1];
-        if (tab) {
-          event.preventDefault();
-          actionRef.current.selectTab(tab.id);
-        }
-        return;
-      }
-      if (lower === "n" && !meta && !event.altKey) {
-        event.preventDefault();
-        actionRef.current.openCollection();
-        return;
-      }
-      if (lower === "r" && !meta && !event.altKey) {
-        event.preventDefault();
-        void actionRef.current.recheck();
-        return;
-      }
-      if (event.key === "?") {
-        event.preventDefault();
-        actionRef.current.toggleShortcuts();
-        return;
-      }
-      if (event.key === "Escape") actionRef.current.clear();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, filteredRecords, selectedId]);
 
   const sidebar = (
     <RecordSidebar
@@ -1280,416 +1033,60 @@ export function SelfTestPage({
         </div>
       ) : (
         <>
-          <header className="selftest-detail-header">
-            <div>
-              <h2
-                ref={recordTitleRef}
-                className="selftest-detail-title"
-                tabIndex={-1}
-                title={t("selftest.doubleClickRename")}
-                onDoubleClick={() => {
-                  setMetaOpen(true);
-                  window.setTimeout(() => {
-                    nameInputRef.current?.focus();
-                    nameInputRef.current?.select();
-                  }, 0);
-                }}
-              >
-                {detail.name ||
-                  `${detail.fields.model} · ${detail.fields.build}`}
-              </h2>
-              <p className="quiet">
-                {detail.test_type ? `${detail.test_type} · ` : ""}
-                {detail.fields.model} ·{" "}
-                <button
-                  type="button"
-                  className="selftest-meta-chip"
-                  title={t("selftest.ctxCopyValue")}
-                  onClick={() => void copyWithToast(detail.fields.build)}
-                >
-                  {detail.fields.build}
-                </button>{" "}
-                ·{" "}
-                <button
-                  type="button"
-                  className="selftest-meta-chip"
-                  title={t("selftest.ctxCopyValue")}
-                  onClick={() => void copyWithToast(detail.serial)}
-                >
-                  {detail.serial}
-                </button>{" "}
-                · {detail.collected_at.slice(0, 19).replace("T", " ")}
-              </p>
-              <div className="selftest-detail-checks">
-                {capturedId === detail.id ? (
-                  <span className="selftest-captured-status" role="status">
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    {t("selftest.captureSaved")}
-                  </span>
-                ) : null}
+          <RecordDetailHeader
+            detail={detail}
+            detailPlan={detailPlan}
+            baselineSummary={baselineSummary ?? null}
+            capturedId={capturedId ?? null}
+            hasErrors={checkGroups.error.length > 0}
+            exportedPath={exportedPath}
+            recordTitleRef={recordTitleRef}
+            onStartRename={() => {
+              setMetaOpen(true);
+              window.setTimeout(() => {
+                nameInputRef.current?.focus();
+                nameInputRef.current?.select();
+              }, 0);
+            }}
+            onCopy={(text) => void copyWithToast(text)}
+            onQuickVerdict={(verdict) => void handleQuickVerdict(verdict)}
+            onOpenReview={() => setReviewOpen(true)}
+            onFocusIssues={() => checksRef.current?.focus()}
+            onCopyMarkdown={() => void handleCopyMarkdown()}
+            onExport={(id, format, encoding) =>
+              void handleExport(id, format, encoding)
+            }
+            onRequestDelete={requestDelete}
+          />
 
-                {detail.fields.soc_vendor &&
-                detail.fields.soc_vendor !== "Unknown" &&
-                detail.fields.soc_vendor !== "(not set)" ? (
-                  <Badge variant="secondary">
-                    {detail.fields.soc_vendor}
-                    {detail.fields.soc_model &&
-                    detail.fields.soc_model !== "(not set)"
-                      ? ` · ${detail.fields.soc_model}`
-                      : ""}
-                  </Badge>
-                ) : null}
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        className={`selftest-verdict-pill is-${detail.verdict}`}
-                        aria-label={`${t("selftest.verdictLabel")}: ${t(`selftest.verdict.${detail.verdict}`)}`}
-                      >
-                        <span>{t(`selftest.verdict.${detail.verdict}`)}</span>
-                        <ChevronDown size={11} aria-hidden="true" />
-                      </button>
-                    }
-                  />
-                  <DropdownMenuContent align="start">
-                    <DropdownMenuItem
-                      onClick={() => void handleQuickVerdict("pass")}
-                    >
-                      <CheckCircle2 aria-hidden="true" />
-                      {t("selftest.verdict.pass")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => void handleQuickVerdict("fail")}
-                    >
-                      <XCircle aria-hidden="true" />
-                      {t("selftest.verdict.fail")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => void handleQuickVerdict("pending")}
-                    >
-                      {t("selftest.verdict.pending")}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-                {baselineSummary ? (
-                  <span className="quiet">
-                    {t("selftest.autoBaseline", {
-                      name: baselineSummary.name || baselineSummary.id,
-                    })}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-            <div className="settings-actions">
-              <Button
-                variant={detailPlan?.ready ? "outline" : "secondary"}
-                size="sm"
-                onClick={() => setReviewOpen(true)}
-              >
-                <ShieldCheck aria-hidden="true" />
-                {t("selftest.review.open")}
-                {detailPlan
-                  ? ` ${detailPlan.counts.confirmed + detailPlan.counts.waived}/${detailPlan.counts.required}`
-                  : null}
-              </Button>
-              {checkGroups.error.length ? (
-                <Button size="sm" onClick={() => checksRef.current?.focus()}>
-                  <AlertTriangle aria-hidden="true" />
-                  {t("selftest.reviewIssues")}
-                </Button>
-              ) : null}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void handleCopyMarkdown()}
-              >
-                <Copy aria-hidden="true" />
-                {t("selftest.copyMarkdown")}
-              </Button>
-              <div className="selftest-split-btn">
-                <Button
-                  variant="default"
-                  size="sm"
-                  className="selftest-export-primary"
-                  title={`${t("selftest.exportXlsx")} (Ctrl+E)`}
-                  onClick={() => void handleExport(detail.id, "xlsx")}
-                >
-                  <FileSpreadsheet aria-hidden="true" />
-                  {t("selftest.exportExcelShort")}
-                </Button>
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        variant="default"
-                        size="icon-sm"
-                        className="selftest-export-caret"
-                        aria-label={t("selftest.exportMore")}
-                        title={t("selftest.exportMore")}
-                      >
-                        <ChevronDown aria-hidden="true" />
-                      </Button>
-                    }
-                  />
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onClick={() => void handleExport(detail.id, "markdown")}
-                    >
-                      {t("selftest.exportMd")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => void handleExport(detail.id, "json")}
-                    >
-                      {t("selftest.exportJson")}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => void handleExport(detail.id, "csv")}
-                    >
-                      {t("selftest.exportCsv")}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    {(
-                      [
-                        ["bom", "selftest.encodingBom"],
-                        ["utf8", "selftest.encodingUtf8"],
-                        ["gbk", "selftest.encodingGbk"],
-                      ] as const
-                    ).map(([encoding, label]) => (
-                      <DropdownMenuItem
-                        key={encoding}
-                        onClick={() =>
-                          void handleExport(detail.id, "txt4", encoding)
-                        }
-                      >
-                        {t("selftest.exportTxt4")} · {t(label)}
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t("selftest.moreActions")}
-                      title={t("selftest.moreActions")}
-                    >
-                      <MoreHorizontal aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <DropdownMenuContent align="end">
-                  <DropdownMenuItem onClick={() => void handleCopyMarkdown()}>
-                    <Copy aria-hidden="true" />
-                    {t("selftest.copyMarkdown")}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onClick={() =>
-                      requestDelete(
-                        detail.id,
-                        `${detail.model_code || detail.fields.model} · ${detail.fields.build}`,
-                      )
-                    }
-                  >
-                    <Trash2 aria-hidden="true" />
-                    {t("selftest.delete")}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </header>
-
-          {exportedPath ? (
-            <p className="quiet break-all" role="status" title={exportedPath}>
-              {t("selftest.exported", { path: compactPath(exportedPath, 64) })}
-            </p>
-          ) : null}
-
-          <div className="selftest-meta-toggle">
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-expanded={metaOpen}
-              onClick={() => setMetaOpen((open) => !open)}
-            >
-              <ChevronDown
-                className={metaOpen ? "is-open" : ""}
-                aria-hidden="true"
-              />
-              {t("selftest.recordInfo")}
-            </Button>
-            <span className="quiet">
-              {detail.test_type || "-"} ·{" "}
-              {t(`selftest.verdict.${detail.verdict}`)}
-            </span>
-            {metaDirty ? (
-              <span className="selftest-unsaved">{t("selftest.unsaved")}</span>
-            ) : null}
-          </div>
-
-          {metaOpen ? (
-            <div className="selftest-meta-bar">
-              <div className="selftest-meta-row">
-                <Field
-                  className="selftest-field-name"
-                  label={t("selftest.name")}
-                >
-                  <Input
-                    ref={nameInputRef}
-                    aria-label={t("selftest.name")}
-                    value={editName}
-                    placeholder={t("selftest.namePlaceholder")}
-                    onChange={(e) => setEditName(e.target.value)}
-                  />
-                </Field>
-                <Field
-                  className="selftest-field-type"
-                  label={t("selftest.testType")}
-                >
-                  <select
-                    className="cal-model-select"
-                    aria-label={t("selftest.testType")}
-                    value={editTestType}
-                    onChange={(e) =>
-                      setEditTestType(e.target.value as TestType)
-                    }
-                  >
-                    <option value="">{t("selftest.type.NONE")}</option>
-                    {TEST_TYPES.map((type) => (
-                      <option key={type} value={type}>
-                        {t(`selftest.type.${type}`)}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field
-                  className="selftest-field-verdict"
-                  label={t("selftest.verdictLabel")}
-                >
-                  <select
-                    className="cal-model-select"
-                    aria-label={t("selftest.verdictLabel")}
-                    value={editVerdict}
-                    onChange={(e) =>
-                      setEditVerdict(e.target.value as SelfTestVerdict)
-                    }
-                  >
-                    <option value="pending">
-                      {t("selftest.verdict.pending")}
-                    </option>
-                    <option value="pass">{t("selftest.verdict.pass")}</option>
-                    <option value="fail">{t("selftest.verdict.fail")}</option>
-                  </select>
-                </Field>
-              </div>
-              <div className="selftest-meta-row">
-                <Field
-                  className="selftest-field-tags"
-                  label={t("selftest.tags")}
-                >
-                  <Input
-                    aria-label={t("selftest.tags")}
-                    value={editTags}
-                    placeholder={t("selftest.tagsPlaceholder")}
-                    onChange={(e) => setEditTags(e.target.value)}
-                  />
-                </Field>
-                <Field
-                  className="selftest-field-date"
-                  label={t("selftest.patchReference")}
-                >
-                  <Input
-                    type="date"
-                    aria-label={t("selftest.patchReference")}
-                    value={editPatchReference}
-                    onChange={(e) => setEditPatchReference(e.target.value)}
-                  />
-                </Field>
-                <Field
-                  className="selftest-field-days"
-                  label={t("selftest.patchValidDays")}
-                >
-                  <Input
-                    type="number"
-                    min={1}
-                    max={3650}
-                    aria-label={t("selftest.patchValidDays")}
-                    value={editPatchValidDays}
-                    onChange={(e) =>
-                      setEditPatchValidDays(Number(e.target.value) || 0)
-                    }
-                  />
-                </Field>
-              </div>
-              <div className="selftest-meta-row">
-                <Field
-                  className="selftest-field-short"
-                  label={t("selftest.modelCode")}
-                >
-                  <Input
-                    aria-label={t("selftest.modelCode")}
-                    value={editModelCode}
-                    placeholder={t("selftest.modelCode")}
-                    onChange={(e) => setEditModelCode(e.target.value)}
-                  />
-                </Field>
-                <Field
-                  className="selftest-field-short"
-                  label={t("selftest.otaVersion")}
-                >
-                  <Input
-                    aria-label={t("selftest.otaVersion")}
-                    value={editOtaVersion}
-                    placeholder={t("selftest.otaVersion")}
-                    onChange={(e) => setEditOtaVersion(e.target.value)}
-                  />
-                </Field>
-                <Field
-                  className="selftest-field-note"
-                  label={t("selftest.note")}
-                >
-                  <Input
-                    aria-label={t("selftest.note")}
-                    value={editNote}
-                    placeholder={t("selftest.notePlaceholder")}
-                    onChange={(e) => setEditNote(e.target.value)}
-                  />
-                </Field>
-                <div className="selftest-field selftest-field-submit">
-                  <span
-                    className="selftest-field-label selftest-unsaved"
-                    aria-live="polite"
-                  >
-                    {metaDirty ? t("selftest.unsaved") : "\u00a0"}
-                  </span>
-                  <div className="selftest-submit-actions">
-                    {metaDirty ? (
-                      <Button
-                        variant="ghost"
-                        disabled={savingMeta}
-                        onClick={handleResetMeta}
-                      >
-                        {t("selftest.discard")}
-                      </Button>
-                    ) : null}
-                    <Button
-                      variant={metaDirty ? "default" : "outline"}
-                      disabled={savingMeta || !metaDirty}
-                      onClick={() => void handleSaveMeta()}
-                    >
-                      {savingMeta ? <Spinner aria-hidden="true" /> : null}
-                      {t("selftest.saveNote")}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : null}
+          <RecordMetaForm
+            detail={detail}
+            nameInputRef={nameInputRef}
+            metaOpen={metaOpen}
+            setMetaOpen={setMetaOpen}
+            metaDirty={metaDirty}
+            savingMeta={savingMeta}
+            editName={metaEditor.editName}
+            setEditName={metaEditor.setEditName}
+            editTestType={metaEditor.editTestType}
+            setEditTestType={metaEditor.setEditTestType}
+            editVerdict={metaEditor.editVerdict}
+            setEditVerdict={metaEditor.setEditVerdict}
+            editTags={metaEditor.editTags}
+            setEditTags={metaEditor.setEditTags}
+            editPatchReference={metaEditor.editPatchReference}
+            setEditPatchReference={metaEditor.setEditPatchReference}
+            editPatchValidDays={metaEditor.editPatchValidDays}
+            setEditPatchValidDays={metaEditor.setEditPatchValidDays}
+            editModelCode={metaEditor.editModelCode}
+            setEditModelCode={metaEditor.setEditModelCode}
+            editOtaVersion={metaEditor.editOtaVersion}
+            setEditOtaVersion={metaEditor.setEditOtaVersion}
+            editNote={metaEditor.editNote}
+            setEditNote={metaEditor.setEditNote}
+            onResetMeta={handleResetMeta}
+            onSaveMeta={handleSaveMeta}
+          />
 
           <ScrollableTabs
             tabs={visibleTabs}
@@ -1888,44 +1285,13 @@ export function SelfTestPage({
         }
       />
 
-      <Dialog
+      <UnsavedSwitchDialog
         open={!!pendingSwitch}
-        onOpenChange={(open) => {
-          if (!open && !switching) setPendingSwitch(null);
-        }}
-      >
-        <DialogContent className="settings-dialog selftest-confirm-dialog">
-          <DialogHeader>
-            <DialogTitle className="workspace-dialog-title">
-              {t("selftest.unsavedTitle")}
-            </DialogTitle>
-            <DialogDescription>{t("selftest.unsavedBody")}</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={switching}
-              onClick={() => setPendingSwitch(null)}
-            >
-              {t("selftest.cancel")}
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={switching}
-              onClick={() => void handleDiscardAndSwitch()}
-            >
-              {t("selftest.discard")}
-            </Button>
-            <Button
-              disabled={switching}
-              onClick={() => void handleSaveAndSwitch()}
-            >
-              {switching ? <Spinner aria-hidden="true" /> : null}
-              {t("selftest.saveAndSwitch")}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        switching={switching}
+        onCancel={() => setPendingSwitch(null)}
+        onDiscard={() => void handleDiscardAndSwitch()}
+        onSaveAndSwitch={() => void handleSaveAndSwitch()}
+      />
 
       {detail ? (
         <ReviewDialog

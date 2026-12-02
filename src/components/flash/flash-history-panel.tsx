@@ -4,6 +4,7 @@ import type { FlashHistoryEntry, FlashOutcomeKind } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
+import { formatIsoTimestamp } from "@/selftest/date";
 import { compactPath } from "@/selftest/flash-i18n";
 import {
   classifyHistoryOutcome,
@@ -123,7 +124,7 @@ export function FlashHistoryPanel({
                   </span>
                 </div>
                 <span className="text-muted-foreground">
-                  {entry.timestamp.replace("T", " ").slice(0, 19)}
+                  {formatIsoTimestamp(entry.timestamp)}
                 </span>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">

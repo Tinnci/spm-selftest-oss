@@ -5,25 +5,13 @@ use serde::{Deserialize, Serialize};
 use spm_selftest::device_probe::{
     is_token, parse_fastboot_devices, parse_fastboot_var, resolve_adb,
 };
+use spm_selftest::flash_core::resolve::{DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS as PARTITIONS};
 use spm_selftest::{self_test, soc};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-use tokio::{process::Command, sync::Mutex};
+use tokio::sync::Mutex;
 
 use super::firmware_source;
 
-const PARTITIONS: &[&str] = &[
-    "boot",
-    "init_boot",
-    "vendor_boot",
-    "dtbo",
-    "recovery",
-    "system",
-    "system_ext",
-    "vendor",
-    "product",
-    "odm",
-];
 pub(super) static FLASH: Mutex<()> = Mutex::const_new(());
 
 #[derive(Serialize)]
@@ -85,10 +73,8 @@ async fn run_fastboot(
     args: &[&std::ffi::OsStr],
     read_only: bool,
 ) -> Result<String, String> {
-    let mut command = Command::new(path);
+    let mut command = spm_selftest::cmd_util::hidden_tokio_command(path);
     command.args(args);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
     let output = if read_only {
         command.kill_on_drop(true);
         tokio::time::timeout(Duration::from_secs(8), command.output())
@@ -158,9 +144,7 @@ fn validate_target(bootloader: &Bootloader, product: &str, partition: &str) -> R
                 .into(),
         );
     }
-    if ["system", "system_ext", "vendor", "product", "odm"].contains(&partition)
-        && !bootloader.userspace
-    {
+    if DYNAMIC_PARTITIONS.contains(&partition) && !bootloader.userspace {
         return Err("Use the device's Fastbootd mode for this partition.".into());
     }
     Ok(())
@@ -239,20 +223,17 @@ pub async fn flash_image(
             "\nReboot into Android after a successful flash."
         });
     }
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(message)
-        .title(if chinese {
+    if !spm_selftest::dialog_util::confirm_warning(
+        &app,
+        Some(if chinese {
             "确认刷写"
         } else {
             "Confirm flash"
-        })
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |confirmed| {
-            let _ = send.send(confirmed);
-        });
-    if !receive.await.unwrap_or(false) {
+        }),
+        message,
+    )
+    .await
+    {
         return Ok(None);
     }
     validate_target(&probe(&path, &serial).await?, &product, &partition)?;
@@ -403,20 +384,17 @@ pub async fn flash_reboot(
     } else {
         format!("Reboot the selected device?\n{command}")
     };
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(message)
-        .title(if chinese {
+    if !spm_selftest::dialog_util::confirm_warning(
+        &app,
+        Some(if chinese {
             "确认重启"
         } else {
             "Confirm reboot"
-        })
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |confirmed| {
-            let _ = send.send(confirmed);
-        });
-    if !receive.await.unwrap_or(false) {
+        }),
+        message,
+    )
+    .await
+    {
         return Ok(false);
     }
 
@@ -427,10 +405,10 @@ pub async fn flash_reboot(
         }
         RebootTransport::Fastboot => {
             let devices = read_fastboot(&path, &["devices"]).await?;
-            if !devices.lines().any(|line| {
-                let mut fields = line.split_whitespace();
-                fields.next() == Some(serial.as_str()) && fields.next() == Some("fastboot")
-            }) {
+            if !parse_fastboot_devices(&devices)
+                .into_iter()
+                .any(|id| id == serial)
+            {
                 return Err("The selected Fastboot device disconnected.".into());
             }
             read_fastboot(&path, &args).await?;

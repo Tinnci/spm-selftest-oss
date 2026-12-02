@@ -84,6 +84,36 @@ pub fn index_path() -> Result<PathBuf, SelfTestError> {
     Ok(data_dir()?.join("index.json"))
 }
 
+pub fn data_file_path(filename: &str) -> Result<PathBuf, String> {
+    let dir = data_dir().map_err(|error| {
+        error
+            .message
+            .unwrap_or_else(|| format!("Storage error: {}", error.code))
+    })?;
+    Ok(dir.join(filename))
+}
+
+pub fn load_json_or_default<T>(path: &Path) -> T
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    let Ok(bytes) = std::fs::read(path) else {
+        return T::default();
+    };
+    if bytes.is_empty() {
+        return T::default();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_json_atomic<T>(path: &Path, value: &T) -> Result<(), String>
+where
+    T: serde::Serialize,
+{
+    let json = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
+    write_atomic(path, &json).map_err(|error| error.message.unwrap_or(error.code))
+}
+
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SelfTestError> {
     let parent = path
         .parent()
@@ -223,11 +253,55 @@ pub fn write_blob(items: &[String]) -> Result<String, SelfTestError> {
     Ok(hash)
 }
 
-pub fn read_blob(hash: &str) -> Option<Vec<String>> {
+pub fn read_blob_from_dir(blobs_dir: &Path, hash: &str) -> Option<Vec<String>> {
     let clean = sanitize_id(hash)?;
-    let path = blobs_dir().ok()?.join(format!("{clean}.json"));
+    let path = blobs_dir.join(format!("{clean}.json"));
     let bytes = std::fs::read(path).ok()?;
     serde_json::from_slice::<Vec<String>>(&bytes).ok()
+}
+
+pub fn read_blob(hash: &str) -> Option<Vec<String>> {
+    read_blob_from_dir(&blobs_dir().ok()?, hash)
+}
+
+impl StoredSelfTestRecord {
+    pub fn into_record(self, blobs_dir: &Path) -> SelfTestRecord {
+        let packages = match &self.packages_hash {
+            Some(hash) => read_blob_from_dir(blobs_dir, hash).unwrap_or(self.packages),
+            None => self.packages,
+        };
+        let features = match &self.features_hash {
+            Some(hash) => read_blob_from_dir(blobs_dir, hash).unwrap_or(self.features),
+            None => self.features,
+        };
+        SelfTestRecord {
+            id: self.id,
+            collected_at: self.collected_at,
+            name: self.name,
+            serial: self.serial,
+            adb_path: self.adb_path,
+            adb_version: self.adb_version,
+            note: self.note,
+            test_type: self.test_type,
+            tags: self.tags,
+            model_code: self.model_code,
+            ota_version: self.ota_version,
+            verdict: self.verdict,
+            baseline_id: self.baseline_id,
+            patch_reference: self.patch_reference,
+            patch_valid_days: self.patch_valid_days,
+            checks: self.checks,
+            fields: self.fields,
+            drm_facts: self.drm_facts,
+            drm_sections: self.drm_sections,
+            packages,
+            features,
+            launcher_layout: self.launcher_layout,
+            hardware: self.hardware,
+            review: self.review,
+            artifacts: self.artifacts,
+        }
+    }
 }
 
 pub fn sanitize_id(raw: &str) -> Option<String> {

@@ -96,6 +96,92 @@ function activePhaseForEvent(event: FlashProgressEvent): number {
   }
 }
 
+type FlashErrorClassification = {
+  kind:
+    | "cancelled"
+    | "port_not_detected"
+    | "handshake_failed"
+    | "prewrite_blocked"
+    | "write_unknown"
+    | "failed";
+  isPreloader: boolean;
+  activePhaseIndex: number;
+};
+
+export function classifyFlashErrorText(text: string): FlashErrorClassification {
+  const lower = text.toLowerCase();
+  const isCancelled =
+    lower.includes("staging cancelled by user") ||
+    lower.includes("extraction cancelled by user") ||
+    lower.includes("cancelled by user");
+  if (isCancelled) {
+    return {
+      kind: "cancelled",
+      isPreloader: false,
+      activePhaseIndex: 0,
+    };
+  }
+
+  const isPortNotDetected =
+    lower.includes("download port not detected") ||
+    lower.includes("waiting for a download com port") ||
+    lower.includes("waiting for fastboot device") ||
+    lower.includes("unresolved download com port") ||
+    lower.includes("search usb port timed out") ||
+    lower.includes("failed to find usb port");
+  if (isPortNotDetected) {
+    return {
+      kind: "port_not_detected",
+      isPreloader: false,
+      activePhaseIndex: 0,
+    };
+  }
+
+  const isHandshakeFailed =
+    lower.includes("handshake failed") ||
+    lower.includes("0xc0010001") ||
+    lower.includes("s_brom_") ||
+    lower.includes("status_brom_") ||
+    lower.includes("connect brom failed") ||
+    (lower.includes("preloader") && lower.includes("fail"));
+  if (isHandshakeFailed) {
+    return {
+      kind: "handshake_failed",
+      isPreloader: /preloader|brom|mtk_v5|mtk_v6|0xc0010001/i.test(text),
+      activePhaseIndex: 1,
+    };
+  }
+
+  const isPrewriteBlocked =
+    lower.includes("bootloader is locked") ||
+    lower.includes("does not match expected") ||
+    lower.includes("did not enter fastbootd") ||
+    lower.includes("pac header checksum") ||
+    lower.includes("pac data checksum") ||
+    lower.includes("invalid or unsupported pac");
+  if (isPrewriteBlocked) {
+    return {
+      kind: "prewrite_blocked",
+      isPreloader: false,
+      activePhaseIndex: 0,
+    };
+  }
+
+  if (lower.includes("write outcome unknown")) {
+    return {
+      kind: "write_unknown",
+      isPreloader: false,
+      activePhaseIndex: 2,
+    };
+  }
+
+  return {
+    kind: "failed",
+    isPreloader: /preloader/i.test(text),
+    activePhaseIndex: 2,
+  };
+}
+
 export function classifyFlashAttempt(params: {
   flashing: boolean;
   stageEvent: FlashProgressEvent | null;
@@ -144,102 +230,18 @@ export function classifyFlashAttempt(params: {
   }
 
   if (params.error) {
-    const lower = combinedText.toLowerCase();
-    const isCancelled =
-      lower.includes("staging cancelled by user") ||
-      lower.includes("extraction cancelled by user") ||
-      lower.includes("cancelled by user");
-    if (isCancelled) {
-      return {
-        kind: "cancelled",
-        portLabel,
-        waitSeconds: null,
-        errorCode: null,
-        logPath,
-        isPreloader: false,
-        activePhaseIndex: 0,
-      };
-    }
-
-    const isPortNotDetected =
-      lower.includes("download port not detected") ||
-      lower.includes("waiting for a download com port") ||
-      lower.includes("waiting for fastboot device") ||
-      lower.includes("unresolved download com port") ||
-      lower.includes("search usb port timed out") ||
-      lower.includes("failed to find usb port");
-    if (isPortNotDetected) {
-      return {
-        kind: "port_not_detected",
-        portLabel,
-        waitSeconds: extractWaitSeconds(combinedText),
-        errorCode,
-        logPath,
-        isPreloader: false,
-        activePhaseIndex: 0,
-      };
-    }
-
-    const isHandshakeFailed =
-      lower.includes("handshake failed") ||
-      lower.includes("0xc0010001") ||
-      lower.includes("s_brom_") ||
-      lower.includes("status_brom_") ||
-      lower.includes("connect brom failed") ||
-      (lower.includes("preloader") && lower.includes("fail"));
-    if (isHandshakeFailed) {
-      return {
-        kind: "handshake_failed",
-        portLabel,
-        waitSeconds: null,
-        errorCode,
-        logPath,
-        isPreloader: /preloader|brom|mtk_v5|mtk_v6|0xc0010001/i.test(
-          combinedText,
-        ),
-        activePhaseIndex: 1,
-      };
-    }
-
-    const isPrewriteBlocked =
-      lower.includes("bootloader is locked") ||
-      lower.includes("does not match expected") ||
-      lower.includes("did not enter fastbootd") ||
-      lower.includes("pac header checksum") ||
-      lower.includes("pac data checksum") ||
-      lower.includes("invalid or unsupported pac");
-    if (isPrewriteBlocked) {
-      return {
-        kind: "prewrite_blocked",
-        portLabel,
-        waitSeconds: null,
-        errorCode,
-        logPath,
-        isPreloader: false,
-        activePhaseIndex: 0,
-      };
-    }
-
-    if (lower.includes("write outcome unknown")) {
-      return {
-        kind: "write_unknown",
-        portLabel,
-        waitSeconds: null,
-        errorCode,
-        logPath,
-        isPreloader: false,
-        activePhaseIndex: 2,
-      };
-    }
-
+    const classified = classifyFlashErrorText(combinedText);
     return {
-      kind: "failed",
+      kind: classified.kind,
       portLabel,
-      waitSeconds: null,
-      errorCode,
+      waitSeconds:
+        classified.kind === "port_not_detected"
+          ? extractWaitSeconds(combinedText)
+          : null,
+      errorCode: classified.kind === "cancelled" ? null : errorCode,
       logPath,
-      isPreloader: /preloader/i.test(combinedText),
-      activePhaseIndex: 2,
+      isPreloader: classified.isPreloader,
+      activePhaseIndex: classified.activePhaseIndex,
     };
   }
 
@@ -269,34 +271,6 @@ export function classifyHistoryOutcome(
     }
     return "written_unverified";
   }
-  const lower = (entry.error ?? "").toLowerCase();
-  if (
-    lower.includes("staging cancelled by user") ||
-    lower.includes("extraction cancelled by user") ||
-    lower.includes("cancelled by user")
-  ) {
-    return "cancelled";
-  }
-  if (
-    lower.includes("download port not detected") ||
-    lower.includes("waiting for a download com port") ||
-    lower.includes("waiting for fastboot device") ||
-    lower.includes("unresolved download com port") ||
-    lower.includes("search usb port timed out")
-  ) {
-    return "port_not_detected";
-  }
-  if (
-    lower.includes("handshake failed") ||
-    lower.includes("0xc0010001") ||
-    lower.includes("s_brom_") ||
-    lower.includes("status_brom_") ||
-    lower.includes("connect brom failed")
-  ) {
-    return "handshake_failed";
-  }
-  if (lower.includes("write outcome unknown")) {
-    return "write_unknown";
-  }
-  return "failed";
+  const { kind } = classifyFlashErrorText(entry.error ?? "");
+  return kind === "prewrite_blocked" ? "failed" : kind;
 }

@@ -11,7 +11,7 @@ mod diff;
 mod exporter;
 mod hardware;
 mod launcher;
-mod storage;
+pub mod storage;
 pub use adb::*;
 pub use archive::*;
 pub use collector::*;
@@ -313,41 +313,20 @@ fn load_record_raw(id: &str) -> Result<SelfTestRecord, SelfTestError> {
     let bytes = std::fs::read(&path).map_err(|_| SelfTestError::new("record_missing"))?;
     let stored = serde_json::from_slice::<StoredSelfTestRecord>(&bytes)
         .map_err(|_| SelfTestError::new("record_missing"))?;
-    let packages = match &stored.packages_hash {
-        Some(hash) => read_blob(hash).unwrap_or(stored.packages),
-        None => stored.packages,
-    };
-    let features = match &stored.features_hash {
-        Some(hash) => read_blob(hash).unwrap_or(stored.features),
-        None => stored.features,
-    };
-    Ok(SelfTestRecord {
-        id: stored.id,
-        collected_at: stored.collected_at,
-        name: stored.name,
-        serial: stored.serial,
-        adb_path: stored.adb_path,
-        adb_version: stored.adb_version,
-        note: stored.note,
-        test_type: stored.test_type,
-        tags: stored.tags,
-        model_code: stored.model_code,
-        ota_version: stored.ota_version,
-        verdict: stored.verdict,
-        baseline_id: stored.baseline_id,
-        patch_reference: stored.patch_reference,
-        patch_valid_days: stored.patch_valid_days,
-        checks: stored.checks,
-        fields: stored.fields,
-        drm_facts: stored.drm_facts,
-        drm_sections: stored.drm_sections,
-        packages,
-        features,
-        launcher_layout: stored.launcher_layout,
-        hardware: stored.hardware,
-        review: stored.review,
-        artifacts: stored.artifacts,
-    })
+    Ok(stored.into_record(&blobs_dir()?))
+}
+
+fn upsert_index_summary(
+    index: &mut Vec<SelfTestSummary>,
+    summary: SelfTestSummary,
+    insert_if_missing: bool,
+) -> Result<(), SelfTestError> {
+    if let Some(slot) = index.iter_mut().find(|item| item.id == summary.id) {
+        *slot = summary;
+    } else if insert_if_missing {
+        index.insert(0, summary);
+    }
+    write_index(index)
 }
 
 fn recompute_checks(record: &mut SelfTestRecord, index: &[SelfTestSummary]) {
@@ -711,12 +690,7 @@ pub fn self_test_review_save(
     let mut summary = summary_of(&record);
     merge_review_summary(&mut summary, &record, &current_plan);
     let mut items = index;
-    if let Some(slot) = items.iter_mut().find(|item| item.id == record.id) {
-        *slot = summary;
-    } else {
-        items.insert(0, summary);
-    }
-    write_index(&items)?;
+    upsert_index_summary(&mut items, summary, true)?;
     Ok(record)
 }
 
@@ -770,13 +744,7 @@ pub fn self_test_update_meta(
     recompute_checks(&mut rec, &index);
     save_record_internal(&rec)?;
 
-    let summary = summary_of(&rec);
-    if let Some(slot) = index.iter_mut().find(|s| s.id == rec.id) {
-        *slot = summary;
-    } else {
-        index.insert(0, summary);
-    }
-    write_index(&index)?;
+    upsert_index_summary(&mut index, summary_of(&rec), true)?;
     Ok(rec)
 }
 
@@ -791,11 +759,7 @@ pub fn self_test_rename(id: String, name: String) -> Result<SelfTestRecord, Self
     };
     rec.name = unique_name(&index, &wanted, &rec.id);
     save_record_internal(&rec)?;
-    let summary = summary_of(&rec);
-    if let Some(slot) = index.iter_mut().find(|s| s.id == rec.id) {
-        *slot = summary;
-    }
-    write_index(&index)?;
+    upsert_index_summary(&mut index, summary_of(&rec), false)?;
     Ok(rec)
 }
 
@@ -811,11 +775,7 @@ pub fn self_test_recheck(
     let mut index = read_index()?;
     recompute_checks(&mut rec, &index);
     save_record_internal(&rec)?;
-    let summary = summary_of(&rec);
-    if let Some(slot) = index.iter_mut().find(|s| s.id == rec.id) {
-        *slot = summary;
-    }
-    write_index(&index)?;
+    upsert_index_summary(&mut index, summary_of(&rec), false)?;
     Ok(rec)
 }
 
@@ -850,24 +810,21 @@ pub async fn self_test_backup_export(
     app: tauri::AppHandle,
     locale: Option<String>,
 ) -> Result<Option<BackupArchiveSummary>, SelfTestError> {
-    use tauri_plugin_dialog::DialogExt;
-
     let zh = locale.as_deref() != Some("en");
     let today = chrono::Utc::now().format("%Y%m%d").to_string();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title(if zh {
-            "导出全部自测数据备份 (ZIP)"
-        } else {
-            "Export all self-test data (ZIP)"
-        })
-        .add_filter("ZIP", &["zip"])
-        .set_file_name(format!("self-test-backup-{today}.zip"))
-        .save_file(move |path| {
-            let _ = tx.send(path);
-        });
-    let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+    let title = if zh {
+        "导出全部自测数据备份 (ZIP)"
+    } else {
+        "Export all self-test data (ZIP)"
+    };
+    let Some(path) = crate::dialog_util::save_file(&app, |dialog| {
+        dialog
+            .set_title(title)
+            .add_filter("ZIP", &["zip"])
+            .set_file_name(format!("self-test-backup-{today}.zip"))
+    })
+    .await
+    else {
         return Ok(None);
     };
     let root = data_dir()?;
@@ -884,7 +841,6 @@ pub async fn self_test_backup_import(
     path: Option<String>,
 ) -> Result<Option<BackupArchiveSummary>, SelfTestError> {
     use std::path::PathBuf;
-    use tauri_plugin_dialog::DialogExt;
 
     let path = if let Some(raw) = path.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
         let candidate = PathBuf::from(&raw);
@@ -901,19 +857,16 @@ pub async fn self_test_backup_import(
         candidate
     } else {
         let zh = locale.as_deref() != Some("en");
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
-            .set_title(if zh {
-                "导入自测数据备份 (ZIP)"
-            } else {
-                "Import self-test data backup (ZIP)"
-            })
-            .add_filter("ZIP", &["zip"])
-            .pick_file(move |picked| {
-                let _ = tx.send(picked);
-            });
-        let Some(picked) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+        let title = if zh {
+            "导入自测数据备份 (ZIP)"
+        } else {
+            "Import self-test data backup (ZIP)"
+        };
+        let Some(picked) = crate::dialog_util::pick_file(&app, |dialog| {
+            dialog.set_title(title).add_filter("ZIP", &["zip"])
+        })
+        .await
+        else {
             return Ok(None);
         };
         picked
@@ -935,8 +888,6 @@ pub async fn self_test_export_file(
     xlsx_options: Option<XlsxOptions>,
     ids: Option<Vec<String>>,
 ) -> Result<Option<String>, SelfTestError> {
-    use tauri_plugin_dialog::DialogExt;
-
     let zh = locale.as_deref() != Some("en");
 
     if format == "csv" {
@@ -952,20 +903,19 @@ pub async fn self_test_export_file(
             let rec = self_test_get(id)?;
             vec![summary_of(&rec)]
         };
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
-            .set_title(if zh {
-                "导出设备自测台账 (CSV)"
-            } else {
-                "Export self-test ledger (CSV)"
-            })
-            .add_filter("CSV", &["csv"])
-            .set_file_name("self-test-ledger.csv")
-            .save_file(move |path| {
-                let _ = tx.send(path);
-            });
-        let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+        let title = if zh {
+            "导出设备自测台账 (CSV)"
+        } else {
+            "Export self-test ledger (CSV)"
+        };
+        let Some(path) = crate::dialog_util::save_file(&app, |dialog| {
+            dialog
+                .set_title(title)
+                .add_filter("CSV", &["csv"])
+                .set_file_name("self-test-ledger.csv")
+        })
+        .await
+        else {
             return Ok(None);
         };
         write_utf8_bom(&path, &render_csv_ledger(&summaries))?;
@@ -984,18 +934,14 @@ pub async fn self_test_export_file(
     );
 
     if format == "txt4" {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
-            .set_title(if zh {
-                "选择 4 件套 txt 导出目录"
-            } else {
-                "Choose the folder for the 4 txt files"
-            })
-            .pick_folder(move |path| {
-                let _ = tx.send(path);
-            });
-        let Some(dir) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+        let title = if zh {
+            "选择 4 件套 txt 导出目录"
+        } else {
+            "Choose the folder for the 4 txt files"
+        };
+        let Some(dir) =
+            crate::dialog_util::pick_folder(&app, |dialog| dialog.set_title(title)).await
+        else {
             return Ok(None);
         };
         write_txt4_bundle(&dir, &rec, encoding.as_deref().unwrap_or("bom"))?;
@@ -1035,16 +981,14 @@ pub async fn self_test_export_file(
     } else {
         format!("{base_name}.{ext}")
     };
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_title(title)
-        .add_filter(ext.to_uppercase(), &[ext])
-        .set_file_name(file_name)
-        .save_file(move |path| {
-            let _ = tx.send(path);
-        });
-    let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+    let Some(path) = crate::dialog_util::save_file(&app, |dialog| {
+        dialog
+            .set_title(title)
+            .add_filter(ext.to_uppercase(), &[ext])
+            .set_file_name(file_name)
+    })
+    .await
+    else {
         return Ok(None);
     };
     if ext == "xlsx" {

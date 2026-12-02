@@ -6,12 +6,14 @@ import {
   saveDownloaderConfig,
   type DownloaderConfigOverview,
 } from "@/api/flash";
+import { formatErrorMessage } from "@/api/transport";
 import { t } from "@/i18n";
 import { compactPath } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
 
 export function DownloaderSettingsPanel({ disabled }: { disabled?: boolean }) {
   const [overview, setOverview] = useState<DownloaderConfigOverview | null>(
@@ -19,9 +21,12 @@ export function DownloaderSettingsPanel({ disabled }: { disabled?: boolean }) {
   );
   const [pythonPath, setPythonPath] = useState("");
   const [rootsText, setRootsText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("");
   const [statusTone, setStatusTone] = useState<"ok" | "err">("ok");
+  const formatErr = useCallback((error: unknown) => {
+    setStatusTone("err");
+    return formatErrorMessage(error);
+  }, []);
+  const { busy, status, setStatus, run } = useAsyncAction(formatErr);
 
   const load = useCallback(async () => {
     try {
@@ -32,9 +37,9 @@ export function DownloaderSettingsPanel({ disabled }: { disabled?: boolean }) {
       setRootsText(data.approvedRoots.join("\n"));
     } catch (error) {
       setStatusTone("err");
-      setStatus(error instanceof Error ? error.message : String(error));
+      setStatus(formatErrorMessage(error));
     }
-  }, []);
+  }, [setStatus]);
 
   useEffect(() => {
     void load();
@@ -48,9 +53,7 @@ export function DownloaderSettingsPanel({ disabled }: { disabled?: boolean }) {
   }
 
   async function handleSave() {
-    setBusy(true);
-    setStatus("");
-    try {
+    await run(async () => {
       const roots = rootsText
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -64,12 +67,7 @@ export function DownloaderSettingsPanel({ disabled }: { disabled?: boolean }) {
       setRootsText(updated.approvedRoots.join("\n"));
       setStatusTone("ok");
       setStatus(t("flashDownloader.saved"));
-    } catch (error) {
-      setStatusTone("err");
-      setStatus(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   const effectiveBusy = Boolean(disabled) || busy;

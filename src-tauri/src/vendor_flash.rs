@@ -1,8 +1,6 @@
 use std::ffi::OsString;
-use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -11,9 +9,7 @@ use spm_selftest::flash_core::resolve::{
     small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot, validate_v6,
     verify_pac_full,
 };
-use spm_selftest::flash_core::vendor_parser::VendorStreamParser;
 use tauri::{AppHandle, Manager, ipc::Channel};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use super::firmware_source;
 
@@ -63,85 +59,11 @@ pub fn vendor_flash_engines(app: AppHandle) -> VendorEngines {
 
 fn scatter_info(path: &Path) -> Result<(String, &'static str), String> {
     let text = small_text_file(path)?;
-    let field = |name: &str| {
-        text.lines().find_map(|line| {
-            let (key, value) = line.trim().split_once(':')?;
-            (key == name).then(|| value.trim().trim_matches(['"', '\'']))
-        })
-    };
-    let chip = field("platform").unwrap_or_default();
-    if !regex::Regex::new(r"^(MT\d{4}[A-Z]?|ELBRUS)$")
-        .expect("static chip pattern")
-        .is_match(chip)
-    {
-        return Err("Unsupported or missing MediaTek platform in the scatter file.".into());
-    }
-    let storage = match field("storage").unwrap_or_default() {
-        "EMMC" | "HW_STORAGE_EMMC" => "EMMC",
-        "UFS" | "HW_STORAGE_UFS" => "UFS",
-        "NAND" | "HW_STORAGE_NAND" => "NAND",
-        _ => return Err("Unsupported or missing storage type in the scatter file.".into()),
-    };
-    if !text
-        .lines()
-        .any(|line| line.trim_start().starts_with("partition_name:"))
-    {
-        return Err("The scatter file has no partitions.".into());
-    }
-    Ok((chip.into(), storage))
+    spm_selftest::flash_core::resolve::parse_scatter_summary(&text)
 }
 
 fn scatter_files(scatter: &Path, root: &Path) -> Result<Vec<PathBuf>, String> {
-    let parent = scatter
-        .parent()
-        .ok_or("Missing staged scatter directory.")?;
-    let root = root.canonicalize().map_err(|error| error.to_string())?;
-    let text = small_text_file(scatter)?;
-    let mut files = vec![scatter.canonicalize().map_err(|error| error.to_string())?];
-    for partition in text.split("- partition_index:").skip(1) {
-        let field = |name: &str| {
-            partition.lines().find_map(|line| {
-                let (key, value) = line.trim().split_once(':')?;
-                (key == name).then(|| value.trim().trim_matches(['"', char::from(39)]))
-            })
-        };
-        if field("is_download").is_some_and(|value| value.eq_ignore_ascii_case("false")) {
-            continue;
-        }
-        let Some(value) = field("file_name") else {
-            continue;
-        };
-        if value.is_empty() || value.eq_ignore_ascii_case("NONE") {
-            continue;
-        }
-        let relative = Path::new(value);
-        if relative.is_absolute() || value.contains(':') {
-            return Err(
-                "A shared scatter package must reference images with relative file names.".into(),
-            );
-        }
-        let image = parent.join(relative);
-        let resolved = image
-            .canonicalize()
-            .map_err(|error| format!("{}: {error}", image.display()))?;
-        if !resolved.starts_with(&root) || !resolved.is_file() {
-            return Err(format!(
-                "Scatter image is outside the staged package: {value}"
-            ));
-        }
-        if !image
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
-        {
-            return Err(format!(
-                "Scatter image must be a nonempty regular file: {value}"
-            ));
-        }
-        files.push(resolved);
-    }
-    files.sort_unstable();
-    files.dedup();
-    Ok(files)
+    spm_selftest::flash_core::resolve::collect_scatter_images(scatter, Some(root))
 }
 
 fn package_root(path: &Path, source: Option<&Path>) -> Result<PathBuf, String> {
@@ -169,56 +91,26 @@ fn run_vendor(
     log_path: PathBuf,
     progress: Channel<String>,
 ) -> Result<VendorResult, String> {
-    let log = File::create(&log_path).map_err(|error| error.to_string())?;
-    let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .current_dir(exe.parent().ok_or("Missing vendor tool directory.")?)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(
-            log.try_clone().map_err(|error| error.to_string())?,
-        ))
-        .stderr(Stdio::from(log));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn().map_err(|error| error.to_string())?;
-    let mut reader = BufReader::new(File::open(&log_path).map_err(|error| error.to_string())?);
-    let mut download = VendorStreamParser::new(if matches!(vendor, Vendor::Unisoc) {
+    let engine = if matches!(vendor, Vendor::Unisoc) {
         FlashEngine::Unisoc
     } else {
         FlashEngine::MtkV5
-    });
-    let mut line = Vec::new();
-    let mut complete = Vec::new();
-    loop {
-        let status = child.try_wait().map_err(|error| error.to_string())?;
-        while reader
-            .read_until(b'\n', &mut line)
-            .map_err(|error| error.to_string())?
-            > 0
-            || (status.is_some() && !complete.is_empty())
-        {
-            complete.append(&mut line);
-            if !complete.ends_with(b"\n") && status.is_none() {
-                break;
-            }
-            let text = String::from_utf8_lossy(&complete).trim().to_owned();
-            download.observe(&text);
-            let _ = progress.send(text);
-            complete.clear();
-        }
-        if let Some(status) = status {
-            let (process_exit_code, verified) = download.complete(status, &log_path)?;
-            return Ok(VendorResult {
-                verified,
-                log_path,
-                process_exit_code,
-            });
-        }
-        std::thread::sleep(std::time::Duration::from_millis(350));
-    }
+    };
+    let result = spm_selftest::flash_core::vendor_runner::run_vendor_process(
+        exe,
+        args,
+        engine,
+        &log_path,
+        0,
+        |text, _, _| {
+            let _ = progress.send(text.to_owned());
+        },
+    )?;
+    Ok(VendorResult {
+        verified: result.verified,
+        log_path,
+        process_exit_code: result.exit_code,
+    })
 }
 
 #[derive(Deserialize)]
@@ -416,15 +308,7 @@ pub async fn vendor_flash_run(
         "{heading}\n{port_name}\n{summary}\n{}{restart}",
         selected_firmware.display()
     );
-    let (send, receive) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .message(message)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancel)
-        .show(move |confirmed| {
-            let _ = send.send(confirmed);
-        });
-    if !receive.await.unwrap_or(false) {
+    if !spm_selftest::dialog_util::confirm_warning(&app, None, message).await {
         return Ok(None);
     }
     let stamp = SystemTime::now()

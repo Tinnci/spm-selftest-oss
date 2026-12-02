@@ -1,6 +1,5 @@
 use std::ffi::OsStr;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use crate::{self_test, soc};
 
@@ -32,26 +31,7 @@ pub enum RawTarget {
 }
 
 fn run_probe_capture(program: &Path, args: &[&OsStr]) -> Result<String, String> {
-    let mut cmd = Command::new(program);
-    cmd.args(args).stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let output = cmd.output().map_err(|error| error.to_string())?;
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-    .trim()
-    .to_owned();
-    if output.status.success() {
-        Ok(text)
-    } else {
-        Err(text)
-    }
+    super::device_cmd::run_capture(program, args)
 }
 
 use crate::device_probe::{parse_fastboot_devices, parse_fastboot_var};

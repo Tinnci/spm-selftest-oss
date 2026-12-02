@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { downloadFirmware, type FirmwareDownloadProgress } from "@/api/flash";
-import { call } from "@/api/transport";
+import { call, formatErrorMessage } from "@/api/transport";
 import { copyText } from "@/api/shell";
 import { t, type Language } from "@/i18n";
 import { formatDownloadPhase, localizeFlashText } from "@/selftest/flash-i18n";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { SettingsGroup } from "@/components/settings-group";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -59,8 +60,11 @@ export function FlashSettings({
   const [partition, setPartition] = useState("boot");
   const [rebootAfter, setRebootAfter] = useState(false);
   const [product, setProduct] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("");
+  const formatErr = useCallback(
+    (error: unknown) => localizeFlashText(formatErrorMessage(error)),
+    [],
+  );
+  const { busy, status, setStatus, run } = useAsyncAction(formatErr);
   const [sourceFolder, setSourceFolder] = useState("");
   const [sourceFileName, setSourceFileName] = useState("");
   const [sourceFiles, setSourceFiles] = useState<FirmwareSource>();
@@ -81,22 +85,6 @@ export function FlashSettings({
       return `${folder}${sep}${file}`;
     }
     return folder || undefined;
-  }
-
-  async function run(operation: () => Promise<void>) {
-    setBusy(true);
-    setStatus("");
-    try {
-      await operation();
-    } catch (error) {
-      setStatus(
-        localizeFlashText(
-          error instanceof Error ? error.message : String(error),
-        ),
-      );
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function detect() {

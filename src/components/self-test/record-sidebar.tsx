@@ -36,7 +36,7 @@ import {
 import { ContextTarget, type ContextAction } from "@/components/context-menu";
 import { locale } from "@/i18n";
 import { TEST_TYPES } from "@/selftest/constants";
-import { formatRelativeTime } from "@/selftest/date";
+import { formatIsoTimestamp, formatRelativeTime } from "@/selftest/date";
 import type { RecordTagVisibility } from "@/preferences";
 import type { RecordSort } from "@/hooks/useRecordBrowser";
 import {
@@ -565,9 +565,7 @@ export function RecordSidebar({
                             <time
                               className="quiet"
                               dateTime={rec.collected_at}
-                              title={rec.collected_at
-                                .slice(0, 19)
-                                .replace("T", " ")}
+                              title={formatIsoTimestamp(rec.collected_at)}
                             >
                               {formatRelativeTime(rec.collected_at, locale())}
                             </time>

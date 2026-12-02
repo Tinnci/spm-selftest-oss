@@ -132,28 +132,15 @@ pub struct DownloadedFirmware {
 }
 
 fn downloader_config_file_path() -> Result<PathBuf, String> {
-    let dir = spm_selftest::self_test::data_dir().map_err(|error| {
-        error
-            .message
-            .unwrap_or_else(|| format!("Storage error: {}", error.code))
-    })?;
-    Ok(dir.join("downloader-config.json"))
+    spm_selftest::self_test::storage::data_file_path("downloader-config.json")
 }
 
 pub fn load_downloader_config_from(path: &Path) -> DownloaderConfig {
-    let Ok(bytes) = fs::read(path) else {
-        return DownloaderConfig::default();
-    };
-    if bytes.is_empty() {
-        return DownloaderConfig::default();
-    }
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    spm_selftest::self_test::storage::load_json_or_default(path)
 }
 
 pub fn save_downloader_config_to(path: &Path, config: &DownloaderConfig) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
-    spm_selftest::self_test::write_atomic(path, &json)
-        .map_err(|error| error.message.unwrap_or(error.code))
+    spm_selftest::self_test::storage::save_json_atomic(path, config)
 }
 
 pub fn load_downloader_config() -> DownloaderConfig {
@@ -585,7 +572,6 @@ pub async fn download_firmware(
     {
         use spm_selftest::flash_core::cache::{self, CacheEntry, CacheLogEvent};
         use std::time::Instant;
-        use tauri_plugin_dialog::DialogExt;
 
         download_cancel_state().reset();
         let python = resolve_interpreter_for_download()?;
@@ -735,14 +721,11 @@ pub async fn download_firmware(
                 mtime_low: committed.source_mtime_low,
             }));
         }
-        let (send, receive) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
-            .set_title("Firmware download folder")
-            .pick_folder(move |folder| {
-                let _ = send.send(folder.and_then(|path| path.into_path().ok()));
-            });
-        let Some(destination) = receive.await.ok().flatten() else {
+        let Some(destination) = spm_selftest::dialog_util::pick_folder(&app, |dialog| {
+            dialog.set_title("Firmware download folder")
+        })
+        .await
+        else {
             return Ok(None);
         };
         if !destination.is_absolute() || super::remote(&destination) || !destination.is_dir() {
@@ -839,23 +822,25 @@ struct RemoteStat {
 }
 
 #[cfg(windows)]
-async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, String> {
-    use std::{os::windows::process::CommandExt, process::Stdio};
+async fn run_python_helper_stream<F>(
+    python: PathBuf,
+    extra_args: &[std::ffi::OsString],
+    spawn_error_label: &str,
+    stdout_error_label: &str,
+    part_cleanup_target: Option<&Path>,
+    mut on_line: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
+    use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
-
-    #[derive(Deserialize)]
-    #[serde(tag = "kind", rename_all = "snake_case")]
-    enum StatEvent {
-        Stat(RemoteStat),
-        Error(HelperError),
-    }
 
     if download_cancel_state().is_cancelled() {
         return Err(DOWNLOAD_CANCELLED.into());
     }
-    let mut command = std::process::Command::new(python);
+    let mut command = spm_selftest::cmd_util::hidden_tokio_command(&python);
     command
-        .creation_flags(0x0800_0000)
         .args([
             "-I",
             "-S",
@@ -863,29 +848,28 @@ async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, Str
             "utf8",
             "-c",
             include_str!("python_download.py"),
-            "--stat-only",
         ])
-        .arg(source)
+        .args(extra_args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = command
         .spawn()
-        .map_err(|error| format!("Could not start the firmware stat helper: {error}"))?;
-    let output = child
-        .stdout
-        .take()
-        .ok_or("Downloader stat output is unavailable.")?;
+        .map_err(|error| format!("{spawn_error_label}: {error}"))?;
+    let output = child.stdout.take().ok_or(stdout_error_label)?;
     let mut lines = BufReader::new(output).lines();
-    let mut stat = None;
-    let mut failure = None;
     loop {
         let next = tokio::select! {
             biased;
             _ = download_cancel_state().wait_cancelled() => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
+                if let Some(target) = part_cleanup_target {
+                    let mut part = target.as_os_str().to_os_string();
+                    part.push(".part");
+                    let _ = fs::remove_file(PathBuf::from(part));
+                }
                 return Err(DOWNLOAD_CANCELLED.into());
             }
             line = lines.next_line() => line.map_err(|error| error.to_string())?,
@@ -893,18 +877,58 @@ async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, Str
         let Some(line) = next else {
             break;
         };
-        match serde_json::from_str::<StatEvent>(&line).map_err(|error| error.to_string())? {
-            StatEvent::Stat(info) => stat = Some(info),
-            StatEvent::Error(error) => failure = Some(error.format_message()),
-        }
+        on_line(&line)?;
     }
     if child
         .wait()
         .await
         .map_err(|error| error.to_string())?
         .success()
-        && let Some(stat) = stat
     {
+        Ok(())
+    } else {
+        Err(String::new())
+    }
+}
+
+#[cfg(windows)]
+async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, String> {
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum StatEvent {
+        Stat(RemoteStat),
+        Error(HelperError),
+    }
+
+    let mut stat = None;
+    let mut failure = None;
+    let args = [
+        std::ffi::OsString::from("--stat-only"),
+        source.as_os_str().to_os_string(),
+    ];
+    let run_result = run_python_helper_stream(
+        python,
+        &args,
+        "Could not start the firmware stat helper",
+        "Downloader stat output is unavailable.",
+        None,
+        |line| {
+            match serde_json::from_str::<StatEvent>(line).map_err(|error| error.to_string())? {
+                StatEvent::Stat(info) => stat = Some(info),
+                StatEvent::Error(error) => failure = Some(error.format_message()),
+            }
+            Ok(())
+        },
+    )
+    .await;
+    if let Err(err) = run_result {
+        if err == DOWNLOAD_CANCELLED {
+            return Err(err);
+        }
+        if !err.is_empty() && failure.is_none() {
+            return Err(err);
+        }
+    } else if let Some(stat) = stat {
         return Ok(stat);
     }
     Err(failure.unwrap_or_else(|| "Firmware stat helper exited without metadata.".into()))
@@ -917,9 +941,6 @@ async fn copy(
     target: PathBuf,
     progress: Channel<DownloadProgress>,
 ) -> Result<DownloadedFirmware, String> {
-    use std::{os::windows::process::CommandExt, process::Stdio};
-    use tokio::io::{AsyncBufReadExt, BufReader};
-
     #[derive(Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     enum Event {
@@ -928,66 +949,38 @@ async fn copy(
         Error(HelperError),
     }
 
-    if download_cancel_state().is_cancelled() {
-        return Err(DOWNLOAD_CANCELLED.into());
-    }
-    let mut command = std::process::Command::new(python);
-    command
-        .creation_flags(0x0800_0000)
-        .args([
-            "-I",
-            "-S",
-            "-X",
-            "utf8",
-            "-c",
-            include_str!("python_download.py"),
-        ])
-        .args([source, target.clone()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| format!("Could not start the firmware downloader: {error}"))?;
-    let output = child
-        .stdout
-        .take()
-        .ok_or("Downloader output is unavailable.")?;
-    let mut lines = BufReader::new(output).lines();
     let mut result = None;
     let mut failure = None;
-    loop {
-        let next = tokio::select! {
-            biased;
-            _ = download_cancel_state().wait_cancelled() => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                let mut part = target.as_os_str().to_os_string();
-                part.push(".part");
-                let _ = fs::remove_file(PathBuf::from(part));
-                return Err(DOWNLOAD_CANCELLED.into());
+    let args = [
+        source.as_os_str().to_os_string(),
+        target.as_os_str().to_os_string(),
+    ];
+    let run_result = run_python_helper_stream(
+        python,
+        &args,
+        "Could not start the firmware downloader",
+        "Downloader output is unavailable.",
+        Some(&target),
+        |line| {
+            match serde_json::from_str::<Event>(line).map_err(|error| error.to_string())? {
+                Event::Progress(update) => {
+                    let _ = progress.send(update);
+                }
+                Event::Result(downloaded) => result = Some(downloaded),
+                Event::Error(error) => failure = Some(error.format_message()),
             }
-            line = lines.next_line() => line.map_err(|error| error.to_string())?,
-        };
-        let Some(line) = next else {
-            break;
-        };
-        match serde_json::from_str::<Event>(&line).map_err(|error| error.to_string())? {
-            Event::Progress(update) => {
-                let _ = progress.send(update);
-            }
-            Event::Result(downloaded) => result = Some(downloaded),
-            Event::Error(error) => failure = Some(error.format_message()),
+            Ok(())
+        },
+    )
+    .await;
+    if let Err(err) = run_result {
+        if err == DOWNLOAD_CANCELLED {
+            return Err(err);
         }
-    }
-    if child
-        .wait()
-        .await
-        .map_err(|error| error.to_string())?
-        .success()
-        && let Some(result) = result
-    {
+        if !err.is_empty() && failure.is_none() {
+            return Err(err);
+        }
+    } else if let Some(result) = result {
         return Ok(result);
     }
     Err(failure

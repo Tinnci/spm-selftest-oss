@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ClipboardPaste,
-  Download,
-  FileArchive,
-  FolderOpen,
-  History,
-  RefreshCw,
-  Zap,
-} from "lucide-react";
+import { History, RefreshCw, Zap } from "lucide-react";
 import { readClipboardText } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import {
@@ -42,8 +34,7 @@ import {
 import { t, type Language } from "@/i18n";
 import {
   compactPath,
-  formatDownloadPhase,
-  formatTransferStats,
+  formatExitCode,
   localizeFlashText,
 } from "@/selftest/flash-i18n";
 import { extractLogPathFromError } from "@/selftest/flash-outcome";
@@ -56,9 +47,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/progress";
 import { CurrentAttemptCard } from "@/components/flash/current-attempt-card";
+import { FirmwareSourcePicker } from "@/components/flash/firmware-source-picker";
 import { FirmwareSummaryCard } from "@/components/flash/firmware-summary-card";
 import { FlashHistoryPanel } from "@/components/flash/flash-history-panel";
 import { TargetSelector } from "@/components/flash/target-selector";
@@ -563,6 +553,27 @@ export function DirectFlashDialog({
         behavior: "smooth",
       });
     }
+    const baseOptions = {
+      path: path.trim(),
+      ...(candidate && { candidate }),
+      ...(expectedProduct.trim() && {
+        expectedProduct: expectedProduct.trim(),
+      }),
+      ...(resolved.engine === "fastboot" &&
+        resolved.partitions.length === 1 && { partition }),
+      ...(daPath.trim() && { daPath: daPath.trim() }),
+      ...(authPath.trim() && { authPath: authPath.trim() }),
+      reset,
+      waitAdb,
+      mtkRebootMode,
+      chinese: language === "zh-CN",
+    };
+    const onFlashProgress = (event: FlashProgressEvent) => {
+      setStageEvent(event);
+      if (event.logLine) {
+        setLogs((current) => [...current.slice(-59), event.logLine!]);
+      }
+    };
     try {
       if (batchMode) {
         const specs: BatchTargetSpec[] = (discovery?.targets ?? [])
@@ -579,28 +590,11 @@ export function DirectFlashDialog({
           }));
         const batch = await executeDirectFlashBatch(
           {
-            path: path.trim(),
-            ...(candidate && { candidate }),
+            ...baseOptions,
             targets: specs,
-            ...(expectedProduct.trim() && {
-              expectedProduct: expectedProduct.trim(),
-            }),
-            ...(resolved.engine === "fastboot" &&
-              resolved.partitions.length === 1 && { partition }),
-            ...(daPath.trim() && { daPath: daPath.trim() }),
-            ...(authPath.trim() && { authPath: authPath.trim() }),
-            reset,
-            waitAdb,
             continueOnError,
-            mtkRebootMode,
-            chinese: language === "zh-CN",
           },
-          (event) => {
-            setStageEvent(event);
-            if (event.logLine) {
-              setLogs((current) => [...current.slice(-59), event.logLine!]);
-            }
-          },
+          onFlashProgress,
         );
         if (batch) {
           setLastBatchResult(batch);
@@ -639,29 +633,12 @@ export function DirectFlashDialog({
       }
       const result = await executeDirectFlash(
         {
-          path: path.trim(),
-          ...(candidate && { candidate }),
+          ...baseOptions,
           ...(adbSerial && { adbSerial }),
           ...(fastbootSerial && { fastbootSerial }),
-          ...(expectedProduct.trim() && {
-            expectedProduct: expectedProduct.trim(),
-          }),
-          ...(resolved.engine === "fastboot" &&
-            resolved.partitions.length === 1 && { partition }),
           ...(port && port > 0 && { port }),
-          ...(daPath.trim() && { daPath: daPath.trim() }),
-          ...(authPath.trim() && { authPath: authPath.trim() }),
-          reset,
-          waitAdb,
-          mtkRebootMode,
-          chinese: language === "zh-CN",
         },
-        (event) => {
-          setStageEvent(event);
-          if (event.logLine) {
-            setLogs((current) => [...current.slice(-59), event.logLine!]);
-          }
-        },
+        onFlashProgress,
       );
       if (result) {
         setLastResult(result);
@@ -696,12 +673,10 @@ export function DirectFlashDialog({
                   serial: result.adbSerial ?? "—",
                 })
               : t(`directFlash.adbReconnect.${adbReconnect}`);
-        const exitCode = result.processExitCode ?? 0;
         setStatus(
           t("directFlash.completed", {
             file: result.resolvedFile,
-            exitCode:
-              exitCode < 0 ? `0x${(exitCode >>> 0).toString(16)}` : exitCode,
+            exitCode: formatExitCode(result.processExitCode ?? 0),
             writeStatus,
             adbStatus,
             log: result.logPath ?? "—",
@@ -869,287 +844,46 @@ export function DirectFlashDialog({
 
   const setupContent = (
     <>
-      <div className="grid gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label htmlFor="direct-flash-path" className="text-sm font-medium">
-            {t("directFlash.pathLabel")}
-          </label>
-          <div className="flex flex-wrap items-center gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              disabled={busy}
-              onClick={() => void handlePasteLink()}
-            >
-              <ClipboardPaste aria-hidden="true" size={13} />
-              {t("directFlash.pasteLink")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              disabled={busy}
-              onClick={() => void handleBrowse("file")}
-            >
-              <FileArchive aria-hidden="true" size={13} />
-              {t("directFlash.browseFile")}
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="h-7 px-2 text-xs"
-              disabled={busy}
-              onClick={() => void handleBrowse("folder")}
-            >
-              <FolderOpen aria-hidden="true" size={13} />
-              {t("directFlash.browseFolder")}
-            </Button>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <Input
-            id="direct-flash-path"
-            className="min-w-[220px] flex-1"
-            value={path}
-            placeholder={t("directFlash.pathPlaceholder")}
-            disabled={busy}
-            onChange={(event) => {
-              setPath(event.target.value);
-              setResolved(null);
-              setInspectedState(null);
-              setRemoteRoute(null);
-              setApprovedRootBanner(false);
-              setApproveRootError("");
-              setCandidate("");
-              setCachedHit(false);
-              setInspectError("");
-              setStatus("");
-            }}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) {
-                return;
-              }
-              if (event.key === "Enter" && !busy && path.trim()) {
-                event.preventDefault();
-                void inspect(path);
-              }
-            }}
-          />
-          <Button
-            variant="outline"
-            disabled={busy || !path.trim()}
-            onClick={() => void inspect(path)}
-          >
-            {t("directFlash.inspect")}
-          </Button>
-        </div>
-        {inspectError && (
-          <p
-            role="alert"
-            className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
-          >
-            {inspectError}
-          </p>
-        )}
-        {remoteRoute?.action === "remote_download" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-            <div className="grid min-w-0 flex-1 gap-1">
-              {approvedRootBanner && (
-                <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                  {t("directFlash.trustFolder.added")}
-                </span>
-              )}
-              <span className="min-w-0 break-words text-muted-foreground">
-                {t("directFlash.route.downloadReady", {
-                  root: remoteRoute.matchedRoot ?? "",
-                })}
-              </span>
-            </div>
-            <Button
-              variant="default"
-              size="sm"
-              disabled={busy}
-              onClick={() => void downloadAndInspect()}
-            >
-              <Download aria-hidden="true" size={14} />
-              {t("directFlash.downloadAndInspect")}
-            </Button>
-          </div>
-        )}
-        {remoteRoute?.action === "remote_directory" && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
-            <span className="min-w-0 flex-1 break-words text-muted-foreground">
-              {t("directFlash.route.directoryHint")}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void handleBrowse("file")}
-            >
-              <FileArchive aria-hidden="true" size={14} />
-              {t("directFlash.browseFile")}
-            </Button>
-          </div>
-        )}
-        {remoteRoute?.action === "remote_unconfigured" &&
-          (remoteRoute.reason === "no_roots_configured" ||
-            remoteRoute.reason === "unapproved_root") &&
-          remoteRoute.suggestedRoot && (
-            <div className="grid gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5 text-xs">
-              <p className="font-medium">
-                {t("directFlash.trustFolder.title")}
-              </p>
-              <code
-                className="min-w-0 max-w-full truncate rounded bg-muted px-2 py-1 font-mono"
-                title={remoteRoute.suggestedRoot}
-              >
-                {compactPath(remoteRoute.suggestedRoot, 64)}
-              </code>
-              <p className="text-muted-foreground">
-                {t("directFlash.trustFolder.body")}
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  variant="default"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() =>
-                    void handleApproveSuggestedRoot(remoteRoute.suggestedRoot!)
-                  }
-                >
-                  {t("directFlash.trustFolder.add")}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => {
-                    setRemoteRoute(null);
-                    setApproveRootError("");
-                  }}
-                >
-                  {t("directFlash.trustFolder.cancel")}
-                </Button>
-                {approveRootError && (
-                  <span className="min-w-0 flex-1 break-words text-destructive">
-                    {approveRootError}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-        {remoteRoute?.action === "remote_unconfigured" &&
-          !(
-            (remoteRoute.reason === "no_roots_configured" ||
-              remoteRoute.reason === "unapproved_root") &&
-            remoteRoute.suggestedRoot
-          ) && (
-            <p
-              role="alert"
-              className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
-            >
-              {remoteRoute.reason === "missing_python"
-                ? t("directFlash.route.missingPython", {
-                    root: remoteRoute.matchedRoot ?? "",
-                  })
-                : remoteRoute.reason === "no_roots_configured"
-                  ? t("directFlash.route.noRootsConfigured")
-                  : t("directFlash.route.unapprovedRoot")}
-            </p>
-          )}
-        {!remoteRoute && showDownload && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-            <span className="text-muted-foreground">
-              {t("directFlash.downloadCacheHint")}
-            </span>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void downloadAndInspect()}
-            >
-              <Download aria-hidden="true" size={14} />
-              {t("directFlash.downloadAndInspect")}
-            </Button>
-          </div>
-        )}
-        {downloadProgress && (
-          <div className="grid gap-1.5 rounded-md border p-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <span role="status" className="font-medium">
-                {formatDownloadPhase(downloadProgress)}
-              </span>
-              <div className="flex items-center gap-2">
-                {downloadProgress.total > 0 &&
-                  downloadProgress.phase !== "checking_source" &&
-                  downloadProgress.phase !== "inspecting" && (
-                    <span className="font-mono text-muted-foreground">
-                      {(downloadProgress.bytes / (1024 * 1024)).toFixed(1)} /{" "}
-                      {(downloadProgress.total / (1024 * 1024)).toFixed(1)} MB
-                      {(() => {
-                        const stats = formatTransferStats(
-                          downloadProgress.bytesPerSec,
-                          downloadProgress.etaSeconds,
-                        );
-                        return stats ? ` · ${stats}` : "";
-                      })()}
-                    </span>
-                  )}
-                {downloading && downloadProgress.phase !== "inspecting" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    className="h-6 px-2 text-xs"
-                    disabled={cancellingDownload}
-                    onClick={() => void handleCancelDownload()}
-                  >
-                    {cancellingDownload
-                      ? t("directFlash.cancellingDownload")
-                      : t("directFlash.cancelDownload")}
-                  </Button>
-                )}
-              </div>
-            </div>
-            {downloadProgress.total > 0 &&
-              downloadProgress.phase !== "checking_source" &&
-              downloadProgress.phase !== "inspecting" && (
-                <Progress
-                  value={Math.floor(
-                    (downloadProgress.bytes /
-                      Math.max(1, downloadProgress.total)) *
-                      100,
-                  )}
-                  className="h-1.5"
-                />
-              )}
-          </div>
-        )}
-        {!resolved && recentPaths.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-muted-foreground">
-              {t("directFlash.recent")}:
-            </span>
-            {recentPaths.slice(0, 3).map((recent) => (
-              <Button
-                key={recent}
-                variant="ghost"
-                size="sm"
-                className="h-6 max-w-64 truncate px-2 text-xs"
-                disabled={busy}
-                title={recent}
-                onClick={() => {
-                  setPath(recent);
-                  void inspect(recent);
-                }}
-              >
-                {compactPath(recent, 36)}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
+      <FirmwareSourcePicker
+        path={path}
+        busy={busy}
+        inspectError={inspectError}
+        remoteRoute={remoteRoute}
+        approvedRootBanner={approvedRootBanner}
+        approveRootError={approveRootError}
+        showDownload={showDownload}
+        downloadProgress={downloadProgress ?? null}
+        downloading={downloading}
+        cancellingDownload={cancellingDownload}
+        hasResolved={Boolean(resolved)}
+        recentPaths={recentPaths}
+        onPathChange={(nextPath) => {
+          setPath(nextPath);
+          setResolved(null);
+          setInspectedState(null);
+          setRemoteRoute(null);
+          setApprovedRootBanner(false);
+          setApproveRootError("");
+          setCandidate("");
+          setCachedHit(false);
+          setInspectError("");
+          setStatus("");
+        }}
+        onInspect={(targetPath) => void inspect(targetPath)}
+        onPasteLink={() => void handlePasteLink()}
+        onBrowse={(kind) => void handleBrowse(kind)}
+        onDownloadAndInspect={() => void downloadAndInspect()}
+        onApproveSuggestedRoot={(root) => void handleApproveSuggestedRoot(root)}
+        onDismissRemoteRoute={() => {
+          setRemoteRoute(null);
+          setApproveRootError("");
+        }}
+        onCancelDownload={() => void handleCancelDownload()}
+        onSelectRecent={(recent) => {
+          setPath(recent);
+          void inspect(recent);
+        }}
+      />
 
       {resolved ? (
         <>

@@ -2,18 +2,11 @@ use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::process::Command;
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::self_test;
-
 use super::resolve::normalize_path;
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -154,27 +147,15 @@ pub struct ToolConfigureResult {
 }
 
 pub fn config_file_path() -> Result<PathBuf, String> {
-    let dir = self_test::data_dir().map_err(|error| {
-        error
-            .message
-            .unwrap_or_else(|| format!("Storage error: {}", error.code))
-    })?;
-    Ok(dir.join("flash-tools.json"))
+    crate::self_test::storage::data_file_path("flash-tools.json")
 }
 
 pub fn load_config_from(path: &Path) -> FlashToolConfig {
-    let Ok(bytes) = fs::read(path) else {
-        return FlashToolConfig::default();
-    };
-    if bytes.is_empty() {
-        return FlashToolConfig::default();
-    }
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    crate::self_test::storage::load_json_or_default(path)
 }
 
 pub fn save_config_to(path: &Path, cfg: &FlashToolConfig) -> Result<(), String> {
-    let json = serde_json::to_vec_pretty(cfg).map_err(|error| error.to_string())?;
-    self_test::write_atomic(path, &json).map_err(|error| error.message.unwrap_or(error.code))
+    crate::self_test::storage::save_json_atomic(path, cfg)
 }
 
 pub fn load_config() -> FlashToolConfig {
@@ -272,11 +253,8 @@ pub fn parse_lnk_bytes(bytes: &[u8]) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn resolve_lnk_powershell(path: &Path) -> Option<PathBuf> {
-    use std::os::windows::process::CommandExt;
-
-    let mut command = Command::new("powershell");
+    let mut command = crate::cmd_util::hidden_std_command("powershell");
     command
-        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -893,16 +871,12 @@ pub fn tools_overview(desktop_dir: Option<&Path>) -> FlashToolsOverview {
 
 #[cfg(windows)]
 fn scan_with_everything(es: &Path, kinds: &[FlashToolKind]) -> Vec<ToolScanCandidate> {
-    use std::os::windows::process::CommandExt;
-
     let mut results = Vec::new();
     for &kind in kinds {
         let mut best: Option<(SystemTime, PathBuf)> = None;
         for exe in kind.exe_names() {
-            let mut command = Command::new(es);
-            command
-                .creation_flags(CREATE_NO_WINDOW)
-                .args(["-n", "10", &format!("exact:{exe}")]);
+            let mut command = crate::cmd_util::hidden_std_command(es);
+            command.args(["-n", "10", &format!("exact:{exe}")]);
             let Ok(output) = command.output() else {
                 continue;
             };

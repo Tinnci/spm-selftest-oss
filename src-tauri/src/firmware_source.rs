@@ -6,7 +6,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Url};
-use tauri_plugin_dialog::DialogExt;
 
 pub mod python_download;
 
@@ -153,10 +152,9 @@ async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
         return Err("Could not locate the Windows system directory.".into());
     }
     let system_dir = PathBuf::from(OsString::from_wide(&system_dir[..length]));
-    let mut command = std::process::Command::new(system_dir.join("cmd.exe"));
+    let mut command = spm_selftest::cmd_util::hidden_std_command(system_dir.join("cmd.exe"));
     command
         .current_dir(system_dir)
-        .creation_flags(0x0800_0000)
         .args(["/d", "/u", "/v:off", "/c"])
         .env_remove("DIRCMD")
         .env("SPM_SELFTEST_LIST_PATH", argument)
@@ -289,15 +287,17 @@ pub async fn pick(
     name: &str,
     extension: &'static str,
 ) -> Result<Option<PathBuf>, String> {
-    let (send, receive) = tokio::sync::oneshot::channel();
-    let mut dialog = app.dialog().file().add_filter(name, &[extension]);
-    if let Some(source) = source {
-        dialog = dialog.set_directory(source);
-    }
-    dialog.pick_file(move |file| {
-        let _ = send.send(file.and_then(|path| path.into_path().ok()));
-    });
-    let Some(path) = receive.await.ok().flatten() else {
+    let source = source.map(Path::to_path_buf);
+    let Some(path) = spm_selftest::dialog_util::pick_file(app, |dialog| {
+        let dialog = dialog.add_filter(name, &[extension]);
+        if let Some(source) = source.as_deref() {
+            dialog.set_directory(source)
+        } else {
+            dialog
+        }
+    })
+    .await
+    else {
         return Ok(None);
     };
     if !path.is_absolute()
@@ -326,34 +326,8 @@ pub fn needs_staging(path: &Path, source: Option<&Path>) -> bool {
     source.is_some_and(|dir| path.starts_with(dir)) || remote(path)
 }
 
-#[cfg(windows)]
 pub fn remote(path: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::{Component, Prefix};
-    use windows_sys::Win32::{
-        Storage::FileSystem::GetDriveTypeW, System::WindowsProgramming::DRIVE_REMOTE,
-    };
-
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return false;
-    };
-    match prefix.kind() {
-        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
-        Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {
-            let root: Vec<_> = prefix
-                .as_os_str()
-                .encode_wide()
-                .chain([u16::from(b'\\'), 0])
-                .collect();
-            unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
-        }
-        _ => false,
-    }
-}
-
-#[cfg(not(windows))]
-pub fn remote(_path: &Path) -> bool {
-    false
+    spm_selftest::flash_core::resolve::is_remote_path(path)
 }
 
 pub struct Staging(PathBuf);

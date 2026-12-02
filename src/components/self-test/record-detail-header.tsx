@@ -1,0 +1,283 @@
+import type { RefObject } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  Copy,
+  FileSpreadsheet,
+  MoreHorizontal,
+  ShieldCheck,
+  Trash2,
+  XCircle,
+} from "lucide-react";
+import { useTranslation } from "react-i18next";
+import type {
+  ExportEncoding,
+  ReviewPlan,
+  SelfTestExportFormat,
+  SelfTestRecord,
+  SelfTestSummary,
+  SelfTestVerdict,
+} from "@/api/self_test";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { formatIsoTimestamp } from "@/selftest/date";
+import { compactPath } from "@/selftest/flash-i18n";
+
+export function RecordDetailHeader({
+  detail,
+  detailPlan,
+  baselineSummary,
+  capturedId,
+  hasErrors,
+  exportedPath,
+  recordTitleRef,
+  onStartRename,
+  onCopy,
+  onQuickVerdict,
+  onOpenReview,
+  onFocusIssues,
+  onCopyMarkdown,
+  onExport,
+  onRequestDelete,
+}: {
+  detail: SelfTestRecord;
+  detailPlan: ReviewPlan | null;
+  baselineSummary: SelfTestSummary | null;
+  capturedId: string | null;
+  hasErrors: boolean;
+  exportedPath: string;
+  recordTitleRef: RefObject<HTMLHeadingElement | null>;
+  onStartRename: () => void;
+  onCopy: (text: string) => void;
+  onQuickVerdict: (verdict: SelfTestVerdict) => void;
+  onOpenReview: () => void;
+  onFocusIssues: () => void;
+  onCopyMarkdown: () => void;
+  onExport: (
+    id: string,
+    format: SelfTestExportFormat,
+    encoding?: ExportEncoding,
+  ) => void;
+  onRequestDelete: (id: string, label: string) => void;
+}) {
+  const { t } = useTranslation();
+
+  return (
+    <>
+      <header className="selftest-detail-header">
+        <div>
+          <h2
+            ref={recordTitleRef}
+            className="selftest-detail-title"
+            tabIndex={-1}
+            title={t("selftest.doubleClickRename")}
+            onDoubleClick={onStartRename}
+          >
+            {detail.name || `${detail.fields.model} · ${detail.fields.build}`}
+          </h2>
+          <p className="quiet">
+            {detail.test_type ? `${detail.test_type} · ` : ""}
+            {detail.fields.model} ·{" "}
+            <button
+              type="button"
+              className="selftest-meta-chip"
+              title={t("selftest.ctxCopyValue")}
+              onClick={() => onCopy(detail.fields.build)}
+            >
+              {detail.fields.build}
+            </button>{" "}
+            ·{" "}
+            <button
+              type="button"
+              className="selftest-meta-chip"
+              title={t("selftest.ctxCopyValue")}
+              onClick={() => onCopy(detail.serial)}
+            >
+              {detail.serial}
+            </button>{" "}
+            · {formatIsoTimestamp(detail.collected_at)}
+          </p>
+          <div className="selftest-detail-checks">
+            {capturedId === detail.id ? (
+              <span className="selftest-captured-status" role="status">
+                <CheckCircle2 size={14} aria-hidden="true" />
+                {t("selftest.captureSaved")}
+              </span>
+            ) : null}
+
+            {detail.fields.soc_vendor &&
+            detail.fields.soc_vendor !== "Unknown" &&
+            detail.fields.soc_vendor !== "(not set)" ? (
+              <Badge variant="secondary">
+                {detail.fields.soc_vendor}
+                {detail.fields.soc_model &&
+                detail.fields.soc_model !== "(not set)"
+                  ? ` · ${detail.fields.soc_model}`
+                  : ""}
+              </Badge>
+            ) : null}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <button
+                    type="button"
+                    className={`selftest-verdict-pill is-${detail.verdict}`}
+                    aria-label={`${t("selftest.verdictLabel")}: ${t(`selftest.verdict.${detail.verdict}`)}`}
+                  >
+                    <span>{t(`selftest.verdict.${detail.verdict}`)}</span>
+                    <ChevronDown size={11} aria-hidden="true" />
+                  </button>
+                }
+              />
+              <DropdownMenuContent align="start">
+                <DropdownMenuItem onClick={() => onQuickVerdict("pass")}>
+                  <CheckCircle2 aria-hidden="true" />
+                  {t("selftest.verdict.pass")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onQuickVerdict("fail")}>
+                  <XCircle aria-hidden="true" />
+                  {t("selftest.verdict.fail")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onQuickVerdict("pending")}>
+                  {t("selftest.verdict.pending")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {baselineSummary ? (
+              <span className="quiet">
+                {t("selftest.autoBaseline", {
+                  name: baselineSummary.name || baselineSummary.id,
+                })}
+              </span>
+            ) : null}
+          </div>
+        </div>
+        <div className="settings-actions">
+          <Button
+            variant={detailPlan?.ready ? "outline" : "secondary"}
+            size="sm"
+            onClick={onOpenReview}
+          >
+            <ShieldCheck aria-hidden="true" />
+            {t("selftest.review.open")}
+            {detailPlan
+              ? ` ${detailPlan.counts.confirmed + detailPlan.counts.waived}/${detailPlan.counts.required}`
+              : null}
+          </Button>
+          {hasErrors ? (
+            <Button size="sm" onClick={onFocusIssues}>
+              <AlertTriangle aria-hidden="true" />
+              {t("selftest.reviewIssues")}
+            </Button>
+          ) : null}
+          <Button variant="outline" size="sm" onClick={onCopyMarkdown}>
+            <Copy aria-hidden="true" />
+            {t("selftest.copyMarkdown")}
+          </Button>
+          <div className="selftest-split-btn">
+            <Button
+              variant="default"
+              size="sm"
+              className="selftest-export-primary"
+              title={`${t("selftest.exportXlsx")} (Ctrl+E)`}
+              onClick={() => onExport(detail.id, "xlsx")}
+            >
+              <FileSpreadsheet aria-hidden="true" />
+              {t("selftest.exportExcelShort")}
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    variant="default"
+                    size="icon-sm"
+                    className="selftest-export-caret"
+                    aria-label={t("selftest.exportMore")}
+                    title={t("selftest.exportMore")}
+                  >
+                    <ChevronDown aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onClick={() => onExport(detail.id, "markdown")}
+                >
+                  {t("selftest.exportMd")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onExport(detail.id, "json")}>
+                  {t("selftest.exportJson")}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onExport(detail.id, "csv")}>
+                  {t("selftest.exportCsv")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {(
+                  [
+                    ["bom", "selftest.encodingBom"],
+                    ["utf8", "selftest.encodingUtf8"],
+                    ["gbk", "selftest.encodingGbk"],
+                  ] as const
+                ).map(([encoding, label]) => (
+                  <DropdownMenuItem
+                    key={encoding}
+                    onClick={() => onExport(detail.id, "txt4", encoding)}
+                  >
+                    {t("selftest.exportTxt4")} · {t(label)}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("selftest.moreActions")}
+                  title={t("selftest.moreActions")}
+                >
+                  <MoreHorizontal aria-hidden="true" />
+                </Button>
+              }
+            />
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={onCopyMarkdown}>
+                <Copy aria-hidden="true" />
+                {t("selftest.copyMarkdown")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() =>
+                  onRequestDelete(
+                    detail.id,
+                    `${detail.model_code || detail.fields.model} · ${detail.fields.build}`,
+                  )
+                }
+              >
+                <Trash2 aria-hidden="true" />
+                {t("selftest.delete")}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </header>
+
+      {exportedPath ? (
+        <p className="quiet break-all" role="status" title={exportedPath}>
+          {t("selftest.exported", { path: compactPath(exportedPath, 64) })}
+        </p>
+      ) : null}
+    </>
+  );
+}

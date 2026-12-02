@@ -22,6 +22,7 @@ import { t } from "@/i18n";
 import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
 
 function toolLabel(kind: FlashToolKind): string {
   return t(`flashTools.kind.${kind}`);
@@ -37,8 +38,7 @@ export function FlashToolsPanel({
   onChanged?: () => void;
 }) {
   const [overview, setOverview] = useState<FlashToolsOverview | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("");
+  const { busy, status, setStatus, run } = useAsyncAction();
 
   const load = useCallback(async () => {
     try {
@@ -46,16 +46,14 @@ export function FlashToolsPanel({
     } catch (error) {
       setStatus(error instanceof Error ? error.message : String(error));
     }
-  }, []);
+  }, [setStatus]);
 
   useEffect(() => {
     void load();
   }, [load, toolsRevision]);
 
   async function handleScan() {
-    setBusy(true);
-    setStatus("");
-    try {
+    await run(async () => {
       const result = await scanFlashTools();
       setOverview(result.overview);
       setStatus(
@@ -66,11 +64,7 @@ export function FlashToolsPanel({
         }),
       );
       onChanged?.();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   async function handleBrowse(
@@ -79,9 +73,7 @@ export function FlashToolsPanel({
   ) {
     const picked = await pickFlashPath(pickType);
     if (!picked) return;
-    setBusy(true);
-    setStatus("");
-    try {
+    await run(async () => {
       const result = await configureFlashToolPath(picked, kind);
       setOverview(result.overview);
       setStatus(
@@ -90,25 +82,15 @@ export function FlashToolsPanel({
         }),
       );
       onChanged?.();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   async function handleReset(kind?: FlashToolKind) {
-    setBusy(true);
-    setStatus("");
-    try {
+    await run(async () => {
       setOverview(await resetFlashTools(kind));
       setStatus(t("flashTools.resetDone"));
       onChanged?.();
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
+    });
   }
 
   const effectiveBusy = disabled || busy;

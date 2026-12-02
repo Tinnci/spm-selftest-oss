@@ -1,10 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::self_test;
-
-use super::execute::vendor_exit_warning;
 use super::types::{AdbReconnectStatus, DirectFlashResult, FlashEngine, FlashHistoryEntry};
+use super::vendor_runner::vendor_exit_warning;
 
 const MAX_HISTORY_ENTRIES: usize = 100;
 
@@ -118,12 +116,7 @@ pub fn build_history_entry(
 }
 
 pub fn history_file_path() -> Result<PathBuf, String> {
-    let dir = self_test::data_dir().map_err(|error| {
-        error
-            .message
-            .unwrap_or_else(|| format!("Storage error: {}", error.code))
-    })?;
-    Ok(dir.join("flash-history.json"))
+    crate::self_test::storage::data_file_path("flash-history.json")
 }
 
 pub fn load_history_from(path: &Path) -> Result<Vec<FlashHistoryEntry>, String> {
@@ -144,8 +137,7 @@ pub fn append_history_to(
     let mut list = load_history_from(path).unwrap_or_default();
     list.insert(0, entry);
     list.truncate(MAX_HISTORY_ENTRIES);
-    let json = serde_json::to_vec_pretty(&list).map_err(|error| error.to_string())?;
-    self_test::write_atomic(path, &json).map_err(|error| error.message.unwrap_or(error.code))?;
+    crate::self_test::storage::save_json_atomic(path, &list)?;
     Ok(list)
 }
 

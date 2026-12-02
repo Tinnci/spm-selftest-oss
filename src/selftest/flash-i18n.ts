@@ -317,6 +317,10 @@ export function formatTransferStats(
   return parts.join(" · ");
 }
 
+export function formatExitCode(code: number): string {
+  return code < 0 ? `0x${(code >>> 0).toString(16)}` : String(code);
+}
+
 export function formatBytes(bytes: number): string {
   const gib = 1024 * 1024 * 1024;
   if (bytes >= gib) return `${(bytes / gib).toFixed(2)} GB`;

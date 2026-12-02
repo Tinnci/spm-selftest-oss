@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { call } from "@/api/transport";
 import { t, type Language } from "@/i18n";
+import { formatExitCode } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 
@@ -86,7 +87,7 @@ export function VendorFlashPanel({
         const exitCode = result.process_exit_code ?? 0;
         const warning = exitCode
           ? t("vendorFlash.abnormalExit", {
-              exitCode: `0x${(exitCode >>> 0).toString(16)}`,
+              exitCode: formatExitCode(exitCode),
             })
           : "";
         setStatus([status, warning].filter(Boolean).join(" "));
