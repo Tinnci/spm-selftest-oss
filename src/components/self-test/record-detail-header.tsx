@@ -251,11 +251,6 @@ export function RecordDetailHeader({
               }
             />
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={onCopyMarkdown}>
-                <Copy aria-hidden="true" />
-                {t("selftest.copyMarkdown")}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"
                 onClick={() =>
