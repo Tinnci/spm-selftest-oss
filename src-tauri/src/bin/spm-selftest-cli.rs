@@ -864,6 +864,8 @@ fn run() -> ExitCode {
                             result.process_exit_code,
                         ),
                         log_path: result.log_path.clone(),
+                        adb_reconnect: Some(result.adb_reconnect),
+                        outcome_kind: None,
                     });
                     if json {
                         print_json(&result)
@@ -911,6 +913,8 @@ fn run() -> ExitCode {
                             verified: false,
                             error: Some(error.clone()),
                             log_path: None,
+                            adb_reconnect: None,
+                            outcome_kind: None,
                         });
                     }
                     fail(

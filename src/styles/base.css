@@ -685,7 +685,7 @@ h1 {
 }
 @container (min-width: 900px) {
   .direct-flash-grid {
-    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   }
 }
 .workspace-dialog-title {

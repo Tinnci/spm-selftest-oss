@@ -366,6 +366,31 @@ pub struct VendorDownloadStatus {
     passed: bool,
     passed_after_end: bool,
     failed: bool,
+    detected_error_code: Option<String>,
+    saw_port_timeout: bool,
+    saw_handshake_fail: bool,
+}
+
+fn extract_vendor_error_code(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
+    for idx in 0..bytes.len() {
+        if bytes[idx] == b'0'
+            && idx + 2 < bytes.len()
+            && (bytes[idx + 1] == b'x' || bytes[idx + 1] == b'X')
+        {
+            let rest = &line[idx + 2..];
+            let hex_len = rest.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
+            if (6..=8).contains(&hex_len) {
+                return Some(format!("0x{}", rest[..hex_len].to_ascii_uppercase()));
+            }
+        }
+    }
+    for token in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+        if (token.starts_with("S_BROM_") || token.starts_with("STATUS_")) && token.len() > 7 {
+            return Some(token.to_owned());
+        }
+    }
+    None
 }
 
 impl VendorDownloadStatus {
@@ -377,6 +402,30 @@ impl VendorDownloadStatus {
             self.passed_after_end |= self.ended;
         } else if line.starts_with("Download Result = Failed;") {
             self.failed = true;
+        }
+
+        if self.detected_error_code.is_none() {
+            self.detected_error_code = extract_vendor_error_code(line);
+        }
+
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("search usb port timed out")
+            || lower.contains("failed to find usb port")
+            || lower.contains("open com port failed")
+            || lower.contains("s_com_port_open_fail")
+            || lower.contains("com port not found")
+        {
+            self.saw_port_timeout = true;
+        }
+        if lower.contains("0xc0010001")
+            || lower.contains("s_brom_cmd_startcmd_fail")
+            || lower.contains("status_brom_cmd_startcmd_fail")
+            || lower.contains("connect brom failed")
+            || lower.contains("handshake failed")
+            || lower.contains("brom handshake")
+            || (lower.contains("preloader") && lower.contains("fail"))
+        {
+            self.saw_handshake_fail = true;
         }
     }
 
@@ -394,9 +443,29 @@ impl VendorDownloadStatus {
     ) -> Result<(i32, bool), String> {
         let exit_code = status.code();
         if !self.successful(exit_code, unisoc) {
+            let log_display = log_path.display();
+            if self.saw_port_timeout {
+                let code_suffix = self
+                    .detected_error_code
+                    .as_deref()
+                    .map(|code| format!(" [{code}]"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "Download port not detected (vendor tool USB port search timed out){code_suffix}. Log: {log_display}"
+                ));
+            }
+            if self.saw_handshake_fail {
+                let code_part = self
+                    .detected_error_code
+                    .as_deref()
+                    .map(|code| format!(" ({code})"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "MediaTek PreLoader handshake failed{code_part}. No partitions written. Log: {log_display}"
+                ));
+            }
             return Err(format!(
-                "The vendor tool did not confirm a successful download ({status}). Log: {}",
-                log_path.display()
+                "The vendor tool did not confirm a successful download ({status}). Log: {log_display}"
             ));
         }
         Ok((exit_code.unwrap_or(0), self.passed))
@@ -1661,5 +1730,46 @@ mod tests {
             select_unauthorized_adb_device(&two_unauthorized[..1], None).as_deref(),
             Some("UNAUTH_A")
         );
+    }
+
+    #[test]
+    fn classifies_mtk_v5_port_timeout_handshake_and_generic_failures() {
+        #[cfg(windows)]
+        let failed_status = {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(1)
+        };
+        #[cfg(unix)]
+        let failed_status = {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(256)
+        };
+
+        let log_path = std::path::Path::new("C:\\logs\\flash-1.log");
+
+        let mut timeout_status = VendorDownloadStatus::default();
+        timeout_status.observe("Search USB port timed out!");
+        let err = timeout_status
+            .complete(failed_status, false, log_path)
+            .unwrap_err();
+        assert!(err.starts_with("Download port not detected"));
+        assert!(err.contains("Log: C:\\logs\\flash-1.log"));
+
+        let mut handshake_status = VendorDownloadStatus::default();
+        handshake_status.observe("Connect BROM failed: S_BROM_CMD_STARTCMD_FAIL (0xC0010001)");
+        let err = handshake_status
+            .complete(failed_status, false, log_path)
+            .unwrap_err();
+        assert!(err.starts_with("MediaTek PreLoader handshake failed (0xC0010001)"));
+        assert!(err.contains("No partitions written."));
+        assert!(err.contains("Log: C:\\logs\\flash-1.log"));
+
+        let mut generic_status = VendorDownloadStatus::default();
+        generic_status.observe("Unexpected vendor failure");
+        let err = generic_status
+            .complete(failed_status, false, log_path)
+            .unwrap_err();
+        assert!(err.starts_with("The vendor tool did not confirm a successful download"));
+        assert!(err.contains("Log: C:\\logs\\flash-1.log"));
     }
 }

@@ -1479,4 +1479,244 @@ describe("Direct version flashing", () => {
     await screen.findByText("Firmware download stopped.");
     expect(screen.queryByRole("button", { name: "Stop download" })).toBeNull();
   });
+
+  it("renders distinct outcomes for port timeout, BROM handshake failure, and unverified ADB", async () => {
+    const scatterPath = String.raw`D:\MTK\MT6768_Android_scatter.txt`;
+    const logPath = String.raw`C:\logs\flash-mtk-1.log`;
+    let flashAttempt = 0;
+
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools") return { firmware_download: false } as T;
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: scatterPath,
+          normalizedPath: scatterPath,
+          isRemote: false,
+          isArchive: false,
+          engine: "mtk_v5",
+          selectedFile: "MT6768_Android_scatter.txt",
+          summary: "MT6768 · EMMC",
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [
+            {
+              id: "com:3",
+              transport: "com_port",
+              label: "COM3 · MediaTek PreLoader USB VCOM",
+              serial: null,
+              port: 3,
+              model: null,
+              product: null,
+              socVendor: "MediaTek",
+              socModel: null,
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 90,
+              reasons: [],
+              modePlan: {
+                currentMode: "mtk_vcom",
+                requiredMode: "mtk_vcom",
+                transition: "already_ready",
+                commandHint: null,
+                instruction: "Ready on COM3",
+              },
+            },
+          ],
+          recommendedId: "com:3",
+          multipleMatches: false,
+          defaultModeGuidance: "Connect MediaTek VCOM",
+        } as T;
+      }
+      if (command === "flash_execute_version") {
+        flashAttempt += 1;
+        if (flashAttempt === 1) {
+          throw new Error(
+            "Timed out after 120s waiting for a download COM port.",
+          );
+        }
+        if (flashAttempt === 2) {
+          throw new Error(
+            `MediaTek PreLoader handshake failed (0xC0010001). No partitions written. Log: ${logPath}`,
+          );
+        }
+        return {
+          engine: "mtk_v5",
+          verified: true,
+          processExitCode: 0,
+          writeConfirmation: "confirmed",
+          adbReconnect: "skipped",
+          logPath,
+          output: "Download Result = Passed;",
+          resolvedFile: "MT6768_Android_scatter.txt",
+          port: 3,
+          adbSerial: null,
+          adbBootCompleted: null,
+          adbBuildId: null,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const input = screen.getByLabelText("Firmware version path");
+    await user.type(input, scatterPath);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("MT6768 · EMMC");
+
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    await screen.findByRole("heading", { name: "Download port not detected" });
+    expect(
+      screen.getByText("Waited 120 s for COM3 · No partitions written"),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh ports" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("heading", {
+      name: "COM3 detected · Handshake failed",
+    });
+    expect(screen.getByText("MediaTek PreLoader · COM3")).toBeTruthy();
+    expect(screen.getByText("No partitions were written.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open log" })).toBeTruthy();
+    const detailsEl = screen
+      .getByText("Technical details")
+      .closest("details") as HTMLDetailsElement;
+    expect(detailsEl.open).toBe(false);
+    expect(within(detailsEl).getByText("0xC0010001")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("heading", { name: "Firmware written" });
+    expect(screen.getByText("Firmware write")).toBeTruthy();
+    expect(screen.getByText("Android reconnect")).toBeTruthy();
+    expect(screen.getByText("Android boot unverified")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check ADB" })).toBeTruthy();
+  });
+
+  it("shows 3 recent history rows by default with stage-specific failure badges and Open log", async () => {
+    const entries = [
+      {
+        id: "h1",
+        timestamp: "2026-12-02T11:00:00Z",
+        inputPath: String.raw`D:\fw\1`,
+        resolvedFile: "scatter_1.txt",
+        engine: "mtk_v5",
+        targetLabel: "COM3",
+        serial: null,
+        port: 3,
+        status: "failed",
+        verified: false,
+        error: "MediaTek PreLoader handshake failed (0xC0010001).",
+        logPath: String.raw`C:\logs\h1.log`,
+        outcomeKind: "handshake_failed",
+      },
+      {
+        id: "h2",
+        timestamp: "2026-12-02T10:00:00Z",
+        inputPath: String.raw`D:\fw\2`,
+        resolvedFile: "scatter_2.txt",
+        engine: "mtk_v5",
+        targetLabel: "COM3",
+        serial: null,
+        port: 3,
+        status: "failed",
+        verified: false,
+        error: "Timed out after 120s waiting for a download COM port.",
+        logPath: null,
+        outcomeKind: "port_not_detected",
+      },
+      {
+        id: "h3",
+        timestamp: "2026-12-02T09:00:00Z",
+        inputPath: String.raw`D:\fw\3`,
+        resolvedFile: "scatter_3.txt",
+        engine: "mtk_v5",
+        targetLabel: "COM3",
+        serial: null,
+        port: 3,
+        status: "passed",
+        verified: true,
+        error: null,
+        logPath: String.raw`C:\logs\h3.log`,
+        adbReconnect: "skipped",
+        outcomeKind: "written_unverified",
+      },
+      {
+        id: "h4",
+        timestamp: "2026-12-02T08:00:00Z",
+        inputPath: String.raw`D:\fw\4`,
+        resolvedFile: "scatter_4.txt",
+        engine: "mtk_v5",
+        targetLabel: "ADB: DEV4",
+        serial: "DEV4",
+        port: null,
+        status: "passed",
+        verified: true,
+        error: null,
+        logPath: null,
+        adbReconnect: "connected",
+        outcomeKind: "written_verified",
+      },
+    ];
+
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools") return { firmware_download: false } as T;
+      if (command === "flash_history_list") return entries as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [],
+          recommendedId: null,
+          multipleMatches: false,
+          defaultModeGuidance: "Connect device",
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    await screen.findByText("Handshake failed");
+    expect(screen.getByText("Port not detected")).toBeTruthy();
+    expect(screen.getByText("Written · Boot unverified")).toBeTruthy();
+    expect(screen.queryByText("scatter_4.txt")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Open log" }).length).toBe(2);
+
+    await user.click(
+      screen.getByRole("button", { name: "Show all 4 attempts" }),
+    );
+    expect(screen.getByText("scatter_4.txt")).toBeTruthy();
+    expect(screen.getByText("Written · ADB verified")).toBeTruthy();
+  });
 });

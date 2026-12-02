@@ -444,6 +444,8 @@ Class Name:                 Ports
                     verified: true,
                     error: None,
                     log_path: None,
+                    adb_reconnect: None,
+                    outcome_kind: None,
                 },
             )
             .unwrap();

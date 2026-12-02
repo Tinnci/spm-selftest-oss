@@ -270,6 +270,14 @@ export type DirectFlashBatchResult = {
   outcomes: BatchTargetOutcome[];
 };
 
+export type FlashOutcomeKind =
+  | "written_verified"
+  | "written_unverified"
+  | "written_unauthorized"
+  | "port_not_detected"
+  | "handshake_failed"
+  | "failed";
+
 export type FlashHistoryEntry = {
   id: string;
   timestamp: string;
@@ -283,6 +291,8 @@ export type FlashHistoryEntry = {
   verified: boolean;
   error: string | null;
   logPath: string | null;
+  adbReconnect?: AdbReconnectStatus | null;
+  outcomeKind?: FlashOutcomeKind | null;
 };
 
 export type MtkRebootMode = "preloader" | "download" | "manual";

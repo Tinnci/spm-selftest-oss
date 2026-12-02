@@ -154,6 +154,10 @@ pub struct FlashHistoryEntry {
     pub verified: bool,
     pub error: Option<String>,
     pub log_path: Option<PathBuf>,
+    #[serde(default)]
+    pub adb_reconnect: Option<AdbReconnectStatus>,
+    #[serde(default)]
+    pub outcome_kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
