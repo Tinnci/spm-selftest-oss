@@ -139,6 +139,36 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         })
         .collect();
 
+    let mut overlay_keys = BTreeSet::new();
+    if let Some(layout) = &left.launcher_layout {
+        overlay_keys.extend(layout.overlay_resources.keys().cloned());
+    }
+    if let Some(layout) = &right.launcher_layout {
+        overlay_keys.extend(layout.overlay_resources.keys().cloned());
+    }
+    let mut launcher_overlay_diffs = Vec::new();
+    for key in overlay_keys {
+        let l = left
+            .launcher_layout
+            .as_ref()
+            .and_then(|layout| layout.overlay_resources.get(&key))
+            .cloned()
+            .unwrap_or_default();
+        let r = right
+            .launcher_layout
+            .as_ref()
+            .and_then(|layout| layout.overlay_resources.get(&key))
+            .cloned()
+            .unwrap_or_default();
+        if l != r {
+            launcher_overlay_diffs.push(SelfTestFieldDiff {
+                key,
+                left: l,
+                right: r,
+            });
+        }
+    }
+
     SelfTestDiff {
         left_id: left.id.clone(),
         right_id: right.id.clone(),
@@ -154,5 +184,6 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         features_removed,
         features_unchanged,
         features_same,
+        launcher_overlay_diffs,
     }
 }

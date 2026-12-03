@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Folder,
+  Layers,
   LayoutGrid,
   RefreshCw,
   Sparkles,
@@ -12,9 +13,15 @@ import { EmptyState } from "@/components/empty-state";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HighlightText } from "@/components/ui/highlight-text";
+import { Input } from "@/components/ui/input";
 import { SearchInput } from "@/components/ui/search-input";
-import type { LauncherItem, LauncherLayout } from "../../api/self_test";
+import {
+  selfTestOverlayLookup,
+  type LauncherItem,
+  type LauncherLayout,
+} from "../../api/self_test";
 import { useCopyWithToast } from "../../hooks/useCopyWithToast";
+import { errorText } from "../../selftest/errors";
 
 function itemLabel(item: LauncherItem): string {
   if (item.title) return item.title;
@@ -40,6 +47,38 @@ function itemKey(item: LauncherItem): string {
   return `${item.container}:${item.id}:${item.screen}:${item.cell_x}:${item.cell_y}`;
 }
 
+const OVERLAY_RESOURCE_KEYS: ReadonlyArray<readonly [string, string]> = [
+  ["string/default_home_screen_style", "homeScreenStyle"],
+  ["string/default_pull_down_value", "pullDownAction"],
+  ["string/default_folder_icon_model", "folderIconModel"],
+  ["string/default_folder_name", "folderName"],
+  ["bool/show_home_screen_style_settings", "showStyleSettings"],
+  ["bool/enable_grid_option", "enableGridOption"],
+  ["array/home_screen_style_values", "homeStyleValues"],
+  ["array/pull_down_action_values", "pullDownValues"],
+  ["integer/grid_folder_page_columns", "folderColumns"],
+  ["integer/grid_folder_page_rows", "folderRows"],
+  ["bool/allow_rotation", "allowRotation"],
+  ["bool/enable_two_panel_home", "enableTwoPanelHome"],
+  ["bool/hotseat_transpose_layout_with_orientation", "hotseatTranspose"],
+  ["bool/config_enable_minus_one", "enableMinusOne"],
+  ["string/default_workspace_layout", "defaultWorkspaceLayout"],
+  ["integer/config_workspaceDefaultScreen", "workspaceDefaultScreen"],
+];
+
+const OVERLAY_KEY_MAP = new Map<string, string>(OVERLAY_RESOURCE_KEYS);
+
+const OVERLAY_VALUE_TOKENS = new Set([
+  "dual",
+  "single",
+  "notification",
+  "none",
+  "search",
+  "auto",
+  "true",
+  "false",
+]);
+
 export function LauncherLayoutPanel({
   layout,
   serial,
@@ -59,9 +98,34 @@ export function LauncherLayoutPanel({
   const [activeScreen, setActiveScreen] = useState<number | "all">(0);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [lookupQuery, setLookupQuery] = useState("");
+  const [lookingUp, setLookingUp] = useState(false);
+  const [lookupResult, setLookupResult] = useState<{
+    spec: string;
+    value: string;
+  } | null>(null);
+  const [lookupError, setLookupError] = useState("");
   const copyTimerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => () => clearTimeout(copyTimerRef.current), []);
+
+  const handleOverlayLookup = async () => {
+    const query = lookupQuery.trim();
+    if (!serial || !query || lookingUp) return;
+    const defaultPkg = layout?.launcher_package || "com.android.launcher3";
+    setLookingUp(true);
+    setLookupError("");
+    try {
+      const value = await selfTestOverlayLookup(serial, defaultPkg, query);
+      const spec = query.includes(":") ? query : `${defaultPkg}:${query}`;
+      setLookupResult({ spec, value });
+    } catch (err) {
+      setLookupResult(null);
+      setLookupError(errorText(err));
+    } finally {
+      setLookingUp(false);
+    }
+  };
 
   const handleCopyValue = async (key: string, value: string) => {
     const ok = await copyWithToast(value);
@@ -189,6 +253,46 @@ export function LauncherLayoutPanel({
     }
     return slots;
   }, [layout]);
+
+  const overlayEntries = useMemo(() => {
+    const map = layout?.overlay_resources;
+    if (!map) return [];
+    const entries = Object.entries(map);
+    if (!entries.length) return [];
+    const order = new Map<string, number>(
+      OVERLAY_RESOURCE_KEYS.map(([key], idx) => [key, idx]),
+    );
+    return entries.sort(([a], [b]) => {
+      const ia = order.get(a);
+      const ib = order.get(b);
+      if (ia !== undefined && ib !== undefined) return ia - ib;
+      if (ia !== undefined) return -1;
+      if (ib !== undefined) return 1;
+      return a.localeCompare(b);
+    });
+  }, [layout]);
+
+  const formatOverlayValue = (key: string, raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed) return "-";
+    if (key.startsWith("array/")) {
+      return trimmed
+        .split(",")
+        .map((part) => {
+          const token = part.trim();
+          const lower = token.toLowerCase();
+          return OVERLAY_VALUE_TOKENS.has(lower)
+            ? t(`selftest.launcher.overlay.val.${lower}`)
+            : token;
+        })
+        .join(", ");
+    }
+    const lower = trimmed.toLowerCase();
+    if (OVERLAY_VALUE_TOKENS.has(lower)) {
+      return t(`selftest.launcher.overlay.val.${lower}`);
+    }
+    return trimmed;
+  };
 
   const selectItem = (item: LauncherItem) => {
     setSelectedKey(itemKey(item));
@@ -671,6 +775,137 @@ export function LauncherLayoutPanel({
               </div>
             </div>
           </div>
+
+          {overlayEntries.length > 0 || serial ? (
+            <section
+              className="selftest-launcher-card selftest-launcher-overlay"
+              aria-labelledby="selftest-launcher-overlay-title"
+            >
+              <div className="selftest-launcher-card-head">
+                <div>
+                  <strong
+                    id="selftest-launcher-overlay-title"
+                    className="selftest-launcher-overlay-title"
+                  >
+                    <Layers size={13} aria-hidden="true" />
+                    {t("selftest.launcher.overlay.title")}
+                  </strong>
+                  <p className="selftest-launcher-chip">
+                    {t("selftest.launcher.overlay.note")}
+                  </p>
+                </div>
+                {overlayEntries.length > 0 ? (
+                  <Badge variant="outline">{overlayEntries.length}</Badge>
+                ) : null}
+              </div>
+              {overlayEntries.length > 0 ? (
+                <dl className="selftest-launcher-overlay-list">
+                  {overlayEntries.map(([key, rawValue]) => {
+                    const slug = OVERLAY_KEY_MAP.get(key);
+                    const label = slug
+                      ? t(`selftest.launcher.overlay.key.${slug}`)
+                      : key;
+                    const formatted = formatOverlayValue(key, rawValue);
+                    const pkg =
+                      layout.launcher_package || "com.android.launcher3";
+                    const fullResourceId = `${pkg}:${key}`;
+                    const copyId = `overlay:${key}`;
+                    const showRaw = formatted !== rawValue.trim();
+                    return (
+                      <div key={key} className="selftest-launcher-overlay-row">
+                        <dt title={fullResourceId}>{label}</dt>
+                        <dd>
+                          <span className="selftest-launcher-overlay-val">
+                            {formatted}
+                          </span>
+                          {showRaw ? (
+                            <code className="selftest-launcher-overlay-raw">
+                              {rawValue}
+                            </code>
+                          ) : null}
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={t("selftest.launcher.overlay.copyRes", {
+                              resource: fullResourceId,
+                            })}
+                            title={fullResourceId}
+                            onClick={() =>
+                              void handleCopyValue(copyId, fullResourceId)
+                            }
+                          >
+                            {copiedKey === copyId ? (
+                              <Check size={12} aria-hidden="true" />
+                            ) : (
+                              <Copy size={12} aria-hidden="true" />
+                            )}
+                          </Button>
+                        </dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              ) : null}
+              <form
+                className="selftest-launcher-lookup"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void handleOverlayLookup();
+                }}
+              >
+                <Input
+                  value={lookupQuery}
+                  placeholder="string/default_pull_down_value"
+                  aria-label={t("selftest.launcher.overlay.lookupLabel")}
+                  disabled={!serial || lookingUp}
+                  onChange={(event) => setLookupQuery(event.target.value)}
+                />
+                <Button
+                  type="submit"
+                  variant="outline"
+                  size="sm"
+                  disabled={!serial || lookingUp || !lookupQuery.trim()}
+                >
+                  {t(
+                    lookingUp
+                      ? "selftest.launcher.checking"
+                      : "selftest.launcher.overlay.query",
+                  )}
+                </Button>
+              </form>
+              {lookupResult ? (
+                <div className="selftest-launcher-lookup-result" role="status">
+                  <code className="selftest-launcher-overlay-raw">
+                    {lookupResult.spec}
+                  </code>
+                  <span className="selftest-launcher-overlay-val">
+                    {lookupResult.value}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t("selftest.ctxCopyValue")}
+                    onClick={() =>
+                      void handleCopyValue("lookup-result", lookupResult.value)
+                    }
+                  >
+                    {copiedKey === "lookup-result" ? (
+                      <Check size={12} aria-hidden="true" />
+                    ) : (
+                      <Copy size={12} aria-hidden="true" />
+                    )}
+                  </Button>
+                </div>
+              ) : null}
+              {lookupError ? (
+                <p role="alert" className="cal-region-error">
+                  {lookupError}
+                </p>
+              ) : null}
+            </section>
+          ) : null}
         </>
       )}
     </div>

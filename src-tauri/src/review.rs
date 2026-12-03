@@ -543,6 +543,7 @@ mod tests {
             features_removed: Vec::new(),
             features_unchanged: 0,
             features_same: Vec::new(),
+            launcher_overlay_diffs: Vec::new(),
         }
     }
 

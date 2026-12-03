@@ -125,6 +125,7 @@ fn main() {
             "self_test_env",
             "self_test_run",
             "self_test_launcher_layout",
+            "self_test_overlay_lookup",
             "self_test_list",
             "self_test_get",
             "self_test_update_meta",

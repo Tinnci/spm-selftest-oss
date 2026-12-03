@@ -50,6 +50,7 @@ export type LauncherLayout = {
   source: string;
   items: LauncherItem[];
   notes: string[];
+  overlay_resources?: Record<string, string>;
 };
 
 export type SelfTestVerdict = "pending" | "pass" | "fail";
@@ -218,6 +219,7 @@ export type SelfTestDiff = {
   right_id: string;
   field_changes: { key: string; left: string; right: string }[];
   key_fields: { key: string; left: string; right: string }[];
+  launcher_overlay_diffs?: { key: string; left: string; right: string }[];
   drm_facts_added: string[];
   drm_facts_removed: string[];
   packages_added: string[];
@@ -283,6 +285,18 @@ export function selfTestLauncherLayout(
   return call<LauncherLayout>("self_test_launcher_layout", {
     adbPath: adbPath?.trim() || null,
     serial,
+  });
+}
+
+export function selfTestOverlayLookup(
+  serial: string,
+  packageName: string,
+  resource: string,
+): Promise<string> {
+  return call<string>("self_test_overlay_lookup", {
+    serial,
+    package: packageName,
+    resource,
   });
 }
 

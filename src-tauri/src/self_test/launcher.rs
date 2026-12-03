@@ -1,6 +1,26 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::*;
+
+pub const LAUNCHER_OVERLAY_RESOURCES: &[&str] = &[
+    "string/default_home_screen_style",
+    "string/default_pull_down_value",
+    "string/default_folder_icon_model",
+    "string/default_folder_name",
+    "bool/show_home_screen_style_settings",
+    "bool/enable_grid_option",
+    "array/home_screen_style_values",
+    "array/pull_down_action_values",
+    "integer/grid_folder_page_columns",
+    "integer/grid_folder_page_rows",
+    "bool/allow_rotation",
+    "bool/enable_two_panel_home",
+    "bool/hotseat_transpose_layout_with_orientation",
+    "bool/config_enable_minus_one",
+    "string/default_workspace_layout",
+    "integer/config_workspaceDefaultScreen",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LauncherItem {
@@ -35,6 +55,8 @@ pub struct LauncherLayout {
     pub items: Vec<LauncherItem>,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overlay_resources: BTreeMap<String, String>,
 }
 
 pub fn parse_default_launcher(shortcut_out: &str, resolve_out: &str) -> (String, String) {
@@ -521,6 +543,190 @@ fn infer_grid_dimensions(
     (final_cols, final_rows, final_hotseat)
 }
 
+fn is_safe_package_name(pkg: &str) -> bool {
+    !pkg.is_empty()
+        && pkg
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_')
+}
+
+fn is_overlay_error_line(line: &str) -> bool {
+    line.starts_with("Error:")
+        || line.starts_with("Exception")
+        || line.starts_with("Unknown command")
+        || line.starts_with("Resource not found")
+        || line == "null"
+}
+
+fn clean_overlay_output(lines: &[String]) -> Option<String> {
+    let body: Vec<&str> = lines
+        .iter()
+        .map(|item| item.trim())
+        .filter(|item| !item.is_empty())
+        .collect();
+    let first = *body.first()?;
+    if is_overlay_error_line(first) {
+        return None;
+    }
+    let joined = if body.len() == 1 {
+        first
+            .strip_prefix('[')
+            .and_then(|val| val.strip_suffix(']'))
+            .unwrap_or(first)
+            .trim()
+            .to_owned()
+    } else {
+        let cleaned: Vec<&str> = body
+            .iter()
+            .copied()
+            .map(|part| part.trim_matches(['[', ']', ',']).trim())
+            .filter(|part| !part.is_empty())
+            .collect();
+        cleaned.join(", ")
+    };
+    if joined.is_empty() || is_overlay_error_line(&joined) {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+pub fn normalize_overlay_lookup_args(
+    package: &str,
+    resource: &str,
+) -> Result<(String, String), String> {
+    let pkg = package.trim();
+    if !is_safe_package_name(pkg) {
+        return Err("Invalid Android package name.".into());
+    }
+    let res = resource.trim();
+    if res.is_empty()
+        || !res
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':' | '/'))
+    {
+        return Err("Invalid overlay resource specification.".into());
+    }
+    let (res_pkg, type_and_name) = match res.split_once(':') {
+        Some((explicit_pkg, rest)) => {
+            if !is_safe_package_name(explicit_pkg) || rest.contains(':') {
+                return Err("Invalid overlay resource package prefix.".into());
+            }
+            (Some(explicit_pkg), rest)
+        }
+        None => (None, res),
+    };
+    let Some((res_type, res_name)) = type_and_name.split_once('/') else {
+        return Err("Overlay resource must be in type/name or pkg:type/name format.".into());
+    };
+    if res_type.is_empty()
+        || res_name.is_empty()
+        || res_name.contains('/')
+        || !res_type
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        || !res_name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+    {
+        return Err("Overlay resource must contain valid type/name identifiers.".into());
+    }
+    let full_spec = match res_pkg {
+        Some(explicit_pkg) => format!("{explicit_pkg}:{res_type}/{res_name}"),
+        None => format!("{pkg}:{res_type}/{res_name}"),
+    };
+    Ok((pkg.to_owned(), full_spec))
+}
+
+pub async fn lookup_overlay_resource(
+    adb: &Path,
+    serial: &str,
+    package: &str,
+    resource: &str,
+) -> Result<String, String> {
+    let serial = serial.trim();
+    if serial.is_empty() || !crate::device_probe::is_token(serial) {
+        return Err("Invalid ADB serial.".into());
+    }
+    let (pkg, full_spec) = normalize_overlay_lookup_args(package, resource)?;
+    let raw = run_adb(
+        adb,
+        &[
+            "-s", serial, "shell", "cmd", "overlay", "lookup", &pkg, &full_spec,
+        ],
+    )
+    .await?;
+    let lines: Vec<String> = raw.lines().map(str::to_owned).collect();
+    clean_overlay_output(&lines).ok_or_else(|| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            format!("Overlay resource not found: {full_spec}")
+        } else {
+            trimmed.to_owned()
+        }
+    })
+}
+
+pub fn parse_overlay_lookup_batch(raw: &str) -> BTreeMap<String, String> {
+    let mut results = BTreeMap::new();
+    let mut current_res: Option<String> = None;
+    let mut current_lines: Vec<String> = Vec::new();
+
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("===OVERLAY:")
+            && let Some(res) = rest.strip_suffix("===")
+        {
+            current_res = Some(res.trim().to_owned());
+            current_lines.clear();
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("__STATUS:")
+            && let Some(code) = rest.strip_suffix("__")
+        {
+            if let Some(res) = current_res.take()
+                && code.trim() == "0"
+                && !res.is_empty()
+                && let Some(value) = clean_overlay_output(&current_lines)
+            {
+                results.insert(res, value);
+            }
+            current_lines.clear();
+            continue;
+        }
+        if current_res.is_some() {
+            current_lines.push(line.to_owned());
+        }
+    }
+
+    results
+}
+
+async fn collect_launcher_overlay_resources(
+    adb: &Path,
+    serial: &str,
+    launcher_package: &str,
+) -> BTreeMap<String, String> {
+    let pkg = if is_safe_package_name(launcher_package) {
+        launcher_package
+    } else {
+        "com.android.launcher3"
+    };
+    let script = LAUNCHER_OVERLAY_RESOURCES
+        .iter()
+        .map(|res| {
+            format!(
+                "echo \"===OVERLAY:{res}===\"; cmd overlay lookup {pkg} {pkg}:{res} 2>&1; echo \"__STATUS:$?__\""
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    match run_adb(adb, &["-s", serial, "shell", "sh", "-c", &script]).await {
+        Ok(raw) => parse_overlay_lookup_batch(&raw),
+        Err(_) => BTreeMap::new(),
+    }
+}
+
 pub async fn collect_launcher_layout(adb: &Path, serial: &str) -> LauncherLayout {
     let shortcut_out = run_adb(
         adb,
@@ -650,6 +856,8 @@ pub async fn collect_launcher_layout(adb: &Path, serial: &str) -> LauncherLayout
 
     let (grid_columns, grid_rows, hotseat_count) =
         infer_grid_dimensions(&items, cols, rows, hotseat);
+    let overlay_resources =
+        collect_launcher_overlay_resources(adb, serial, &launcher_package).await;
 
     LauncherLayout {
         collected_at: chrono::Local::now().to_rfc3339(),
@@ -663,6 +871,7 @@ pub async fn collect_launcher_layout(adb: &Path, serial: &str) -> LauncherLayout
         source,
         items,
         notes,
+        overlay_resources,
     }
 }
 
@@ -765,5 +974,121 @@ mod tests {
         assert_eq!(items[3].container, "folder");
         assert_eq!(items[3].folder_id.as_deref(), Some("24"));
         assert_eq!(items[3].rank, 0);
+    }
+
+    #[test]
+    fn parses_overlay_lookup_batch_for_all_types_and_ignores_errors() {
+        let raw = concat!(
+            "===OVERLAY:string/default_home_screen_style===\n",
+            "dual\n",
+            "__STATUS:0__\n",
+            "===OVERLAY:bool/show_home_screen_style_settings===\n",
+            "true\n",
+            "__STATUS:0__\n",
+            "===OVERLAY:integer/grid_folder_page_columns===\n",
+            "3\n",
+            "__STATUS:0__\n",
+            "===OVERLAY:array/home_screen_style_values===\n",
+            "[\n",
+            "  single\n",
+            "  dual\n",
+            "]\n",
+            "__STATUS:0__\n",
+            "===OVERLAY:array/pull_down_action_values===\n",
+            "none\n",
+            "notification\n",
+            "search\n",
+            "__STATUS:0__\n",
+            "===OVERLAY:string/default_folder_name===\n",
+            "Error: resource not found\n",
+            "__STATUS:1__\n",
+            "===OVERLAY:string/default_folder_icon_model===\n",
+            "Resource not found\n",
+            "__STATUS:0__\n",
+            "===OVERLAY:bool/enable_grid_option===\n",
+            "null\n",
+            "__STATUS:0__\n",
+            "===OVERLAY:integer/grid_folder_page_rows===\n",
+            "Exception occurred while executing 'lookup':\n",
+            "__STATUS:0__\n",
+        );
+
+        let parsed = parse_overlay_lookup_batch(raw);
+        assert_eq!(parsed.len(), 5);
+        assert_eq!(
+            parsed
+                .get("string/default_home_screen_style")
+                .map(String::as_str),
+            Some("dual")
+        );
+        assert_eq!(
+            parsed
+                .get("bool/show_home_screen_style_settings")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            parsed
+                .get("integer/grid_folder_page_columns")
+                .map(String::as_str),
+            Some("3")
+        );
+        assert_eq!(
+            parsed
+                .get("array/home_screen_style_values")
+                .map(String::as_str),
+            Some("single, dual")
+        );
+        assert_eq!(
+            parsed
+                .get("array/pull_down_action_values")
+                .map(String::as_str),
+            Some("none, notification, search")
+        );
+        assert!(!parsed.contains_key("string/default_folder_name"));
+        assert!(!parsed.contains_key("string/default_folder_icon_model"));
+        assert!(!parsed.contains_key("bool/enable_grid_option"));
+        assert!(!parsed.contains_key("integer/grid_folder_page_rows"));
+    }
+
+    #[test]
+    fn normalizes_overlay_lookup_args_and_rejects_injection() {
+        assert_eq!(
+            normalize_overlay_lookup_args(
+                "com.android.launcher3",
+                "string/default_pull_down_value"
+            ),
+            Ok((
+                "com.android.launcher3".into(),
+                "com.android.launcher3:string/default_pull_down_value".into()
+            ))
+        );
+        assert_eq!(
+            normalize_overlay_lookup_args(
+                "com.android.launcher3",
+                "com.oem.overlay:bool/allow_rotation"
+            ),
+            Ok((
+                "com.android.launcher3".into(),
+                "com.oem.overlay:bool/allow_rotation".into()
+            ))
+        );
+
+        for (pkg, res) in [
+            ("com.android.launcher3;id", "string/foo"),
+            ("", "string/foo"),
+            ("com.android.launcher3", "string/foo;id"),
+            ("com.android.launcher3", "string/foo $(whoami)"),
+            ("com.android.launcher3", "no_slash"),
+            ("com.android.launcher3", "a:b:string/foo"),
+            ("com.android.launcher3", "string/a/b"),
+            ("com.android.launcher3", "/foo"),
+            ("com.android.launcher3", "string/"),
+        ] {
+            assert!(
+                normalize_overlay_lookup_args(pkg, res).is_err(),
+                "expected error for ({pkg:?}, {res:?})"
+            );
+        }
     }
 }

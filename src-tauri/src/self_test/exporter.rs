@@ -136,6 +136,31 @@ pub fn render_markdown_report(rec: &SelfTestRecord, zh: bool) -> String {
             v.replace('|', "\\|").replace('`', "\\`")
         ));
     }
+    if let Some(layout) = &rec.launcher_layout
+        && !layout.overlay_resources.is_empty()
+    {
+        lines.extend([
+            String::new(),
+            if zh {
+                "## 桌面覆盖层默认配置".to_owned()
+            } else {
+                "## Launcher overlay defaults".to_owned()
+            },
+            String::new(),
+            if zh {
+                "| 资源键 | 值 |".to_owned()
+            } else {
+                "| Resource | Value |".to_owned()
+            },
+            "| --- | --- |".to_owned(),
+        ]);
+        for (k, v) in &layout.overlay_resources {
+            lines.push(format!(
+                "| `{k}` | `{}` |",
+                v.replace('|', "\\|").replace('`', "\\`")
+            ));
+        }
+    }
     if !rec.drm_facts.is_empty() || !rec.drm_sections.is_empty() {
         lines.extend([String::new(), drm.to_owned(), String::new()]);
         for fact in &rec.drm_facts {

@@ -128,8 +128,15 @@ export function DiffPanel({
   const showDrm = diffScope === "all" || diffScope === "drm";
   const showPackages = diffScope === "all" || diffScope === "packages";
   const showFeatures = diffScope === "all" || diffScope === "features";
+  const diffTerm = diffFilter.trim().toLowerCase();
+  const shownOverlayDiffs = (diff?.launcher_overlay_diffs ?? []).filter((c) =>
+    !diffTerm
+      ? true
+      : `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm),
+  );
   const hasScopeChanges =
-    (showFields && shownFieldChanges.length > 0) ||
+    (showFields &&
+      (shownFieldChanges.length > 0 || shownOverlayDiffs.length > 0)) ||
     (showDrm && (shownDrmAdded.length > 0 || shownDrmRemoved.length > 0)) ||
     (showPackages &&
       (shownPkgsAdded.length > 0 || shownPkgsRemoved.length > 0)) ||
@@ -348,6 +355,40 @@ export function DiffPanel({
                           →{" "}
                           <strong>
                             <HighlightText text={c.right} query={diffFilter} />
+                          </strong>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              ) : null}
+
+              {showFields && shownOverlayDiffs.length ? (
+                <div>
+                  <h4>
+                    {t("selftest.diffOverlayDefaults", {
+                      count: shownOverlayDiffs.length,
+                    })}
+                  </h4>
+                  <dl className="selftest-fields">
+                    {shownOverlayDiffs.map((c) => (
+                      <div key={c.key} className="selftest-field-row">
+                        <dt>
+                          <HighlightText text={c.key} query={diffFilter} />
+                        </dt>
+                        <dd>
+                          <span className="quiet">
+                            <HighlightText
+                              text={c.left || "-"}
+                              query={diffFilter}
+                            />
+                          </span>{" "}
+                          →{" "}
+                          <strong>
+                            <HighlightText
+                              text={c.right || "-"}
+                              query={diffFilter}
+                            />
                           </strong>
                         </dd>
                       </div>

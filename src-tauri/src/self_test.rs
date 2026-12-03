@@ -277,6 +277,8 @@ pub struct SelfTestDiff {
     pub features_removed: Vec<String>,
     pub features_unchanged: usize,
     pub features_same: Vec<String>,
+    #[serde(default)]
+    pub launcher_overlay_diffs: Vec<SelfTestFieldDiff>,
 }
 
 #[tauri::command]
@@ -616,6 +618,17 @@ pub async fn self_test_launcher_layout(
     let adb = crate::device_probe::resolve_adb(adb_path.as_deref())
         .ok_or_else(|| SelfTestError::new("adb_missing"))?;
     Ok(collect_launcher_layout(&adb, &serial).await)
+}
+
+#[tauri::command]
+pub async fn self_test_overlay_lookup(
+    serial: String,
+    package: String,
+    resource: String,
+) -> Result<String, String> {
+    let adb =
+        crate::device_probe::resolve_adb(None).ok_or_else(|| "ADB was not found.".to_owned())?;
+    lookup_overlay_resource(&adb, &serial, &package, &resource).await
 }
 
 #[tauri::command]
@@ -1474,5 +1487,90 @@ mod tests {
 
         current.baseline_id = "missing-record-id".into();
         assert!(baseline_for(&current, &index).is_none());
+    }
+
+    #[test]
+    fn markdown_report_includes_launcher_overlay_defaults_when_present() {
+        let mut rec = sample_record();
+        rec.launcher_layout = Some(LauncherLayout {
+            collected_at: "2026-12-03T12:00:00Z".into(),
+            default_launcher: "com.android.launcher3/.Launcher".into(),
+            launcher_package: "com.android.launcher3".into(),
+            display_size: "720x1600".into(),
+            display_density: "320".into(),
+            grid_columns: 4,
+            grid_rows: 5,
+            hotseat_count: 4,
+            source: "dumpsys".into(),
+            items: Vec::new(),
+            notes: Vec::new(),
+            overlay_resources: BTreeMap::from([
+                ("string/default_home_screen_style".into(), "dual".into()),
+                ("integer/grid_folder_page_columns".into(), "3".into()),
+            ]),
+        });
+        let en = render_markdown_report(&rec, false);
+        assert!(en.contains("## Launcher overlay defaults"));
+        assert!(en.contains("| `string/default_home_screen_style` | `dual` |"));
+        assert!(en.contains("| `integer/grid_folder_page_columns` | `3` |"));
+
+        let zh = render_markdown_report(&rec, true);
+        assert!(zh.contains("## 桌面覆盖层默认配置"));
+        assert!(zh.contains("| `string/default_home_screen_style` | `dual` |"));
+    }
+
+    #[test]
+    fn compute_diff_reports_launcher_overlay_diffs_sorted() {
+        let make_layout = |overlay_resources: BTreeMap<String, String>| LauncherLayout {
+            collected_at: "2026-12-03T12:00:00Z".into(),
+            default_launcher: "com.android.launcher3/.Launcher".into(),
+            launcher_package: "com.android.launcher3".into(),
+            display_size: "720x1600".into(),
+            display_density: "320".into(),
+            grid_columns: 4,
+            grid_rows: 5,
+            hotseat_count: 4,
+            source: "dumpsys".into(),
+            items: Vec::new(),
+            notes: Vec::new(),
+            overlay_resources,
+        };
+        let mut left = sample_record();
+        left.launcher_layout = Some(make_layout(BTreeMap::from([
+            ("bool/allow_rotation".into(), "false".into()),
+            ("string/default_home_screen_style".into(), "single".into()),
+            ("integer/grid_folder_page_columns".into(), "3".into()),
+        ])));
+        let mut right = sample_record();
+        right.id = "right".into();
+        right.launcher_layout = Some(make_layout(BTreeMap::from([
+            ("bool/allow_rotation".into(), "false".into()),
+            ("string/default_home_screen_style".into(), "dual".into()),
+            (
+                "string/default_pull_down_value".into(),
+                "notification".into(),
+            ),
+        ])));
+
+        let diff = compute_diff(&left, &right);
+        assert_eq!(diff.launcher_overlay_diffs.len(), 3);
+        assert_eq!(
+            diff.launcher_overlay_diffs[0].key,
+            "integer/grid_folder_page_columns"
+        );
+        assert_eq!(diff.launcher_overlay_diffs[0].left, "3");
+        assert_eq!(diff.launcher_overlay_diffs[0].right, "");
+        assert_eq!(
+            diff.launcher_overlay_diffs[1].key,
+            "string/default_home_screen_style"
+        );
+        assert_eq!(diff.launcher_overlay_diffs[1].left, "single");
+        assert_eq!(diff.launcher_overlay_diffs[1].right, "dual");
+        assert_eq!(
+            diff.launcher_overlay_diffs[2].key,
+            "string/default_pull_down_value"
+        );
+        assert_eq!(diff.launcher_overlay_diffs[2].left, "");
+        assert_eq!(diff.launcher_overlay_diffs[2].right, "notification");
     }
 }

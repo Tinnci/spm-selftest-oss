@@ -55,6 +55,7 @@
     "allow-read-firmware-catalog",
     "allow-self-test-run",
     "allow-self-test-launcher-layout",
+    "allow-self-test-overlay-lookup",
     "allow-self-test-list",
     "allow-self-test-get",
     "allow-self-test-update-meta",

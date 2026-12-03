@@ -632,6 +632,7 @@ mod tests {
             source: "dumpsys".into(),
             items,
             notes: vec![],
+            overlay_resources: BTreeMap::new(),
         };
         let gemini_item = |container: &str, screen: i32| LauncherItem {
             id: "23".into(),

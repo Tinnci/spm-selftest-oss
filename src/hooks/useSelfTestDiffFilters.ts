@@ -51,7 +51,9 @@ export function useSelfTestDiffFilters({
 
   const diffCounts = diff
     ? {
-        fields: diff.field_changes.length,
+        fields:
+          diff.field_changes.length +
+          (diff.launcher_overlay_diffs?.length ?? 0),
         packages: diff.packages_added.length + diff.packages_removed.length,
         features: diff.features_added.length + diff.features_removed.length,
         drm: diff.drm_facts_added.length + diff.drm_facts_removed.length,

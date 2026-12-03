@@ -27,6 +27,7 @@ const selfTestReviewSave = vi.fn();
 const selfTestRecheck = vi.fn();
 const selfTestSetBaselineLock = vi.fn();
 const selfTestSetComplianceBaseline = vi.fn();
+const selfTestOverlayLookup = vi.fn();
 
 vi.mock("../src/api/transport", () => ({
   desktop: () => true,
@@ -51,6 +52,7 @@ vi.mock("../src/api/self_test", () => ({
     selfTestSetBaselineLock(...args),
   selfTestSetComplianceBaseline: (...args: unknown[]) =>
     selfTestSetComplianceBaseline(...args),
+  selfTestOverlayLookup: (...args: unknown[]) => selfTestOverlayLookup(...args),
   selfTestStorage: vi.fn(),
   selfTestRename: vi.fn(),
   selfTestRecheck: (...args: unknown[]) => selfTestRecheck(...args),
@@ -860,5 +862,110 @@ describe("SelfTestPage", () => {
       detail.id,
       otherSummary.id,
     );
+  });
+
+  it("renders Launcher3 resolved overlay defaults in the Launcher tab", async () => {
+    const detailWithOverlay = {
+      ...detail,
+      launcher_layout: {
+        collected_at: "2026-11-19T10:00:00+08:00",
+        default_launcher: "com.android.launcher3/.Launcher",
+        launcher_package: "com.android.launcher3",
+        display_size: "720x1600",
+        display_density: "320",
+        grid_columns: 4,
+        grid_rows: 5,
+        hotseat_count: 4,
+        source: "dumpsys",
+        items: [],
+        notes: [],
+        overlay_resources: {
+          "string/default_home_screen_style": "dual",
+          "string/default_pull_down_value": "notification",
+          "integer/grid_folder_page_columns": "3",
+          "integer/grid_folder_page_rows": "4",
+          "bool/show_home_screen_style_settings": "true",
+          "bool/enable_grid_option": "false",
+          "array/home_screen_style_values": "single, dual",
+        },
+      },
+    };
+    selfTestGet.mockResolvedValue(detailWithOverlay);
+
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+
+    await user.click(screen.getByRole("tab", { name: /桌面布局/ }));
+    expect(await screen.findByText("dual")).toBeTruthy();
+    expect(screen.getByText("notification")).toBeTruthy();
+    expect(screen.getByText("3")).toBeTruthy();
+    expect(screen.getByText("4")).toBeTruthy();
+    expect(screen.getByText("true")).toBeTruthy();
+    expect(screen.getByText("false")).toBeTruthy();
+    expect(screen.getByText("single, dual")).toBeTruthy();
+
+    selfTestOverlayLookup.mockResolvedValueOnce("search");
+    const lookupInput = screen.getByPlaceholderText(
+      "string/default_pull_down_value",
+    );
+    await user.type(lookupInput, "bool/allow_rotation");
+    await user.click(
+      screen.getByRole("button", {
+        name: /^查询$|^Query$|selftest\.launcher\.overlay\.query/,
+      }),
+    );
+    await waitFor(() =>
+      expect(selfTestOverlayLookup).toHaveBeenCalledWith(
+        "ABC123",
+        "com.android.launcher3",
+        "bool/allow_rotation",
+      ),
+    );
+    expect(await screen.findByText("search")).toBeTruthy();
+  });
+
+  it("renders launcher_overlay_diffs in DiffPanel", async () => {
+    const baseSummary = {
+      ...summary,
+      id: "base-overlay",
+      name: "BASE_OVERLAY",
+      build: "BASE-OVL-001",
+    };
+    selfTestList.mockResolvedValue([summary, baseSummary]);
+    selfTestDiff.mockResolvedValue({
+      left_id: baseSummary.id,
+      right_id: summary.id,
+      field_changes: [],
+      key_fields: [],
+      launcher_overlay_diffs: [
+        {
+          key: "string/default_home_screen_style",
+          left: "single",
+          right: "dual",
+        },
+      ],
+      drm_facts_added: [],
+      drm_facts_removed: [],
+      packages_added: [],
+      packages_removed: [],
+      packages_unchanged: 0,
+      packages_same: [],
+      features_added: [],
+      features_removed: [],
+      features_unchanged: 0,
+      features_same: [],
+    });
+
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+
+    await user.click(screen.getByRole("tab", { name: /对比/ }));
+    expect(
+      await screen.findByText("string/default_home_screen_style"),
+    ).toBeTruthy();
+    expect(screen.getByText("single")).toBeTruthy();
+    expect(screen.getByText("dual")).toBeTruthy();
   });
 });
