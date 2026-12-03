@@ -3104,4 +3104,156 @@ describe("Direct version flashing", () => {
       await screen.findByText(/different SoC or incompatible interface/i),
     ).toBeTruthy();
   });
+
+  it("renders AdbEnableGuide for no-device enable walkthrough, unauthorized ADB, and post-wipe reboot", async () => {
+    mockIPC(() => undefined);
+    let targetMode: "empty" | "unauthorized" | "com" = "empty";
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: "D:\\Firmware\\wipe.pac",
+          normalizedPath: "D:\\Firmware\\wipe.pac",
+          isRemote: false,
+          isArchive: false,
+          engine: "unisoc",
+          selectedFile: "wipe.pac",
+          summary: "UNISOC PAC",
+          packageProduct: null,
+          packageChip: null,
+          candidates: [],
+          daPath: null,
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_discover_targets") {
+        if (targetMode === "empty") {
+          return {
+            targets: [],
+            recommendedId: null,
+            multipleMatches: false,
+            defaultModeGuidance: "UNISOC",
+          } as T;
+        }
+        if (targetMode === "unauthorized") {
+          return {
+            targets: [
+              {
+                id: "adb:UNAUTH1",
+                transport: "adb",
+                label: "ADB · UNAUTH1",
+                serial: "UNAUTH1",
+                port: null,
+                model: null,
+                product: null,
+                socVendor: null,
+                socModel: null,
+                unlocked: null,
+                userspace: null,
+                compatibility: "warning",
+                score: 10,
+                reasons: ["ADB device is unauthorized"],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: "unisoc_download",
+                  transition: "manual_required",
+                  commandHint: null,
+                  instruction:
+                    "ADB device is unauthorized; approve USB debugging.",
+                },
+              },
+            ],
+            recommendedId: null,
+            multipleMatches: false,
+            defaultModeGuidance: "UNISOC",
+          } as T;
+        }
+        return {
+          targets: [
+            {
+              id: "com:5",
+              transport: "com_port",
+              label: "COM5 · SPRD U2S Diag",
+              serial: null,
+              port: 5,
+              model: null,
+              product: null,
+              socVendor: "Unisoc",
+              socModel: null,
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 100,
+              reasons: [],
+              modePlan: {
+                currentMode: "unisoc_download",
+                requiredMode: "unisoc_download",
+                transition: "already_ready",
+                commandHint: null,
+                instruction: "Ready on COM5.",
+              },
+            },
+          ],
+          recommendedId: "com:5",
+          multipleMatches: false,
+          defaultModeGuidance: "UNISOC",
+        } as T;
+      }
+      if (command === "flash_execute_version") {
+        return {
+          engine: "unisoc",
+          verified: true,
+          writeConfirmation: "confirmed",
+          adbReconnect: "skipped",
+          logPath: null,
+          output: "Passed",
+          resolvedFile: "wipe.pac",
+          port: 5,
+          adbSerial: null,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    await user.type(
+      screen.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\wipe.pac",
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC · PAC");
+
+    expect(screen.getByText("How to enable USB Debugging")).toBeTruthy();
+
+    targetMode = "unauthorized";
+    await user.click(
+      screen.getByRole("button", { name: "Refresh devices and COM ports" }),
+    );
+    expect(
+      await screen.findByText("Approve USB debugging on the phone"),
+    ).toBeTruthy();
+
+    targetMode = "com";
+    await user.click(
+      screen.getByRole("button", { name: "Refresh devices and COM ports" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+
+    expect(await screen.findByText(/If userdata was wiped/i)).toBeTruthy();
+  });
 });

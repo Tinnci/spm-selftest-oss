@@ -968,4 +968,43 @@ describe("SelfTestPage", () => {
     expect(screen.getByText("single")).toBeTruthy();
     expect(screen.getByText("dual")).toBeTruthy();
   });
+
+  it("shows AdbEnableGuide in CollectionDialog for unauthorized and empty device states", async () => {
+    selfTestEnv.mockResolvedValue({
+      adb_found: true,
+      adb_path: "/usr/bin/adb",
+      adb_version: "1.0.41",
+      devices: [
+        {
+          serial: "UNAUTH1",
+          state: "unauthorized",
+          model: "Demo Phone",
+          product: "demo",
+          device: "demo",
+        },
+      ],
+      error: null,
+    });
+    const first = renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+    await user.click(screen.getByRole("button", { name: "新建采集" }));
+    const dialog = await screen.findByRole("dialog", { name: "新建采集" });
+    expect(within(dialog).getByRole("alert")).toBeTruthy();
+
+    first.unmount();
+
+    selfTestEnv.mockResolvedValue({
+      adb_found: true,
+      adb_path: "/usr/bin/adb",
+      adb_version: "1.0.41",
+      devices: [],
+      error: null,
+    });
+    renderPage();
+    await screen.findByRole("heading", { name: summary.name });
+    await user.click(screen.getByRole("button", { name: "新建采集" }));
+    const emptyDialog = await screen.findByRole("dialog", { name: "新建采集" });
+    expect(emptyDialog.querySelector("details summary")).toBeTruthy();
+  });
 });

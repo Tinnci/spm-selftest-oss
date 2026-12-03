@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Play, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { TestType } from "@/api/self_test";
+import { AdbEnableGuide } from "@/components/adb-enable-guide";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -83,6 +84,11 @@ export function CollectionDialog({
 
   const readyDevices = env?.devices.filter((d) => d.state === "device") ?? [];
   const selectedDevice = env?.devices.find((d) => d.serial === serial);
+  const hasUnauthorized = Boolean(
+    env?.devices.some((d) => d.state === "unauthorized") ||
+    selectedDevice?.state === "unauthorized",
+  );
+  const noDevices = Boolean(env && env.devices.length === 0);
   const headerBadge = (() => {
     if (!env) return null;
     if (!env.adb_found) {
@@ -292,6 +298,11 @@ export function CollectionDialog({
                     : t("selftest.waitDevice")}
                 </Button>
               </div>
+            ) : null}
+            {hasUnauthorized ? (
+              <AdbEnableGuide mode="unauthorized" watching />
+            ) : noDevices ? (
+              <AdbEnableGuide mode="enable" collapsible />
             ) : null}
           </fieldset>
           {collecting ? (

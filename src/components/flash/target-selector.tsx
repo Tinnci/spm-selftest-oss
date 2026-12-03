@@ -19,6 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { AdbEnableGuide } from "@/components/adb-enable-guide";
 
 const selectClass =
   "h-8 rounded-md border border-input bg-background px-2 text-xs";
@@ -320,26 +321,12 @@ export function TargetSelector({
               </Button>
             </div>
           )}
+          <AdbEnableGuide mode="enable" collapsible />
         </div>
       )}
 
       {hasUnauthorizedAdb && (
-        <div
-          role="alert"
-          className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs"
-        >
-          <AlertTriangle
-            aria-hidden="true"
-            size={13}
-            className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
-          />
-          <span>
-            {t("directFlash.targetWarning.unauthorizedAdb", {
-              defaultValue:
-                "An ADB device is unauthorized — unlock the phone and approve the USB debugging prompt.",
-            })}
-          </span>
-        </div>
+        <AdbEnableGuide mode="unauthorized" watching={watching} />
       )}
 
       {hasWrongSoc && (

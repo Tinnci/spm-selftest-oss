@@ -45,6 +45,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { AdbEnableGuide } from "@/components/adb-enable-guide";
 
 function PipelineStepper({ steps }: { steps: FlashPipelineStep[] }) {
   if (steps.length === 0) return null;
@@ -225,6 +226,7 @@ export function CurrentAttemptCard({
   lastLogPath,
   capturedSerial,
   postFlashState = null,
+  wipedUserdata = false,
   resolvedFile,
   onRefreshTargets,
   onRetry,
@@ -247,6 +249,7 @@ export function CurrentAttemptCard({
   lastLogPath: string | null;
   capturedSerial: string | null;
   postFlashState?: PostFlashPowerState | null;
+  wipedUserdata?: boolean;
   resolvedFile: string;
   onRefreshTargets: () => void;
   onRetry: () => void;
@@ -545,6 +548,10 @@ export function CurrentAttemptCard({
               ) : null}
             </div>
           )}
+          {(stageEvent?.actionRequired === "approve_usb_debugging" ||
+            stageEvent?.substage === "adb_unauthorized") && (
+            <AdbEnableGuide mode="unauthorized" watching />
+          )}
           {anticipation?.batchLookahead && (
             <BatchLookaheadStrip lookahead={anticipation.batchLookahead} />
           )}
@@ -834,6 +841,13 @@ export function CurrentAttemptCard({
                 )}
               </div>
             )}
+            {(adbReconnect === "unauthorized" ||
+              postFlashState?.kind === "unauthorized") && (
+              <AdbEnableGuide mode="unauthorized" watching />
+            )}
+            {postFlashState?.kind === "rebooting" &&
+              adbReconnect !== "connected" &&
+              wipedUserdata && <AdbEnableGuide mode="postWipe" collapsible />}
             <div className="grid gap-1.5 rounded-md border bg-muted/20 p-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-muted-foreground">

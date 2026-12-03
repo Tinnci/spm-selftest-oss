@@ -200,6 +200,8 @@ export function DirectFlashDialog({
   const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
   const [postFlashState, setPostFlashState] =
     useState<PostFlashPowerState | null>(null);
+  const [lastAttemptWipedUserdata, setLastAttemptWipedUserdata] =
+    useState(false);
   const [discoverySeq, setDiscoverySeq] = useState(0);
   const postFlashSinceSeqRef = useRef(0);
   const preFlashAdbSerialsRef = useRef<Set<string>>(new Set());
@@ -311,6 +313,7 @@ export function DirectFlashDialog({
       setStatus("");
       setCapturedSerial(null);
       setPostFlashState(null);
+      setLastAttemptWipedUserdata(false);
       const lookupCachedMatch = async (source: string, reqToken: number) => {
         if (!desktop()) return;
         const matched = await findCachedFirmwareForSource(source).catch(
@@ -621,6 +624,18 @@ export function DirectFlashDialog({
     setBatchOutcomes([]);
     setCapturedSerial(null);
     setPostFlashState(null);
+    const userdataEntry = (resolved.partitionTable ?? []).find((item) =>
+      /^userdata$/i.test(item.name),
+    );
+    const willWipeUserdata =
+      resolved.engine === "unisoc" ||
+      Boolean(
+        userdataEntry &&
+        (flashMode === "expert" && userdataEntry.selectable
+          ? selectedPartitions.some((name) => /^userdata$/i.test(name))
+          : userdataEntry.defaultEnabled),
+      );
+    setLastAttemptWipedUserdata(willWipeUserdata);
     preFlashAdbSerialsRef.current = new Set(
       (discovery?.targets ?? [])
         .filter((item) => item.transport === "adb" && item.serial)
@@ -1092,6 +1107,7 @@ export function DirectFlashDialog({
           setSourceNotice(null);
           setToolNotice(null);
           setPostFlashState(null);
+          setLastAttemptWipedUserdata(false);
           setStatus("");
         }}
         onInspect={(targetPath) => void inspect(targetPath)}
@@ -1268,6 +1284,7 @@ export function DirectFlashDialog({
       lastLogPath={lastLogPath}
       capturedSerial={capturedSerial}
       postFlashState={postFlashState}
+      wipedUserdata={lastAttemptWipedUserdata}
       resolvedFile={resolved?.selectedFile ?? path.trim()}
       onRefreshTargets={() => void refreshTargets(path, candidate)}
       onRetry={() => void handleFlash()}
