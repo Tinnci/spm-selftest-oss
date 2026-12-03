@@ -215,11 +215,31 @@ export function DirectFlashDialog({
     discoveryReady: boolean;
   } | null>(null);
   const inspectTokenRef = useRef(0);
+  const refreshTargetsTokenRef = useRef(0);
   const autoStartedSeqRef = useRef(-1);
   const lastInitialKeyRef = useRef<string | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  const candidateRef = useRef(candidate);
+  candidateRef.current = candidate;
+  const enterDownloadTimerRef = useRef<number | null>(null);
   const downloadCancelledRef = useRef(false);
+
+  const clearEnterDownloadTimer = useCallback(() => {
+    if (enterDownloadTimerRef.current !== null) {
+      window.clearTimeout(enterDownloadTimerRef.current);
+      enterDownloadTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      clearEnterDownloadTimer();
+    }
+    return clearEnterDownloadTimer;
+  }, [open, clearEnterDownloadTimer]);
 
   useEffect(() => {
     onFlashBusyChange?.(
@@ -258,11 +278,13 @@ export function DirectFlashDialog({
       selectedCandidate?: string,
     ): Promise<boolean> => {
       if (!desktop()) return false;
+      const token = ++refreshTargetsTokenRef.current;
       try {
         const result = await discoverFlashTargets(
           targetPath,
           selectedCandidate,
         );
+        if (token !== refreshTargetsTokenRef.current) return false;
         setDiscovery(result);
         setDiscoverySeq((current) => current + 1);
         setSelectedTargetId((current) => {
@@ -444,7 +466,18 @@ export function DirectFlashDialog({
     try {
       const downloaded = await downloadFirmware(
         { path: path.trim(), useCache: true },
-        setDownloadProgress,
+        (next) => {
+          setDownloadProgress((prev) =>
+            prev &&
+            prev.phase === next.phase &&
+            prev.bytes === next.bytes &&
+            prev.total === next.total &&
+            prev.bytesPerSec === next.bytesPerSec &&
+            prev.etaSeconds === next.etaSeconds
+              ? prev
+              : next,
+          );
+        },
       );
       if (!downloaded) {
         if (downloadCancelledRef.current) {
@@ -585,6 +618,7 @@ export function DirectFlashDialog({
 
   async function handleEnterDownloadMode(serial: string, vendor: string) {
     setTargetNotice(null);
+    clearEnterDownloadTimer();
     try {
       const mode = vendor === "MediaTek" ? mtkRebootMode : undefined;
       const sent = await enterDownloadMode(
@@ -598,8 +632,14 @@ export function DirectFlashDialog({
           tone: "info",
           text: t("directFlash.enterDownloadSent", { serial }),
         });
-        window.setTimeout(() => {
-          void refreshTargets(path, candidate);
+        clearEnterDownloadTimer();
+        enterDownloadTimerRef.current = window.setTimeout(() => {
+          enterDownloadTimerRef.current = null;
+          if (!openRef.current) return;
+          void refreshTargets(
+            pathRef.current,
+            candidateRef.current || undefined,
+          );
         }, 1500);
       }
     } catch (error) {
@@ -612,6 +652,7 @@ export function DirectFlashDialog({
 
   async function handleFlash() {
     if (!resolved?.engine) return;
+    clearEnterDownloadTimer();
     setFlashing(true);
     setTargetNotice(null);
     setStatus("");
@@ -697,7 +738,21 @@ export function DirectFlashDialog({
       chinese: language === "zh-CN",
     };
     const onFlashProgress = (event: FlashProgressEvent) => {
-      setStageEvent(event);
+      setStageEvent((prev) =>
+        prev &&
+        prev.stage === event.stage &&
+        prev.substage === event.substage &&
+        prev.message === event.message &&
+        prev.percent === event.percent &&
+        prev.targetId === event.targetId &&
+        prev.targetIndex === event.targetIndex &&
+        prev.targetTotal === event.targetTotal &&
+        prev.bytesPerSec === event.bytesPerSec &&
+        prev.etaSeconds === event.etaSeconds &&
+        prev.actionRequired === event.actionRequired
+          ? prev
+          : event,
+      );
       if (event.logLine) {
         setLogs((current) => [...current.slice(-59), event.logLine!]);
       }
@@ -907,7 +962,8 @@ export function DirectFlashDialog({
   const { watching } = useDeviceWatcher({
     enabled: open && !flashing,
     paused: flashing || busy,
-    onChange: () => void refreshTargets(path, candidate || undefined),
+    onChange: () =>
+      void refreshTargets(pathRef.current, candidateRef.current || undefined),
   });
   useEffect(() => {
     if (

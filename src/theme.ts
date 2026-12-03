@@ -43,11 +43,14 @@ export function setTheme(value: Theme) {
 apply();
 
 if (typeof window !== "undefined") {
-  window
-    .matchMedia?.("(prefers-color-scheme: dark)")
-    ?.addEventListener?.("change", (event) => {
-      if (hasStoredTheme()) return;
-      theme = event.matches ? "dark" : "light";
-      apply();
-    });
+  const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
+  const onSystemThemeChange = (event: MediaQueryListEvent) => {
+    if (hasStoredTheme()) return;
+    theme = event.matches ? "dark" : "light";
+    apply();
+  };
+  mql?.addEventListener?.("change", onSystemThemeChange);
+  import.meta.hot?.dispose(() => {
+    mql?.removeEventListener?.("change", onSystemThemeChange);
+  });
 }

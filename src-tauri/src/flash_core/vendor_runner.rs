@@ -1,13 +1,55 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::logs::append_flash_log_lines;
-use super::types::{FlashEngine, FlashProgressEvent};
+use super::types::{FlashEngine, FlashProgressEvent, FlashStage};
 use super::vendor_parser::{VendorParsedUpdate, VendorStreamParser, is_vendor_port_search_line};
+
+const MAX_VENDOR_LINE_BYTES: usize = 8192;
+
+pub(crate) fn drain_vendor_lines(buf: &mut Vec<u8>, eof: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    loop {
+        if let Some(delim) = buf.iter().position(|&b| b == b'\n' || b == b'\r') {
+            let chunk: Vec<u8> = buf.drain(..delim).collect();
+            let first = buf.remove(0);
+            if first == b'\r' && buf.first() == Some(&b'\n') {
+                buf.remove(0);
+            }
+            let capped = if chunk.len() > MAX_VENDOR_LINE_BYTES {
+                &chunk[..MAX_VENDOR_LINE_BYTES]
+            } else {
+                &chunk
+            };
+            let text = String::from_utf8_lossy(capped).trim().to_owned();
+            if !text.is_empty() {
+                lines.push(text);
+            }
+            continue;
+        }
+        if buf.len() >= MAX_VENDOR_LINE_BYTES {
+            let chunk: Vec<u8> = buf.drain(..MAX_VENDOR_LINE_BYTES).collect();
+            let text = String::from_utf8_lossy(&chunk).trim().to_owned();
+            if !text.is_empty() {
+                lines.push(text);
+            }
+            continue;
+        }
+        break;
+    }
+    if eof && !buf.is_empty() {
+        let chunk = std::mem::take(buf);
+        let text = String::from_utf8_lossy(&chunk).trim().to_owned();
+        if !text.is_empty() {
+            lines.push(text);
+        }
+    }
+    lines
+}
 
 pub fn vendor_exit_warning(exit_code: i32) -> Option<String> {
     (exit_code != 0).then(|| {
@@ -60,22 +102,17 @@ where
     }
     let mut reader = BufReader::new(reader_file);
     let mut parser = VendorStreamParser::new(engine);
-    let mut line = Vec::new();
+    let mut chunk = [0_u8; 4096];
     let mut complete = Vec::new();
     loop {
         let status = child.try_wait().map_err(|error| error.to_string())?;
-        while reader
-            .read_until(b'\n', &mut line)
-            .map_err(|error| error.to_string())?
-            > 0
-            || (status.is_some() && !complete.is_empty())
-        {
-            complete.append(&mut line);
-            if !complete.ends_with(b"\n") && status.is_none() {
-                break;
+        loop {
+            let read = reader.read(&mut chunk).map_err(|error| error.to_string())?;
+            if read > 0 {
+                complete.extend_from_slice(&chunk[..read]);
             }
-            let text = String::from_utf8_lossy(&complete).trim().to_owned();
-            if !text.is_empty() {
+            let lines = drain_vendor_lines(&mut complete, read == 0 && status.is_some());
+            for text in lines {
                 let parsed = parser.observe(&text);
                 if let Err(err) = on_tick(Some((&text, parsed)), &mut parser) {
                     let _ = child.kill();
@@ -83,7 +120,9 @@ where
                     return Err(err);
                 }
             }
-            complete.clear();
+            if read == 0 {
+                break;
+            }
         }
         if let Some(status) = status {
             let (exit_code, verified) = parser.complete(status, log_path)?;
@@ -151,6 +190,9 @@ pub fn run_vendor_streaming_with_trigger(
     let mut tail = Vec::new();
     let started = Instant::now();
     let mut triggered = false;
+    let mut last_emit: Option<Instant> = None;
+    let mut last_stage: Option<FlashStage> = None;
+    let mut last_substage: Option<Option<String>> = None;
     let fallback_delay = match engine {
         FlashEngine::Unisoc => Duration::from_secs(20),
         _ => Duration::from_secs(5),
@@ -172,19 +214,29 @@ pub fn run_vendor_streaming_with_trigger(
                         ),
                         None => parser.current_event(),
                     };
-                    on_progress(FlashProgressEvent {
-                        stage,
-                        message,
-                        percent,
-                        log_line: Some(text.to_owned()),
-                        target_id: ctx.map(|(id, _, _)| id.to_owned()),
-                        target_index: ctx.map(|(_, idx, _)| idx),
-                        target_total: ctx.map(|(_, _, total)| total),
-                        bytes_per_sec: None,
-                        eta_seconds: None,
-                        substage,
-                        action_required: None,
-                    });
+                    let stage_changed =
+                        last_stage != Some(stage) || last_substage.as_ref() != Some(&substage);
+                    let terminal = percent == Some(100) || stage == FlashStage::Verifying;
+                    let due = last_emit
+                        .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(100));
+                    if stage_changed || terminal || due {
+                        last_stage = Some(stage);
+                        last_substage = Some(substage.clone());
+                        last_emit = Some(Instant::now());
+                        on_progress(FlashProgressEvent {
+                            stage,
+                            message,
+                            percent,
+                            log_line: Some(text.to_owned()),
+                            target_id: ctx.map(|(id, _, _)| id.to_owned()),
+                            target_index: ctx.map(|(_, idx, _)| idx),
+                            target_total: ctx.map(|(_, _, total)| total),
+                            bytes_per_sec: None,
+                            eta_seconds: None,
+                            substage,
+                            action_required: None,
+                        });
+                    }
                     if !triggered
                         && is_vendor_port_search_line(engine, text)
                         && let Some(trigger) = on_ready.as_deref_mut()
@@ -243,4 +295,27 @@ pub fn run_vendor_streaming(
     let (exit_code, verified, tail, _) =
         run_vendor_streaming_with_trigger(exe, args, engine, log_path, ctx, on_progress, None)?;
     Ok((exit_code, verified, tail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_VENDOR_LINE_BYTES, drain_vendor_lines};
+
+    #[test]
+    fn drains_cr_lf_lines_and_caps_unbounded_line_length_at_8_kib() {
+        let mut buf = b"10% sent\r20% sent\r\n30% sent\npartial".to_vec();
+        let lines = drain_vendor_lines(&mut buf, false);
+        assert_eq!(lines, vec!["10% sent", "20% sent", "30% sent"]);
+        assert_eq!(buf, b"partial");
+
+        let tail = drain_vendor_lines(&mut buf, true);
+        assert_eq!(tail, vec!["partial"]);
+        assert!(buf.is_empty());
+
+        let mut huge = vec![b'x'; MAX_VENDOR_LINE_BYTES + 256];
+        let capped = drain_vendor_lines(&mut huge, false);
+        assert_eq!(capped.len(), 1);
+        assert_eq!(capped[0].len(), MAX_VENDOR_LINE_BYTES);
+        assert_eq!(huge.len(), 256);
+    }
 }

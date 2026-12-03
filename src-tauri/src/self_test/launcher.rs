@@ -249,8 +249,9 @@ fn coalesce_launcher_records(raw: &str) -> Vec<String> {
                 && (trimmed.contains("title=")
                     || trimmed.contains("appWidgetId=")
                     || trimmed.contains("labelState="))
+                && let Some(completed) = current.take()
             {
-                records.push(current.take().unwrap());
+                records.push(completed);
             }
         } else {
             records.push(trimmed.to_owned());

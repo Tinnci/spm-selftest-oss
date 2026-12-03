@@ -114,6 +114,16 @@ export function ReviewDialog({
   );
   const artifactPathRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const focusTimerRef = useRef<number | undefined>(undefined);
+
+  useEffect(
+    () => () => {
+      if (focusTimerRef.current !== undefined) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -257,7 +267,13 @@ export function ReviewDialog({
     if (message) {
       setInvalidTarget(target);
       toast.error(message);
-      window.setTimeout(() => focusInvalid(target), 0);
+      if (focusTimerRef.current !== undefined) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = undefined;
+        focusInvalid(target);
+      }, 0);
       return;
     }
     setInvalidTarget(null);

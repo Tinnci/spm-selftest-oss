@@ -88,6 +88,7 @@
     "allow-app-log-path",
     "allow-app-log-overview",
     "allow-app-log-update-config",
-    "allow-app-log-prune-now"
+    "allow-app-log-prune-now",
+    "allow-host-perf-profile"
   ]
 }

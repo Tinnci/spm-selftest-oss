@@ -159,7 +159,7 @@ function OpenLogButton({ logPath }: { logPath: string | null }) {
     <Button
       variant="outline"
       size="sm"
-      onClick={() => void revealPath(logPath)}
+      onClick={() => void revealPath(logPath).catch(() => {})}
     >
       <FileText aria-hidden="true" size={14} />
       {t("directFlash.openLog")}
@@ -256,10 +256,15 @@ export function CurrentAttemptCard({
   onCaptureDevice?: (serial: string, note?: string) => void;
 }) {
   const [showAllLogs, setShowAllLogs] = useState(false);
+  const [cancellingPrepare, setCancellingPrepare] = useState(false);
   const [stepTracker, setStepTracker] = useState<{
     targetKey: string;
     maxStep: number;
   }>({ targetKey: "", maxStep: 0 });
+
+  useEffect(() => {
+    setCancellingPrepare(false);
+  }, [stageEvent?.stage, flashing]);
 
   useEffect(() => {
     if (logs.length === 0) {
@@ -556,14 +561,24 @@ export function CurrentAttemptCard({
             <BatchLookaheadStrip lookahead={anticipation.batchLookahead} />
           )}
           {(stageEvent?.stage === "staging" ||
-            stageEvent?.stage === "extracting") && (
+            stageEvent?.stage === "extracting" ||
+            (stageEvent?.stage === "verifying" &&
+              stageEvent?.substage === "pac_verify")) && (
             <div className="flex flex-wrap gap-2">
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => void cancelFlashPrepare()}
+                disabled={cancellingPrepare}
+                onClick={() => {
+                  setCancellingPrepare(true);
+                  void cancelFlashPrepare().catch(() => {
+                    setCancellingPrepare(false);
+                  });
+                }}
               >
-                {t("directFlash.cancelPrepare")}
+                {cancellingPrepare
+                  ? t("directFlash.cancellingDownload")
+                  : t("directFlash.cancelPrepare")}
               </Button>
             </div>
           )}
@@ -994,7 +1009,9 @@ export function CurrentAttemptCard({
                       variant="outline"
                       size="sm"
                       className="h-6 shrink-0 px-2 text-xs"
-                      onClick={() => void revealPath(itemLogPath)}
+                      onClick={() =>
+                        void revealPath(itemLogPath).catch(() => {})
+                      }
                     >
                       <FileText aria-hidden="true" size={12} />
                       {t("directFlash.openLog")}

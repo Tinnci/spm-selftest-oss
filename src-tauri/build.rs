@@ -84,6 +84,7 @@ fn main() {
             "app_log_overview",
             "app_log_update_config",
             "app_log_prune_now",
+            "host_perf_profile",
             "flash_tools",
             "launch_flash_vendor",
             "flash_devices",

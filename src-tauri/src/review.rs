@@ -545,6 +545,7 @@ mod tests {
             features_unchanged: 0,
             features_same: Vec::new(),
             launcher_overlay_diffs: Vec::new(),
+            newly_tracked_overlays: Vec::new(),
         }
     }
 

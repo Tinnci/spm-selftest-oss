@@ -59,6 +59,7 @@ import { useRecordMetaEditor } from "./hooks/useRecordMetaEditor";
 import { useSelfTestCollection } from "./hooks/useSelfTestCollection";
 import { useSelfTestDiffFilters } from "./hooks/useSelfTestDiffFilters";
 import { useSelfTestShortcuts } from "./hooks/useSelfTestShortcuts";
+import type { HostPerfTier } from "./api/host_perf";
 import { revealPath } from "./api/shell";
 import {
   selfTestDelete,
@@ -131,6 +132,7 @@ const CHECK_FIELD: Record<string, string> = {
 
 export function SelfTestPage({
   active = true,
+  perfTier = "normal",
   onActivity,
   recordTags = DEFAULT_RECORD_TAGS,
   xlsx = DEFAULT_XLSX,
@@ -148,6 +150,7 @@ export function SelfTestPage({
   refreshKey = 0,
 }: {
   active?: boolean;
+  perfTier?: HostPerfTier;
   onActivity?: (busy: boolean) => void;
   recordTags?: RecordTagVisibility;
   xlsx?: XlsxPreferences;
@@ -220,6 +223,8 @@ export function SelfTestPage({
   const checkFieldRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const openSeqRef = useRef(0);
+  const renameTimerRef = useRef<number | undefined>(undefined);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SelfTestRecord | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>(() =>
@@ -489,30 +494,41 @@ export function SelfTestPage({
   }, [detailTab, detail, compareId, records]);
 
   useEffect(() => {
-    if (!detail || !compareId || compareId === detail.id) {
+    if (!active && perfTier === "low") {
+      setLiveLauncher(null);
+    }
+  }, [active, perfTier]);
+
+  useEffect(() => {
+    if (
+      (!active && perfTier === "low") ||
+      !detail ||
+      !compareId ||
+      compareId === detail.id
+    ) {
       setDiff(null);
       setDiffLoading(false);
       return;
     }
-    let active = true;
+    let current = true;
     setDiffLoading(true);
     selfTestDiff(compareId, detail.id)
       .then((res) => {
-        if (active) setDiff(res);
+        if (current) setDiff(res);
       })
       .catch((e) => {
-        if (active) {
+        if (current) {
           setDiff(null);
           setError(errorText(e));
         }
       })
       .finally(() => {
-        if (active) setDiffLoading(false);
+        if (current) setDiffLoading(false);
       });
     return () => {
-      active = false;
+      current = false;
     };
-  }, [detail, compareId]);
+  }, [active, perfTier, detail, compareId]);
 
   useEffect(() => {
     if (!detail) return;
@@ -530,7 +546,17 @@ export function SelfTestPage({
     };
   }, [detail, reviewBaselineId]);
 
+  useEffect(
+    () => () => {
+      if (renameTimerRef.current !== undefined) {
+        window.clearTimeout(renameTimerRef.current);
+      }
+    },
+    [],
+  );
+
   const openRecord = async (id: string) => {
+    const seq = ++openSeqRef.current;
     setSelectedId(id);
     setExportedPath("");
     setListFilter("");
@@ -538,6 +564,7 @@ export function SelfTestPage({
     setLoadingDetail(true);
     try {
       const rec = await selfTestGet(id);
+      if (seq !== openSeqRef.current) return;
       applyDetail(rec);
       if (window.innerWidth <= 620) {
         document
@@ -545,9 +572,9 @@ export function SelfTestPage({
           ?.scrollIntoView?.({ block: "start", behavior: "smooth" });
       }
     } catch (e) {
-      setError(errorText(e));
+      if (seq === openSeqRef.current) setError(errorText(e));
     } finally {
-      setLoadingDetail(false);
+      if (seq === openSeqRef.current) setLoadingDetail(false);
     }
   };
 
@@ -565,6 +592,7 @@ export function SelfTestPage({
       setPendingSwitch(compareId);
       return;
     }
+    const seq = ++openSeqRef.current;
     const prevTarget = detail.id;
     const nextTarget = compareId;
     setCompareId(prevTarget);
@@ -572,12 +600,13 @@ export function SelfTestPage({
     setLoadingDetail(true);
     try {
       const rec = await selfTestGet(nextTarget);
+      if (seq !== openSeqRef.current) return;
       applyDetail(rec);
       setCompareId(prevTarget);
     } catch (e) {
-      setError(errorText(e));
+      if (seq === openSeqRef.current) setError(errorText(e));
     } finally {
-      setLoadingDetail(false);
+      if (seq === openSeqRef.current) setLoadingDetail(false);
     }
   };
 
@@ -1273,7 +1302,11 @@ export function SelfTestPage({
             onStartRename={() => {
               if (detailLocked) return;
               setMetaOpen(true);
-              window.setTimeout(() => {
+              if (renameTimerRef.current !== undefined) {
+                window.clearTimeout(renameTimerRef.current);
+              }
+              renameTimerRef.current = window.setTimeout(() => {
+                renameTimerRef.current = undefined;
                 nameInputRef.current?.focus();
                 nameInputRef.current?.select();
               }, 0);

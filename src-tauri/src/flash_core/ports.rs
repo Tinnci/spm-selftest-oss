@@ -220,9 +220,11 @@ pub fn parse_dos_com_ports(raw: &str) -> Vec<u16> {
     let mut ports = Vec::new();
     for entry in raw.split('\0') {
         let trimmed = entry.trim();
-        if trimmed.len() >= 4
-            && trimmed[..3].eq_ignore_ascii_case("COM")
-            && let Ok(port) = trimmed[3..].parse::<u16>()
+        if trimmed
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("COM"))
+            && let Some(rest) = trimmed.get(3..)
+            && let Ok(port) = rest.parse::<u16>()
             && port > 0
             && !ports.contains(&port)
         {
@@ -427,5 +429,13 @@ mod tests {
             com_port_from_device_info("MediaTek DA USB VCOM (Android) (COM14)", &[]).unwrap();
         assert_eq!(fallback.port, 14);
         assert_eq!(fallback.vendor_hint.as_deref(), Some("mtk"));
+    }
+
+    #[test]
+    fn parse_dos_com_ports_handles_multibyte_utf8_entries() {
+        assert_eq!(
+            parse_dos_com_ports("测COM1\0固件\0COM7\0com12"),
+            vec![7, 12]
+        );
     }
 }

@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import {
   Download,
   ExternalLink,
-  Languages,
   FolderOpen,
+  Gauge,
   Heart,
+  Languages,
   SunMoon,
   Upload,
 } from "lucide-react";
@@ -29,6 +30,11 @@ import { UpdateSettings } from "@/components/update-settings";
 import type { useDesktopUpdate } from "@/hooks/useDesktopUpdate";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
+import type {
+  HostPerfModePref,
+  HostPerfProfile,
+  HostPerfTier,
+} from "./api/host_perf";
 import {
   exportSelfTestBackup,
   importSelfTestBackup,
@@ -60,6 +66,9 @@ export function SettingsDialog({
   toolsRevision = 0,
   recordTags,
   xlsx,
+  perfMode = "auto",
+  perfTier = "normal",
+  perfProfile = null,
   onPreferencesChange,
   onBackupImported,
   onOpenDirectFlash,
@@ -76,6 +85,9 @@ export function SettingsDialog({
   toolsRevision?: number;
   recordTags: RecordTagVisibility;
   xlsx: XlsxPreferences;
+  perfMode?: HostPerfModePref;
+  perfTier?: HostPerfTier;
+  perfProfile?: HostPerfProfile | null;
   onPreferencesChange: typeof savePreferences;
   onBackupImported?: () => void;
   onOpenDirectFlash?: (initialPath?: string, autoStart?: boolean) => void;
@@ -251,6 +263,74 @@ export function SettingsDialog({
                   >
                     {t("language.en")}
                   </Button>
+                </div>
+              </div>
+              <div className="settings-row">
+                <span>
+                  <Gauge aria-hidden="true" size={14} />{" "}
+                  {t("settings.perfMode", { defaultValue: "Performance mode" })}
+                </span>
+                <div className="settings-path">
+                  <div className="settings-actions">
+                    {(["auto", "low", "normal"] as const).map((option) => (
+                      <Button
+                        key={option}
+                        variant={perfMode === option ? "secondary" : "outline"}
+                        size="sm"
+                        aria-pressed={perfMode === option}
+                        onClick={() =>
+                          onPreferencesChange({ perfMode: option })
+                        }
+                      >
+                        {t(`settings.perfMode.${option}`, {
+                          defaultValue:
+                            option === "auto"
+                              ? "Auto"
+                              : option === "low"
+                                ? "Low-performance"
+                                : "Standard",
+                        })}
+                      </Button>
+                    ))}
+                  </div>
+                  {perfProfile ? (
+                    <p className="quiet settings-note text-xs">
+                      {[
+                        t(`settings.perfMode.tier.${perfTier}`, {
+                          defaultValue:
+                            perfTier === "low"
+                              ? "Active: Low-performance"
+                              : perfTier === "high"
+                                ? "Active: High"
+                                : "Active: Standard",
+                        }),
+                        perfProfile.logicalCores > 0
+                          ? t("settings.perfMode.cores", {
+                              count: perfProfile.logicalCores,
+                              defaultValue: `${perfProfile.logicalCores} threads`,
+                            })
+                          : null,
+                        perfProfile.totalRamMb > 0
+                          ? t("settings.perfMode.ram", {
+                              gb: Math.max(
+                                1,
+                                Math.round(perfProfile.totalRamMb / 1024),
+                              ),
+                              defaultValue: `${Math.max(1, Math.round(perfProfile.totalRamMb / 1024))} GB RAM`,
+                            })
+                          : null,
+                        perfProfile.diskHasSeekPenalty === true
+                          ? t("settings.perfMode.hdd", { defaultValue: "HDD" })
+                          : perfProfile.diskHasSeekPenalty === false
+                            ? t("settings.perfMode.ssd", {
+                                defaultValue: "SSD",
+                              })
+                            : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </p>
+                  ) : null}
                 </div>
               </div>
             </SettingsGroup>

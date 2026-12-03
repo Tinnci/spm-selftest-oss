@@ -27,6 +27,10 @@ kernel.GetFileTime.argtypes = [w.HANDLE, c.c_void_p, c.c_void_p, c.POINTER(w.FIL
 kernel.GetFileTime.restype = w.BOOL
 kernel.CloseHandle.argtypes = [w.HANDLE]
 kernel.CloseHandle.restype = w.BOOL
+kernel.GetCurrentProcess.argtypes = []
+kernel.GetCurrentProcess.restype = w.HANDLE
+kernel.SetPriorityClass.argtypes = [w.HANDLE, w.DWORD]
+kernel.SetPriorityClass.restype = w.BOOL
 
 
 class StageError(Exception):
@@ -105,7 +109,25 @@ def emit_progress(phase, done, total, rate, eta):
     emit("progress", **fields)
 
 
-def download(source, target):
+class FixedStagingDir:
+    def __init__(self, path):
+        self.path = Path(path)
+
+    def __enter__(self):
+        os.makedirs(self.path, exist_ok=True)
+        return str(self.path)
+
+    def __exit__(self, exc_type, exc, tb):
+        shutil.rmtree(self.path, ignore_errors=True)
+        return False
+
+
+def download(source, target, low_io=False, staging_dir=None):
+    if low_io:
+        try:
+            kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00100000)
+        except OSError:
+            pass
     generic_read, share_all, open_existing, sequential_scan = 0x80000000, 7, 3, 0x08000080
     handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, sequential_scan, None)
     if handle == c.c_void_p(-1).value:
@@ -127,7 +149,10 @@ def download(source, target):
             )
         emit("progress", phase="allocating", bytes=0, total=total)
         try:
-            staging_ctx = tempfile.TemporaryDirectory(prefix=".spm-download-", dir=target.parent)
+            if staging_dir:
+                staging_ctx = FixedStagingDir(staging_dir)
+            else:
+                staging_ctx = tempfile.TemporaryDirectory(prefix=".spm-download-", dir=target.parent)
         except OSError as error:
             raise StageError("allocate", str(error), getattr(error, "winerror", None)) from error
         with staging_ctx as staging:
@@ -163,8 +188,10 @@ def download(source, target):
             last_t = started
             last_done = 0
             ema_rate = None
-            pool_slots = 4
-            buf_size = 8 * 1024 * 1024
+            pool_slots = 2 if low_io else 4
+            buf_size = (2 * 1024 * 1024) if low_io else (8 * 1024 * 1024)
+            flush_step = 128 * 1024 * 1024
+            last_flushed = 0
             free_bufs = queue.Queue(maxsize=pool_slots)
             filled_bufs = queue.Queue(maxsize=pool_slots)
             for _ in range(pool_slots):
@@ -236,6 +263,13 @@ def download(source, target):
                                     raise StageError("write", "Incomplete write to the local firmware file.")
                                 offset += wrote
                             digest.update(chunk_view)
+                            if low_io and (written - last_flushed) >= flush_step:
+                                try:
+                                    output.flush()
+                                    os.fsync(output.fileno())
+                                except OSError as error:
+                                    raise StageError("write", str(error), getattr(error, "winerror", None)) from error
+                                last_flushed = written
                             now = time.monotonic()
                             if written // step != before // step or (now - last_t) >= 0.5 or written == total:
                                 last_t, last_done, ema_rate, rate, eta = progress_stats(
@@ -254,6 +288,8 @@ def download(source, target):
                 reader.join(timeout=2.0)
                 raise
             reader.join()
+            del free_bufs
+            del filled_bufs
             if reader_error[0] is not None:
                 raise reader_error[0]
             if written != total or source_state(handle) != initial:
@@ -306,11 +342,30 @@ def download(source, target):
         kernel.CloseHandle(handle)
 
 
+def main(argv):
+    if len(argv) >= 3 and argv[1] == "--stat-only":
+        stat_only(argv[2])
+        return
+    low_io = False
+    staging_dir = None
+    positional = []
+    idx = 1
+    while idx < len(argv):
+        arg = argv[idx]
+        if arg == "--low-io":
+            low_io = True
+            idx += 1
+        elif arg == "--staging-dir" and idx + 1 < len(argv):
+            staging_dir = argv[idx + 1]
+            idx += 2
+        else:
+            positional.append(arg)
+            idx += 1
+    download(positional[0], Path(positional[1]), low_io=low_io, staging_dir=staging_dir)
+
+
 try:
-    if len(sys.argv) >= 3 and sys.argv[1] == "--stat-only":
-        stat_only(sys.argv[2])
-    else:
-        download(sys.argv[1], Path(sys.argv[2]))
+    main(sys.argv)
 except StageError as error:
     emit_error(error.stage, error.message, error.win32_code)
     sys.exit(1)

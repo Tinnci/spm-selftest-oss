@@ -176,7 +176,9 @@ export function FlashHistoryPanel({
                       size="sm"
                       className="h-6 px-2 text-xs"
                       disabled={busy}
-                      onClick={() => void revealPath(entry.logPath!)}
+                      onClick={() =>
+                        void revealPath(entry.logPath!).catch(() => {})
+                      }
                     >
                       <FileText aria-hidden="true" size={12} />
                       {t("directFlash.openLog")}

@@ -14,6 +14,7 @@ import { UpdateSettings } from "@/components/update-settings";
 import { FilterableMonoList } from "@/components/self-test/filterable-mono-list";
 import { DiffPanel } from "@/components/self-test/diff-panel";
 import { DrmPanel } from "@/components/self-test/drm-panel";
+import { HardwarePanel } from "@/components/self-test/hardware-panel";
 import { KeyValueList } from "@/components/self-test/key-value-list";
 import { LauncherLayoutPanel } from "@/components/self-test/launcher-panel";
 import { RecordDetailHeader } from "@/components/self-test/record-detail-header";
@@ -348,7 +349,7 @@ describe("UX polish helpers and components", () => {
       container.querySelector(".selftest-kv-value.is-unset")?.textContent,
     ).toBe("(not set)");
 
-    expect(container.querySelector(".selftest-empty")).toBeTruthy();
+    expect(container.querySelector(".selftest-legacy-notice")).toBeTruthy();
   });
 
   it("keeps UpdateSettings version, trigger, and available-update action grouped in one card", () => {
@@ -597,7 +598,7 @@ describe("UX polish helpers and components", () => {
       feature_count: 5,
     };
 
-    render(
+    const { container } = render(
       <TooltipProvider>
         <ToastProvider>
           <DiffPanel
@@ -613,6 +614,13 @@ describe("UX polish helpers and components", () => {
               newly_tracked_fields: [
                 { key: "adb_secure", left: "", right: "1" },
                 { key: "debuggable", left: "", right: "0" },
+              ],
+              newly_tracked_overlays: [
+                {
+                  key: "string/default_home_screen_style",
+                  left: "",
+                  right: "dual",
+                },
               ],
               key_fields: [],
               drm_facts_added: [],
@@ -651,17 +659,109 @@ describe("UX polish helpers and components", () => {
       </TooltipProvider>,
     );
 
-    const summary = screen.getByText(
-      /Newly tracked fields \(2\)|新增采集字段（2）/i,
-    );
-    const details = summary.closest("details");
+    const details = container.querySelector(
+      "details.selftest-newly-tracked",
+    ) as HTMLDetailsElement | null;
     expect(details).toBeTruthy();
     expect(details?.open).toBe(false);
     expect(screen.queryByText(/selftest\.field\./i)).toBeNull();
     expect(screen.getByText(/ADB Secure|ADB 安全认证/i)).toBeTruthy();
     expect(screen.getByText(/Debuggable|可调试标志/i)).toBeTruthy();
+    expect(screen.getByText("string/default_home_screen_style")).toBeTruthy();
     expect(
-      screen.getAllByText(/Not captured|旧版未采集/i).length,
-    ).toBeGreaterThanOrEqual(2);
+      container.querySelectorAll(".selftest-legacy-chip.is-missing").length,
+    ).toBe(3);
+  });
+
+  it("renders LegacySectionNotice for missing Launcher layout and Hardware snapshot", () => {
+    const { container } = render(
+      <ToastProvider>
+        <LauncherLayoutPanel
+          layout={null}
+          serial=""
+          inspecting={false}
+          onInspectLive={vi.fn()}
+        />
+        <HardwarePanel hardware={null} />
+      </ToastProvider>,
+    );
+
+    expect(container.querySelectorAll(".selftest-legacy-notice").length).toBe(
+      2,
+    );
+    expect(container.querySelectorAll(".selftest-legacy-badge").length).toBe(2);
+  });
+
+  it("progressively slices FilterableMonoList by perfTier, expands on Show more/Show all, and filters smoothly", () => {
+    const manyItems = Array.from(
+      { length: 250 },
+      (_, idx) => `com.example.pkg${String(idx).padStart(3, "0")}`,
+    );
+
+    const { unmount } = render(
+      <ToastProvider>
+        <FilterableMonoList
+          items={manyItems}
+          filter=""
+          onFilterChange={vi.fn()}
+          placeholder="Filter"
+          emptyText="Empty"
+          panelId="panel-pkgs"
+          tabId="tab-pkgs"
+        />
+      </ToastProvider>,
+    );
+    expect(screen.getAllByRole("listitem")).toHaveLength(200);
+    unmount();
+
+    document.documentElement.dataset.perfTier = "low";
+    try {
+      const { rerender } = render(
+        <ToastProvider>
+          <FilterableMonoList
+            items={manyItems}
+            filter=""
+            onFilterChange={vi.fn()}
+            placeholder="Filter"
+            emptyText="Empty"
+            panelId="panel-pkgs"
+            tabId="tab-pkgs"
+          />
+        </ToastProvider>,
+      );
+
+      expect(screen.getAllByRole("listitem")).toHaveLength(100);
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Show more|加载更多|selftest\.list\.showMore/i,
+        }),
+      );
+      expect(screen.getAllByRole("listitem")).toHaveLength(200);
+
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: /Show all|显示全部|selftest\.list\.showAll/i,
+        }),
+      );
+      expect(screen.getAllByRole("listitem")).toHaveLength(250);
+
+      rerender(
+        <ToastProvider>
+          <FilterableMonoList
+            items={manyItems}
+            filter="pkg24"
+            onFilterChange={vi.fn()}
+            placeholder="Filter"
+            emptyText="Empty"
+            panelId="panel-pkgs"
+            tabId="tab-pkgs"
+          />
+        </ToastProvider>,
+      );
+      expect(screen.getAllByRole("listitem")).toHaveLength(10);
+    } finally {
+      delete document.documentElement.dataset.perfTier;
+    }
   });
 });

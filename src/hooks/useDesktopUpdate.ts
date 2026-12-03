@@ -45,15 +45,23 @@ export function useDesktopUpdate() {
     if (!enabled) return;
     let active = true;
     let unlisten: (() => void) | undefined;
+    const safeUnlisten = (fn: (() => void) | undefined) => {
+      if (!fn) return;
+      try {
+        fn();
+      } catch {}
+    };
     void listen<UpdateProgress>("desktop-update-progress", (event) => {
       if (active) setProgress(event.payload);
-    }).then((fn) => {
-      if (active) unlisten = fn;
-      else fn();
-    });
+    })
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else safeUnlisten(fn);
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
-      unlisten?.();
+      safeUnlisten(unlisten);
     };
   }, [enabled]);
 

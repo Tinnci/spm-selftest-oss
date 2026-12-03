@@ -56,8 +56,8 @@ pub fn historical_reference_date(record: &SelfTestRecord) -> NaiveDate {
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&record.collected_at) {
         return dt.date_naive();
     }
-    if record.collected_at.len() >= 10
-        && let Some(date) = parse_date(&record.collected_at[0..10])
+    if let Some(prefix) = record.collected_at.get(0..10)
+        && let Some(date) = parse_date(prefix)
     {
         return date;
     }
@@ -776,5 +776,17 @@ mod tests {
         let structural = evaluate(&rec, None);
         assert!(has(&structural, "baseos_must_be_empty", "error"));
         assert_eq!(status(&structural), "error");
+    }
+
+    #[test]
+    fn non_ascii_collected_at_never_panics_in_historical_reference_date() {
+        let mut rec = record("IR");
+        rec.build_date_utc = None;
+        rec.collected_at = "2026年11月19日".into();
+        rec.patch_reference = "2026-11-19".into();
+        assert_eq!(
+            historical_reference_date(&rec),
+            NaiveDate::from_ymd_opt(2026, 11, 19).expect("valid date")
+        );
     }
 }

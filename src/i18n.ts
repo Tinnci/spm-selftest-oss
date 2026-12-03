@@ -65,8 +65,13 @@ function updateDocument() {
 if (typeof document !== "undefined") {
   updateDocument();
   i18n.on("languageChanged", updateDocument);
-  window.addEventListener("languagechange", () => {
+  const onLanguageChange = () => {
     if (preference === "system")
       void i18n.changeLanguage(resolveLanguage(preference));
+  };
+  window.addEventListener("languagechange", onLanguageChange);
+  import.meta.hot?.dispose(() => {
+    i18n.off("languageChanged", updateDocument);
+    window.removeEventListener("languagechange", onLanguageChange);
   });
 }

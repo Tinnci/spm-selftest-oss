@@ -2023,3 +2023,16 @@ h1 {
   margin-top: 4px;
   font-size: 13px;
 }
+[data-perf-tier="low"] [data-slot="dialog-overlay"],
+[data-perf-tier="low"] .app-drop-overlay,
+[data-perf-tier="low"] .review-progress-bar,
+[data-perf-tier="low"] thead.sticky {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+[data-perf-tier="low"] [data-slot="dialog-overlay"] {
+  background: rgb(0 0 0 / 0.32);
+}
+[data-perf-tier="low"] thead.sticky {
+  background: var(--muted);
+}

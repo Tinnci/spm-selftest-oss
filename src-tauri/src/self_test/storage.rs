@@ -431,11 +431,11 @@ pub fn normalize_record(record: &mut SelfTestRecord) {
     record.test_type = normalize_test_type(&record.test_type);
     record.tags = normalize_tags(&record.tags);
     if record.patch_reference.trim().is_empty() {
-        record.patch_reference = if record.collected_at.len() >= 10 {
-            record.collected_at[0..10].to_owned()
-        } else {
-            default_patch_reference()
-        };
+        record.patch_reference = record
+            .collected_at
+            .get(0..10)
+            .map(str::to_owned)
+            .unwrap_or_else(default_patch_reference);
     }
     if record.patch_valid_days == 0 {
         record.patch_valid_days = default_patch_valid_days();
@@ -449,11 +449,11 @@ pub fn normalize_summary(item: &mut SelfTestSummary) {
     item.test_type = normalize_test_type(&item.test_type);
     item.tags = normalize_tags(&item.tags);
     if item.patch_reference.trim().is_empty() {
-        item.patch_reference = if item.collected_at.len() >= 10 {
-            item.collected_at[0..10].to_owned()
-        } else {
-            default_patch_reference()
-        };
+        item.patch_reference = item
+            .collected_at
+            .get(0..10)
+            .map(str::to_owned)
+            .unwrap_or_else(default_patch_reference);
     }
     if item.patch_valid_days == 0 {
         item.patch_valid_days = default_patch_valid_days();

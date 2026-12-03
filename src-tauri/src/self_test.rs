@@ -281,6 +281,8 @@ pub struct SelfTestDiff {
     pub features_same: Vec<String>,
     #[serde(default)]
     pub launcher_overlay_diffs: Vec<SelfTestFieldDiff>,
+    #[serde(default)]
+    pub newly_tracked_overlays: Vec<SelfTestFieldDiff>,
 }
 
 #[tauri::command]
@@ -1149,8 +1151,7 @@ pub async fn self_test_export_file(
         } else {
             render_markdown_report(&rec, zh)
         };
-        std::fs::write(&path, content.as_bytes())
-            .map_err(|_| SelfTestError::new("export_failed"))?;
+        write_atomic(&path, content.as_bytes()).map_err(|_| SelfTestError::new("export_failed"))?;
     }
     Ok(Some(path.display().to_string()))
 }
@@ -1593,24 +1594,63 @@ mod tests {
         ])));
 
         let diff = compute_diff(&left, &right);
-        assert_eq!(diff.launcher_overlay_diffs.len(), 3);
+        assert_eq!(diff.launcher_overlay_diffs.len(), 1);
         assert_eq!(
             diff.launcher_overlay_diffs[0].key,
-            "integer/grid_folder_page_columns"
-        );
-        assert_eq!(diff.launcher_overlay_diffs[0].left, "3");
-        assert_eq!(diff.launcher_overlay_diffs[0].right, "");
-        assert_eq!(
-            diff.launcher_overlay_diffs[1].key,
             "string/default_home_screen_style"
         );
-        assert_eq!(diff.launcher_overlay_diffs[1].left, "single");
-        assert_eq!(diff.launcher_overlay_diffs[1].right, "dual");
+        assert_eq!(diff.launcher_overlay_diffs[0].left, "single");
+        assert_eq!(diff.launcher_overlay_diffs[0].right, "dual");
+
+        assert_eq!(diff.newly_tracked_overlays.len(), 2);
         assert_eq!(
-            diff.launcher_overlay_diffs[2].key,
+            diff.newly_tracked_overlays[0].key,
+            "integer/grid_folder_page_columns"
+        );
+        assert_eq!(diff.newly_tracked_overlays[0].left, "3");
+        assert_eq!(diff.newly_tracked_overlays[0].right, "");
+        assert_eq!(
+            diff.newly_tracked_overlays[1].key,
             "string/default_pull_down_value"
         );
-        assert_eq!(diff.launcher_overlay_diffs[2].left, "");
-        assert_eq!(diff.launcher_overlay_diffs[2].right, "notification");
+        assert_eq!(diff.newly_tracked_overlays[1].left, "");
+        assert_eq!(diff.newly_tracked_overlays[1].right, "notification");
+    }
+
+    #[test]
+    fn compute_diff_puts_missing_legacy_overlays_into_newly_tracked_overlays() {
+        let older = sample_record();
+        let mut newer = sample_record();
+        newer.id = "newer".into();
+        newer.launcher_layout = Some(LauncherLayout {
+            collected_at: "2026-12-03T12:00:00Z".into(),
+            default_launcher: "com.android.launcher3/.Launcher".into(),
+            launcher_package: "com.android.launcher3".into(),
+            display_size: "720x1600".into(),
+            display_density: "320".into(),
+            grid_columns: 4,
+            grid_rows: 5,
+            hotseat_count: 4,
+            source: "dumpsys".into(),
+            items: Vec::new(),
+            notes: Vec::new(),
+            overlay_resources: BTreeMap::from([
+                ("bool/allow_rotation".into(), "false".into()),
+                ("string/default_home_screen_style".into(), "dual".into()),
+            ]),
+        });
+
+        let diff = compute_diff(&older, &newer);
+        assert!(diff.launcher_overlay_diffs.is_empty());
+        assert_eq!(diff.newly_tracked_overlays.len(), 2);
+        assert_eq!(diff.newly_tracked_overlays[0].key, "bool/allow_rotation");
+        assert_eq!(diff.newly_tracked_overlays[0].left, "");
+        assert_eq!(diff.newly_tracked_overlays[0].right, "false");
+        assert_eq!(
+            diff.newly_tracked_overlays[1].key,
+            "string/default_home_screen_style"
+        );
+        assert_eq!(diff.newly_tracked_overlays[1].left, "");
+        assert_eq!(diff.newly_tracked_overlays[1].right, "dual");
     }
 }

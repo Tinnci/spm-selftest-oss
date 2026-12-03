@@ -13,6 +13,7 @@ import App from "../src/App";
 import { DirectFlashDialog } from "../src/components/direct-flash-dialog";
 import { VendorFlashPanel } from "../src/components/vendor-flash-panel";
 import { call } from "../src/api/transport";
+import { revealPath } from "../src/api/shell";
 import { setLanguage } from "../src/i18n";
 import { formatTransferStats } from "../src/selftest/flash-i18n";
 import { setTheme } from "../src/theme";
@@ -3393,5 +3394,303 @@ describe("Direct version flashing", () => {
     expect(
       within(noDeviceCard).getByText("How to enable USB Debugging"),
     ).toBeTruthy();
+  });
+
+  it("clears pending enter-download-mode refresh timer on close and uses latest firmware path when still open", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_enter_download_mode") return true as T;
+        if (command === "flash_resolve_version") {
+          const p = String(args?.path ?? "");
+          return {
+            inputPath: p,
+            normalizedPath: p,
+            isRemote: false,
+            isArchive: false,
+            engine: "mtk_v5",
+            selectedFile: p.split("\\").pop() ?? p,
+            summary: p,
+            packageProduct: null,
+            packageChip: "MT6768",
+            candidates: [],
+            daPath: null,
+            authPath: null,
+            partitions: [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [
+              {
+                id: "adb:MTK555",
+                transport: "adb",
+                label: "ADB · MTK555",
+                serial: "MTK555",
+                port: null,
+                model: "Phone",
+                product: "Phone",
+                socVendor: "MediaTek",
+                socModel: "MT6768",
+                unlocked: null,
+                userspace: null,
+                compatibility: "recommended",
+                score: 95,
+                reasons: [],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: "mtk_vcom",
+                  transition: "automatic",
+                  commandHint: null,
+                  instruction: "Auto reboot",
+                },
+              },
+            ],
+            recommendedId: "adb:MTK555",
+            multipleMatches: false,
+            defaultModeGuidance: "MTK VCOM",
+          } as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const scheduled: Array<{ fn: () => void; ms: number; id: number }> = [];
+    const cleared: number[] = [];
+    const origSetTimeout = window.setTimeout;
+    const origClearTimeout = window.clearTimeout;
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout").mockImplementation(((
+      cb: TimerHandler,
+      ms?: number,
+    ) => {
+      if (ms === 1500 && typeof cb === "function") {
+        const id = 9000 + scheduled.length;
+        scheduled.push({ fn: cb as () => void, ms, id });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      }
+      return origSetTimeout(cb, ms);
+    }) as typeof window.setTimeout);
+    const clearTimeoutSpy = vi
+      .spyOn(window, "clearTimeout")
+      .mockImplementation(((id?: number) => {
+        if (typeof id === "number" && id >= 9000) {
+          cleared.push(id);
+          return;
+        }
+        origClearTimeout(id);
+      }) as typeof window.clearTimeout);
+
+    try {
+      const user = userEvent.setup();
+      const view = render(
+        <DirectFlashDialog
+          open={true}
+          onOpenChange={() => {}}
+          mode="workspace"
+          language="en"
+          collecting={false}
+        />,
+      );
+
+      const input = screen.getByLabelText("Firmware version path");
+      await user.type(input, "D:\\Firmware\\old_scatter.txt");
+      await user.click(screen.getByRole("button", { name: "Inspect" }));
+      await screen.findByText("MTK V5 · Scatter");
+
+      await user.click(
+        screen.getByRole("button", { name: "Enter download mode" }),
+      );
+      expect(scheduled.length).toBe(1);
+
+      await user.clear(input);
+      await user.type(input, "D:\\Firmware\\new_scatter.txt");
+      invoke.mockClear();
+
+      scheduled[0].fn();
+      await waitFor(() => {
+        expect(invoke).toHaveBeenCalledWith("flash_discover_targets", {
+          path: "D:\\Firmware\\new_scatter.txt",
+        });
+      });
+
+      await user.click(screen.getByRole("button", { name: "Inspect" }));
+      await screen.findByText("MTK V5 · Scatter");
+      await user.click(
+        screen.getByRole("button", { name: "Enter download mode" }),
+      );
+      expect(scheduled.length).toBe(2);
+      const secondTimerId = scheduled[1].id;
+
+      view.rerender(
+        <DirectFlashDialog
+          open={false}
+          onOpenChange={() => {}}
+          mode="workspace"
+          language="en"
+          collecting={false}
+        />,
+      );
+      expect(cleared).toContain(secondTimerId);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
+  it("shows disabling Stop button during pac_verify and swallows rejected revealPath on Open log", async () => {
+    mockIPC(() => undefined);
+    let emitProgress: ((event: Record<string, unknown>) => void) | null = null;
+    let resolveFlash!: (value: unknown) => void;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_history_list") {
+          return [
+            {
+              id: "hist-pruned",
+              timestamp: "2026-12-03T10:00:00Z",
+              inputPath: "D:\\Firmware\\pac_verify.pac",
+              resolvedFile: "pac_verify.pac",
+              engine: "unisoc",
+              targetLabel: "COM5",
+              serial: null,
+              port: 5,
+              status: "passed",
+              verified: true,
+              error: null,
+              logPath: "C:\\logs\\missing-history.log",
+            },
+          ] as T;
+        }
+        if (command === "flash_cancel_prepare") return true as T;
+        if (command === "flash_resolve_version") {
+          return {
+            inputPath: "D:\\Firmware\\pac_verify.pac",
+            normalizedPath: "D:\\Firmware\\pac_verify.pac",
+            isRemote: false,
+            isArchive: false,
+            engine: "unisoc",
+            selectedFile: "pac_verify.pac",
+            summary: "UNISOC PAC",
+            packageProduct: null,
+            packageChip: null,
+            candidates: [],
+            daPath: null,
+            authPath: null,
+            partitions: [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [
+              {
+                id: "com:5",
+                transport: "com_port",
+                label: "COM5 · SPRD U2S Diag",
+                serial: null,
+                port: 5,
+                model: null,
+                product: null,
+                socVendor: "Unisoc",
+                socModel: null,
+                unlocked: null,
+                userspace: null,
+                compatibility: "recommended",
+                score: 100,
+                reasons: [],
+                modePlan: {
+                  currentMode: "unisoc_download",
+                  requiredMode: "unisoc_download",
+                  transition: "already_ready",
+                  commandHint: null,
+                  instruction: "Ready on COM5.",
+                },
+              },
+            ],
+            recommendedId: "com:5",
+            multipleMatches: false,
+            defaultModeGuidance: "UNISOC",
+          } as T;
+        }
+        if (command === "flash_execute_version") {
+          const channel = args?.progress as
+            | { onmessage?: (event: Record<string, unknown>) => void }
+            | undefined;
+          emitProgress = (event) => channel?.onmessage?.(event);
+          return (await new Promise<unknown>((resolve) => {
+            resolveFlash = resolve;
+          })) as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    vi.mocked(revealPath).mockRejectedValue(new Error("log file pruned"));
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const historyOpenLog = await screen.findByRole("button", {
+      name: "Open log",
+    });
+    await user.click(historyOpenLog);
+    expect(revealPath).toHaveBeenCalledWith("C:\\logs\\missing-history.log");
+
+    await user.type(
+      screen.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\pac_verify.pac",
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC PAC");
+
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    await waitFor(() => expect(emitProgress).not.toBeNull());
+    emitProgress!({
+      stage: "verifying",
+      substage: "pac_verify",
+      message: "Verifying PAC checksums…",
+      percent: 25,
+      logLine: null,
+    });
+
+    const stopBtn = await screen.findByRole("button", { name: "Stop" });
+    await user.click(stopBtn);
+    expect(invoke).toHaveBeenCalledWith("flash_cancel_prepare");
+    expect(screen.getByRole("button", { name: "Stopping…" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+
+    resolveFlash({
+      engine: "unisoc",
+      verified: true,
+      writeConfirmation: "confirmed",
+      adbReconnect: "skipped",
+      logPath: "C:\\logs\\missing-attempt.log",
+      output: "Passed",
+      resolvedFile: "pac_verify.pac",
+      port: 5,
+      adbSerial: null,
+    });
+    await screen.findByRole("heading", { name: "Firmware written" });
+    const openLogButtons = screen.getAllByRole("button", { name: "Open log" });
+    await user.click(openLogButtons[0]);
+    expect(revealPath).toHaveBeenCalledWith("C:\\logs\\missing-attempt.log");
   });
 });

@@ -4,6 +4,32 @@ use std::path::{Path, PathBuf};
 const MAX_ZIP_ENTRIES: usize = 512;
 const MAX_ZIP_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 
+pub fn zip_uncompressed_total_bytes(path: &Path) -> Result<u64, String> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let mut archive =
+        zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|error| error.to_string())?;
+    if archive.is_empty() {
+        return Err("Firmware archive is empty.".into());
+    }
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "Firmware archive has too many entries ({}; max {MAX_ZIP_ENTRIES}).",
+            archive.len()
+        ));
+    }
+    let mut total_bytes = 0_u64;
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(|error| error.to_string())?;
+        total_bytes = total_bytes
+            .checked_add(entry.size())
+            .ok_or("Firmware archive total size overflow.")?;
+        if total_bytes > MAX_ZIP_TOTAL_BYTES {
+            return Err("Firmware archive uncompressed size exceeds 32 GiB safety limit.".into());
+        }
+    }
+    Ok(total_bytes)
+}
+
 pub fn extract_zip_safely(archive_path: &Path, dest: &Path) -> Result<(), String> {
     extract_zip_safely_with_progress(archive_path, dest, |_, _| {})
 }
@@ -111,9 +137,15 @@ where
         Ok(())
     }
 
-    if jobs.len() <= 1 {
+    let low_perf_or_hdd = crate::host_perf::is_low_perf_or_hdd_for_path(dest);
+    if jobs.len() <= 1 || low_perf_or_hdd {
         let mut extracted_bytes = 0_u64;
-        let mut buffer = vec![0_u8; 4 * 1024 * 1024];
+        let buf_len = if low_perf_or_hdd {
+            512 * 1024
+        } else {
+            4 * 1024 * 1024
+        };
+        let mut buffer = vec![0_u8; buf_len];
         for (index, target, entry_size) in jobs {
             let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
             copy_zip_entry(
@@ -258,6 +290,28 @@ mod tests {
             system_bytes
         );
         assert_eq!(fs::read(dest.join("meta.txt")).unwrap(), meta_bytes);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reads_zip_uncompressed_total_bytes_without_extracting() {
+        let base = std::env::temp_dir().join(format!("spm-zip-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let archive_path = base.join("sizes.zip");
+        {
+            let f = File::create(&archive_path).unwrap();
+            let mut writer = zip::ZipWriter::new(f);
+            let opts =
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            writer.start_file("a.bin", opts).unwrap();
+            writer.write_all(&vec![0_u8; 64 * 1024]).unwrap();
+            writer.start_file("b.bin", opts).unwrap();
+            writer.write_all(&vec![1_u8; 128 * 1024]).unwrap();
+            writer.finish().unwrap();
+        }
+        let total = super::zip_uncompressed_total_bytes(&archive_path).unwrap();
+        assert_eq!(total, (64 + 128) * 1024);
         let _ = fs::remove_dir_all(&base);
     }
 }

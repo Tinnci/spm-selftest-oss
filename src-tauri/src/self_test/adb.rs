@@ -45,8 +45,10 @@ pub fn resolve_adb_path(custom: Option<&str>) -> Option<PathBuf> {
 pub async fn run_adb(adb: &Path, args: &[&str]) -> Result<String, String> {
     let mut cmd = crate::cmd_util::hidden_tokio_command(adb);
     cmd.args(args)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
 
     let output = tokio::time::timeout(Duration::from_secs(ADB_TIMEOUT_SECS), cmd.output())
         .await

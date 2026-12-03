@@ -1,3 +1,4 @@
+import type { HostPerfModePref } from "./api/host_perf";
 import type { DrmColumn, XlsxOptions } from "./api/self_test";
 import { FIELD_ORDER } from "./selftest/report";
 
@@ -60,7 +61,7 @@ export const DEFAULT_XLSX: XlsxPreferences = {
   ],
 };
 
-type Preferences = {
+export type AppPreferences = {
   railCollapsed: boolean;
   guideDismissed: boolean;
   recordTags: RecordTagVisibility;
@@ -69,9 +70,10 @@ type Preferences = {
   lastDetailTab: string;
   diffChangedOnly: boolean;
   sidebarDensity: "comfortable" | "compact";
+  perfMode: HostPerfModePref;
 };
 
-const DEFAULT: Preferences = {
+const DEFAULT: AppPreferences = {
   railCollapsed: false,
   guideDismissed: false,
   recordTags: DEFAULT_RECORD_TAGS,
@@ -80,6 +82,7 @@ const DEFAULT: Preferences = {
   lastDetailTab: "gms",
   diffChangedOnly: false,
   sidebarDensity: "comfortable",
+  perfMode: "auto",
 };
 
 function readOrder<T extends string>(
@@ -97,11 +100,11 @@ function readOrder<T extends string>(
   return [...fields, ...remaining.values()];
 }
 
-export function readPreferences(): Preferences {
+export function readPreferences(): AppPreferences {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT;
-    const parsed = JSON.parse(raw) as Partial<Preferences>;
+    const parsed = JSON.parse(raw) as Partial<AppPreferences>;
     const names = parsed.xlsx?.sheetNames;
     const nameAt = (index: number) =>
       Array.isArray(names) && typeof names[index] === "string"
@@ -126,13 +129,17 @@ export function readPreferences(): Preferences {
       diffChangedOnly: Boolean(parsed.diffChangedOnly),
       sidebarDensity:
         parsed.sidebarDensity === "compact" ? "compact" : "comfortable",
+      perfMode:
+        parsed.perfMode === "low" || parsed.perfMode === "normal"
+          ? parsed.perfMode
+          : "auto",
     };
   } catch {
     return DEFAULT;
   }
 }
 
-export function savePreferences(changes: Partial<Preferences>) {
+export function savePreferences(changes: Partial<AppPreferences>) {
   try {
     window.localStorage.setItem(
       STORAGE_KEY,

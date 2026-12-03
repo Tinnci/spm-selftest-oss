@@ -44,6 +44,7 @@ import {
 } from "./api/flash";
 import { desktop, formatErrorMessage } from "./api/transport";
 import { useDesktopUpdate } from "./hooks/useDesktopUpdate";
+import { useHostPerfMode } from "./hooks/useHostPerfMode";
 import { appendAppLog, appVersion } from "./api/shell";
 import { locale, setLanguage, t, type LanguagePreference } from "./i18n";
 import { readPreferences, savePreferences } from "./preferences";
@@ -80,6 +81,7 @@ function AppShell() {
     "backup" | "firmware" | "tool" | null
   >(null);
   const update = useDesktopUpdate();
+  const { perfTier, perfProfile } = useHostPerfMode(preferences.perfMode);
   const activeWorkRef = useRef<{
     busy: boolean;
     flashingBusy: boolean;
@@ -367,6 +369,9 @@ function AppShell() {
         toolsRevision={toolsRevision}
         recordTags={preferences.recordTags}
         xlsx={preferences.xlsx}
+        perfMode={preferences.perfMode}
+        perfTier={perfTier}
+        perfProfile={perfProfile}
         onPreferencesChange={updatePreferences}
         onBackupImported={() => setRecordsRevision((n) => n + 1)}
         onOpenDirectFlash={(initialPath, autoStart) => {
@@ -608,6 +613,7 @@ function AppShell() {
         >
           <SelfTestPage
             active={view === "selftest"}
+            perfTier={perfTier}
             onActivity={setBusy}
             recordTags={preferences.recordTags}
             xlsx={preferences.xlsx}

@@ -55,7 +55,185 @@ fn app_log_prune_now(app: tauri::AppHandle) -> Result<app_log::LogOverview, Stri
     app_log::log_overview(&cache_dir)
 }
 
+#[cfg(windows)]
+mod process_job {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS: u32 = 1;
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicAccountingInformation {
+        total_user_time: i64,
+        total_kernel_time: i64,
+        this_period_total_user_time: i64,
+        this_period_total_kernel_time: i64,
+        total_page_fault_count: u32,
+        total_processes: u32,
+        active_processes: u32,
+        total_terminated_processes: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(job_attributes: *const c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            info_class: u32,
+            info: *const c_void,
+            info_length: u32,
+        ) -> i32;
+        fn QueryInformationJobObject(
+            job: *mut c_void,
+            info_class: u32,
+            info: *mut c_void,
+            info_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    static JOB_HANDLE: OnceLock<usize> = OnceLock::new();
+
+    pub fn attach() {
+        let _ = JOB_HANDLE.get_or_init(|| unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return 0;
+            }
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let configured = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&raw const info).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if configured == 0 {
+                CloseHandle(job);
+                return 0;
+            }
+            let assigned = AssignProcessToJobObject(job, GetCurrentProcess());
+            if assigned == 0 {
+                CloseHandle(job);
+                return 0;
+            }
+            job as usize
+        });
+    }
+
+    pub fn peak_memory_mb() -> Option<(u64, u32)> {
+        let raw = *JOB_HANDLE.get()?;
+        if raw == 0 {
+            return None;
+        }
+        let job = raw as *mut c_void;
+        unsafe {
+            let mut ext = JobObjectExtendedLimitInformation::default();
+            let mut returned = 0_u32;
+            let ext_ok = QueryInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&raw mut ext).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                &raw mut returned,
+            );
+            if ext_ok == 0 {
+                return None;
+            }
+            let mut acct = JobObjectBasicAccountingInformation::default();
+            let mut acct_returned = 0_u32;
+            let acct_ok = QueryInformationJobObject(
+                job,
+                JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS,
+                (&raw mut acct).cast::<c_void>(),
+                std::mem::size_of::<JobObjectBasicAccountingInformation>() as u32,
+                &raw mut acct_returned,
+            );
+            let total_processes = if acct_ok != 0 {
+                acct.total_processes
+            } else {
+                0
+            };
+            let peak_mb = (ext.peak_job_memory_used as u64) / (1024 * 1024);
+            Some((peak_mb, total_processes))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn attach_process_job_object() {
+    process_job::attach();
+}
+
+#[cfg(not(windows))]
+fn attach_process_job_object() {}
+
+#[cfg(windows)]
+pub fn job_peak_memory_mb() -> Option<(u64, u32)> {
+    process_job::peak_memory_mb()
+}
+
+#[cfg(not(windows))]
+pub fn job_peak_memory_mb() -> Option<(u64, u32)> {
+    None
+}
+
+fn log_job_memory(stage: &str) {
+    if let Some((peak_mb, total_processes)) = job_peak_memory_mb() {
+        app_log::log_event(
+            "INFO",
+            "app",
+            &format!(
+                "job_memory stage={stage} peak_mb={peak_mb} total_processes={total_processes}"
+            ),
+        );
+    }
+}
+
 fn main() {
+    attach_process_job_object();
     app_log::log_event(
         "INFO",
         "app",
@@ -66,6 +244,7 @@ fn main() {
             std::process::id()
         ),
     );
+    log_job_memory("startup");
     desktop_update::cleanup_stale_portable_binary();
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default()
@@ -156,7 +335,13 @@ fn main() {
             app_log_overview,
             app_log_update_config,
             app_log_prune_now,
+            spm_selftest::host_perf::host_perf_profile,
         ])
-        .run(context)
-        .expect("SPM self-test runtime");
+        .build(context)
+        .expect("SPM self-test runtime")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                log_job_memory("shutdown");
+            }
+        });
 }

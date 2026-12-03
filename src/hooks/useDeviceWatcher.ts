@@ -22,6 +22,13 @@ export interface UseDeviceWatcherResult {
   lastEventAt: number | null;
 }
 
+function isLowPerfHost(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    document.documentElement.dataset.perfTier === "low"
+  );
+}
+
 export function useDeviceWatcher({
   enabled,
   paused = false,
@@ -36,7 +43,17 @@ export function useDeviceWatcher({
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const debounceMsRef = useRef(debounceMs);
-  debounceMsRef.current = debounceMs;
+  debounceMsRef.current = isLowPerfHost()
+    ? Math.max(debounceMs, 500)
+    : debounceMs;
+  const effectiveFallbackIntervalMs =
+    fallbackIntervalMs <= 0
+      ? 0
+      : watching
+        ? Math.max(fallbackIntervalMs, isLowPerfHost() ? 60_000 : 30_000)
+        : isLowPerfHost()
+          ? Math.max(fallbackIntervalMs, 15_000)
+          : fallbackIntervalMs;
   const missedWhileHiddenRef = useRef(false);
   const debounceTimerRef = useRef<number | undefined>(undefined);
 
@@ -133,7 +150,7 @@ export function useDeviceWatcher({
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled || paused || fallbackIntervalMs <= 0) return;
+    if (!enabled || paused || effectiveFallbackIntervalMs <= 0) return;
     let timer: number | undefined;
     const start = () => {
       if (timer === undefined) {
@@ -141,7 +158,7 @@ export function useDeviceWatcher({
           if (!pausedRef.current && document.visibilityState === "visible") {
             void onChangeRef.current();
           }
-        }, fallbackIntervalMs);
+        }, effectiveFallbackIntervalMs);
       }
     };
     const stop = () => {
@@ -160,7 +177,7 @@ export function useDeviceWatcher({
       stop();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [enabled, paused, fallbackIntervalMs]);
+  }, [enabled, paused, effectiveFallbackIntervalMs]);
 
   return { watching, lastEventAt };
 }

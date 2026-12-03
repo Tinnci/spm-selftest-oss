@@ -92,7 +92,9 @@ fn known_activity(raw: &str) -> Option<&'static str> {
     [UNISOC_ACTIVITY, MTK_ACTIVITY]
         .into_iter()
         .find(|activity| {
-            let (package, _) = activity.split_once('/').unwrap();
+            let Some((package, _)) = activity.split_once('/') else {
+                return false;
+            };
             raw.contains(activity) || raw.contains(&format!("{package}/.MainDeviceInfo"))
         })
 }
@@ -305,7 +307,10 @@ async fn collect_mmi(adb: &Path, serial: &str, board: &str, snapshot: &mut Hardw
         }
     };
 
-    let (package, _) = activity.split_once('/').unwrap();
+    let Some((package, _)) = activity.split_once('/') else {
+        snapshot.mmi_status = "failed".into();
+        return;
+    };
     let mut complete = false;
     let mut reset = None;
     let mut screen = mmi_screen(adb, serial, package).await;
@@ -323,13 +328,18 @@ async fn collect_mmi(adb: &Path, serial: &str, board: &str, snapshot: &mut Hardw
     for _ in 0..MAX_MMI_SCREENS {
         let Some(current) = screen else { break };
         snapshot.mmi.extend(current.fields.clone());
-        if previous.as_ref() == Some(&current.fields) || current.scroll.is_none() {
+        let Some(bounds) = current.scroll else {
+            complete = true;
+            break;
+        };
+        if previous.as_ref() == Some(&current.fields) {
             complete = true;
             break;
         }
         previous = Some(current.fields);
-        reset = current.scroll;
-        if !swipe(adb, serial, reset.as_ref().unwrap(), true).await {
+        let swiped = swipe(adb, serial, &bounds, true).await;
+        reset = Some(bounds);
+        if !swiped {
             break;
         }
         screen = mmi_screen(adb, serial, package).await;

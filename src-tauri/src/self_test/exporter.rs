@@ -301,17 +301,69 @@ pub fn write_xlsx_report(
     zh: bool,
     options: &XlsxOptions,
 ) -> Result<(), SelfTestError> {
-    let bytes = render_xlsx_report(rec, zh, options)
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static XLSX_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let mut workbook = build_xlsx_workbook(rec, zh, options)
         .map_err(|error| SelfTestError::with_message("export_failed", error.to_string()))?;
-    std::fs::write(path, bytes)
-        .map_err(|error| SelfTestError::with_message("export_failed", error.to_string()))
+
+    let Some(parent) = path.parent() else {
+        return workbook
+            .save(path)
+            .map_err(|error| SelfTestError::with_message("export_failed", error.to_string()));
+    };
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| SelfTestError::with_message("export_failed", error.to_string()))?;
+    }
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("report.xlsx");
+    let seq = XLSX_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+    if let Err(error) = workbook.save(&tmp_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(SelfTestError::with_message(
+            "export_failed",
+            error.to_string(),
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
+
+        let src: Vec<u16> = tmp_path.as_os_str().encode_wide().chain([0]).collect();
+        let dst: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), MOVEFILE_REPLACE_EXISTING) };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(SelfTestError::with_message(
+                "export_failed",
+                err.to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(&tmp_path, path).map_err(|error| {
+            let _ = std::fs::remove_file(&tmp_path);
+            SelfTestError::with_message("export_failed", error.to_string())
+        })
+    }
 }
 
-fn render_xlsx_report(
+fn build_xlsx_workbook(
     rec: &SelfTestRecord,
     zh: bool,
     options: &XlsxOptions,
-) -> Result<Vec<u8>, XlsxError> {
+) -> Result<Workbook, XlsxError> {
     let label = |chinese, english| if zh { chinese } else { english };
     let sheet_name = |index: usize, chinese, english| {
         let custom = options.sheet_names[index].trim();
@@ -461,13 +513,11 @@ fn render_xlsx_report(
         &[(label("特性", "Feature"), 70)],
         rec.features.iter().map(|feature| [feature.as_str()]),
     )?;
-    workbook.save_to_buffer()
+    Ok(workbook)
 }
 
 pub fn write_utf8_bom(path: &Path, content: &str) -> Result<(), SelfTestError> {
-    let mut bytes = vec![0xEF, 0xBB, 0xBF];
-    bytes.extend_from_slice(content.as_bytes());
-    std::fs::write(path, bytes).map_err(|_| SelfTestError::new("export_failed"))
+    write_encoded(path, content, "bom")
 }
 
 pub fn encode_text(content: &str, encoding: &str) -> Vec<u8> {
@@ -483,7 +533,7 @@ pub fn encode_text(content: &str, encoding: &str) -> Vec<u8> {
 }
 
 pub fn write_encoded(path: &Path, content: &str, encoding: &str) -> Result<(), SelfTestError> {
-    std::fs::write(path, encode_text(content, encoding))
+    write_atomic(path, &encode_text(content, encoding))
         .map_err(|_| SelfTestError::new("export_failed"))
 }
 

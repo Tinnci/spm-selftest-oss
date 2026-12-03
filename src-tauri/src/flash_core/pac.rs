@@ -1,6 +1,8 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use super::types::FirmwarePartitionInfo;
 
@@ -161,7 +163,37 @@ pub(crate) fn read_pac_header_info(
     parse_pac_header(&header, length)
 }
 
-pub fn verify_pac_full(path: &Path) -> Result<String, String> {
+fn cached_entry_dir_for_pac(path: &Path) -> Option<PathBuf> {
+    let payload_dir = path.parent()?;
+    if payload_dir.file_name().and_then(|n| n.to_str()) != Some("payload") {
+        return None;
+    }
+    let entry_dir = payload_dir.parent()?;
+    entry_dir
+        .join(".ready")
+        .is_file()
+        .then(|| entry_dir.to_path_buf())
+}
+
+pub fn verify_pac_cancellable<F>(
+    path: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u64, u64, Option<u64>, Option<u64>),
+{
+    let cached_dir = cached_entry_dir_for_pac(path);
+    if let Some(ref entry_dir) = cached_dir
+        && entry_dir.join(".pac-verified").is_file()
+    {
+        let mut file = File::open(path).map_err(|error| error.to_string())?;
+        let length = file.metadata().map_err(|error| error.to_string())?.len();
+        let info = read_pac_header_info(&mut file, length)?;
+        on_progress(length, length, None, Some(0));
+        return Ok(info.summary());
+    }
+
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     let length = file.metadata().map_err(|error| error.to_string())?.len();
     let mut header = [0_u8; PAC_HEADER_LEN];
@@ -183,17 +215,53 @@ pub fn verify_pac_full(path: &Path) -> Result<String, String> {
     }
     let mut data = vec![0; 1024 * 1024];
     let mut checksum = 0;
+    let mut done = PAC_HEADER_LEN as u64;
+    let started = Instant::now();
+    let mut last_tick = started;
+    let mut last_pct = 0_u8;
     loop {
+        if cancel.load(Ordering::Relaxed) || super::staging::is_prepare_cancelled() {
+            return Err("PAC verification cancelled by user.".into());
+        }
         let read = file.read(&mut data).map_err(|error| error.to_string())?;
         if read == 0 {
             break;
         }
         checksum = crc16(checksum, &data[..read]);
+        done = done.saturating_add(read as u64);
+        let pct = done
+            .saturating_mul(100)
+            .checked_div(length)
+            .map(|value| value.min(100) as u8)
+            .unwrap_or(100);
+        if pct >= last_pct.saturating_add(5)
+            || pct == 100
+            || last_tick.elapsed() >= Duration::from_millis(500)
+        {
+            let elapsed = started.elapsed().as_secs_f64();
+            let rate = if elapsed >= 0.05 && done > 0 {
+                let r = (done as f64 / elapsed) as u64;
+                (r > 0).then_some(r)
+            } else {
+                None
+            };
+            let eta = rate.map(|r| length.saturating_sub(done) / r);
+            on_progress(done, length, rate, eta);
+            last_pct = pct;
+            last_tick = Instant::now();
+        }
     }
     if checksum != u16::from_le_bytes([header[2122], header[2123]]) {
         return Err("The PAC data checksum does not match.".into());
     }
+    if let Some(entry_dir) = cached_dir {
+        let _ = std::fs::write(entry_dir.join(".pac-verified"), b"ok");
+    }
     Ok(info.summary())
+}
+
+pub fn verify_pac_full(path: &Path) -> Result<String, String> {
+    verify_pac_cancellable(path, &AtomicBool::new(false), |_, _, _, _| {})
 }
 
 #[cfg(test)]
@@ -248,5 +316,65 @@ mod tests {
         assert!(!entries[1].critical);
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn verify_pac_cancellable_supports_cancel_and_cached_verified_marker() {
+        use std::sync::atomic::AtomicBool;
+
+        let base = std::env::temp_dir().join(format!("spm-pac-verify-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let entry_dir = base.join("dl_entry");
+        let payload_dir = entry_dir.join("payload");
+        fs::create_dir_all(&payload_dir).unwrap();
+        fs::write(entry_dir.join(".ready"), b"ok").unwrap();
+
+        let pac_path = payload_dir.join("demo.pac");
+        let mut bytes = vec![0_u8; 2124 + 2580];
+        write_utf16_le(&mut bytes, 0, "BP_R1.0.0");
+        write_utf16_le(&mut bytes, 52, "DemoPac");
+        write_utf16_le(&mut bytes, 564, "V1.0");
+        bytes[1076..1080].copy_from_slice(&1_u32.to_le_bytes());
+        bytes[1080..1084].copy_from_slice(&2124_u32.to_le_bytes());
+        bytes[2116..2120].copy_from_slice(&0xfffafffa_u32.to_le_bytes());
+        let table: [u16; 256] = std::array::from_fn(|idx| {
+            (0..8).fold(idx as u16, |crc, _| {
+                (crc >> 1) ^ if crc & 1 == 1 { 0xa001 } else { 0 }
+            })
+        });
+        let crc16 = |slice: &[u8]| {
+            slice.iter().fold(0_u16, |crc, byte| {
+                (crc >> 8) ^ table[usize::from((crc as u8) ^ byte)]
+            })
+        };
+        let hdr_crc = crc16(&bytes[..2120]);
+        bytes[2120..2122].copy_from_slice(&hdr_crc.to_le_bytes());
+        let data_crc = crc16(&bytes[2124..]);
+        bytes[2122..2124].copy_from_slice(&data_crc.to_le_bytes());
+        fs::write(&pac_path, &bytes).unwrap();
+
+        let cancelled = AtomicBool::new(true);
+        let err =
+            super::verify_pac_cancellable(&pac_path, &cancelled, |_, _, _, _| {}).unwrap_err();
+        assert!(err.contains("cancelled"));
+        assert!(!entry_dir.join(".pac-verified").exists());
+
+        let not_cancelled = AtomicBool::new(false);
+        let mut saw_progress = false;
+        let summary =
+            super::verify_pac_cancellable(&pac_path, &not_cancelled, |done, total, _, _| {
+                assert!(done <= total);
+                saw_progress = true;
+            })
+            .unwrap();
+        assert_eq!(summary, "DemoPac · V1.0 · 1 entries");
+        assert!(saw_progress);
+        assert!(entry_dir.join(".pac-verified").is_file());
+
+        let cached_summary =
+            super::verify_pac_cancellable(&pac_path, &not_cancelled, |_, _, _, _| {}).unwrap();
+        assert_eq!(cached_summary, "DemoPac · V1.0 · 1 entries");
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

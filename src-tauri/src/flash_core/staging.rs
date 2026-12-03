@@ -327,6 +327,12 @@ pub fn prepare_local_payload(
     }
 
     if resolved.is_archive {
+        let required_extract_bytes = super::archive::zip_uncompressed_total_bytes(&local_root)
+            .unwrap_or_else(|_| {
+                fs::metadata(&local_root)
+                    .map(|m| m.len().saturating_mul(2))
+                    .unwrap_or(0)
+            });
         if cache_config.enabled
             && let Ok(meta) = fs::metadata(&local_root)
         {
@@ -375,7 +381,7 @@ pub fn prepare_local_payload(
             );
             let started = Instant::now();
             let _input_lease = cache::protect_path(&local_root);
-            let (root, partial_guard) = cache::prepare_partial_dir(&key, size.saturating_mul(2))?;
+            let (root, partial_guard) = cache::prepare_partial_dir(&key, required_extract_bytes)?;
             let payload_dir = partial_guard.path().join("payload");
             extract_with_progress(&local_root, &payload_dir, started, on_progress)?;
             let cached_bytes = cache::dir_size_bytes(&payload_dir);
@@ -408,6 +414,14 @@ pub fn prepare_local_payload(
                 started.elapsed().as_millis() as u64,
             )?;
             return Ok(committed.payload_path);
+        }
+        if required_extract_bytes > 0
+            && let Some(avail) = cache::available_disk_bytes(staging.path())
+            && avail < required_extract_bytes
+        {
+            return Err(format!(
+                "Insufficient free disk space to extract firmware archive (need {required_extract_bytes} bytes, available {avail} bytes)."
+            ));
         }
         emit_transfer_event(
             on_progress,

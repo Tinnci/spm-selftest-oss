@@ -585,8 +585,12 @@ pub fn lookup_entry(key: &str) -> Option<CacheEntry> {
 
 fn normalize_source_key(raw: &str) -> String {
     let mut cleaned = raw.trim().trim_matches(['"', '\'']).trim().to_owned();
-    if cleaned.len() >= 6 && cleaned[..6].eq_ignore_ascii_case("smb://") {
-        cleaned = format!(r"\\{}", cleaned[6..].replace('/', r"\"));
+    if cleaned
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("smb://"))
+        && let Some(rest) = cleaned.get(6..)
+    {
+        cleaned = format!(r"\\{}", rest.replace('/', r"\"));
     }
     #[cfg(windows)]
     {
@@ -1036,5 +1040,13 @@ mod tests {
         assert!(after_delete.extracted.is_none());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn normalize_source_key_handles_multibyte_utf8_without_panicking() {
+        let normalized = super::normalize_source_key(r"a固件\rom.pac");
+        assert!(normalized.contains("rom.pac"));
+        let smb = super::normalize_source_key("SMB://nas/固件/rom.pac");
+        assert!(smb.starts_with(r"\\nas"));
     }
 }

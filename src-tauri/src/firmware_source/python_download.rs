@@ -848,7 +848,7 @@ async fn run_python_helper_stream<F>(
     extra_args: &[std::ffi::OsString],
     spawn_error_label: &str,
     stdout_error_label: &str,
-    part_cleanup_target: Option<&Path>,
+    staging_cleanup_dir: Option<&Path>,
     mut on_line: F,
 ) -> Result<(), String>
 where
@@ -862,6 +862,7 @@ where
     }
     let mut command = spm_selftest::cmd_util::hidden_tokio_command(&python);
     command
+        .creation_flags(0x0800_4000)
         .args([
             "-I",
             "-S",
@@ -886,10 +887,8 @@ where
             _ = download_cancel_state().wait_cancelled() => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                if let Some(target) = part_cleanup_target {
-                    let mut part = target.as_os_str().to_os_string();
-                    part.push(".part");
-                    let _ = fs::remove_file(PathBuf::from(part));
+                if let Some(dir) = staging_cleanup_dir {
+                    let _ = fs::remove_dir_all(dir);
                 }
                 return Err(DOWNLOAD_CANCELLED.into());
             }
@@ -908,6 +907,9 @@ where
     {
         Ok(())
     } else {
+        if let Some(dir) = staging_cleanup_dir {
+            let _ = fs::remove_dir_all(dir);
+        }
         Err(String::new())
     }
 }
@@ -962,6 +964,8 @@ async fn copy(
     target: PathBuf,
     progress: Channel<DownloadProgress>,
 ) -> Result<DownloadedFirmware, String> {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
     #[derive(Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     enum Event {
@@ -970,22 +974,47 @@ async fn copy(
         Error(HelperError),
     }
 
+    let target_dir = target.parent().unwrap_or_else(|| Path::new("."));
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_dir = target_dir.join(format!(".spm-download-{}-{stamp}", std::process::id()));
+    let low_io = spm_selftest::host_perf::is_low_perf_or_hdd_for_path(target_dir);
+
     let mut result = None;
     let mut failure = None;
-    let args = [
-        source.as_os_str().to_os_string(),
-        target.as_os_str().to_os_string(),
+    let mut args = vec![
+        std::ffi::OsString::from("--staging-dir"),
+        staging_dir.as_os_str().to_os_string(),
     ];
+    if low_io {
+        args.push(std::ffi::OsString::from("--low-io"));
+    }
+    args.push(source.as_os_str().to_os_string());
+    args.push(target.as_os_str().to_os_string());
+
+    let mut last_emit: Option<Instant> = None;
+    let mut last_phase: Option<Option<String>> = None;
+
     let run_result = run_python_helper_stream(
         python,
         &args,
         "Could not start the firmware downloader",
         "Downloader output is unavailable.",
-        Some(&target),
+        Some(&staging_dir),
         |line| {
             match serde_json::from_str::<Event>(line).map_err(|error| error.to_string())? {
                 Event::Progress(update) => {
-                    let _ = progress.send(update);
+                    let phase_changed = last_phase.as_ref() != Some(&update.phase);
+                    let boundary = update.bytes == 0 || update.bytes >= update.total;
+                    let due = last_emit
+                        .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(100));
+                    if phase_changed || boundary || due {
+                        last_phase = Some(update.phase.clone());
+                        last_emit = Some(Instant::now());
+                        let _ = progress.send(update);
+                    }
                 }
                 Event::Result(downloaded) => result = Some(downloaded),
                 Event::Error(error) => failure = Some(error.format_message()),
@@ -994,6 +1023,7 @@ async fn copy(
         },
     )
     .await;
+    let _ = fs::remove_dir_all(&staging_dir);
     if let Err(err) = run_result {
         if err == DOWNLOAD_CANCELLED {
             return Err(err);

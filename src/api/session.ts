@@ -19,26 +19,40 @@ export function watchWindow(
   let stop = false;
   let resized: (() => void) | undefined;
   let focused: (() => void) | undefined;
+  const safeUnlisten = (fn: (() => void) | undefined) => {
+    if (!fn) return;
+    try {
+      fn();
+    } catch {}
+  };
   const sync = () =>
     void win
       .isMaximized()
-      .then(onMaximized)
+      .then((value) => {
+        if (!stop) onMaximized(value);
+      })
       .catch(() => {});
   sync();
-  void win.onResized(sync).then((fn) => {
-    if (stop) fn();
-    else resized = fn;
-  });
   void win
-    .onFocusChanged(({ payload }) => onInactive(!payload))
+    .onResized(sync)
     .then((fn) => {
-      if (stop) fn();
+      if (stop) safeUnlisten(fn);
+      else resized = fn;
+    })
+    .catch(() => undefined);
+  void win
+    .onFocusChanged(({ payload }) => {
+      if (!stop) onInactive(!payload);
+    })
+    .then((fn) => {
+      if (stop) safeUnlisten(fn);
       else focused = fn;
-    });
+    })
+    .catch(() => undefined);
   return () => {
     stop = true;
-    resized?.();
-    focused?.();
+    safeUnlisten(resized);
+    safeUnlisten(focused);
   };
 }
 

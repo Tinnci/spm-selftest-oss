@@ -163,25 +163,39 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         overlay_keys.extend(layout.overlay_resources.keys().cloned());
     }
     let mut launcher_overlay_diffs = Vec::new();
+    let mut newly_tracked_overlays = Vec::new();
     for key in overlay_keys {
-        let l = left
+        let left_val = left
             .launcher_layout
             .as_ref()
-            .and_then(|layout| layout.overlay_resources.get(&key))
-            .cloned()
-            .unwrap_or_default();
-        let r = right
+            .and_then(|layout| layout.overlay_resources.get(&key));
+        let right_val = right
             .launcher_layout
             .as_ref()
-            .and_then(|layout| layout.overlay_resources.get(&key))
-            .cloned()
-            .unwrap_or_default();
-        if l != r {
-            launcher_overlay_diffs.push(SelfTestFieldDiff {
-                key,
-                left: l,
-                right: r,
-            });
+            .and_then(|layout| layout.overlay_resources.get(&key));
+        match (left_val, right_val) {
+            (Some(l), Some(r)) if l != r => {
+                launcher_overlay_diffs.push(SelfTestFieldDiff {
+                    key,
+                    left: l.clone(),
+                    right: r.clone(),
+                });
+            }
+            (None, Some(r)) => {
+                newly_tracked_overlays.push(SelfTestFieldDiff {
+                    key,
+                    left: String::new(),
+                    right: r.clone(),
+                });
+            }
+            (Some(l), None) => {
+                newly_tracked_overlays.push(SelfTestFieldDiff {
+                    key,
+                    left: l.clone(),
+                    right: String::new(),
+                });
+            }
+            _ => {}
         }
     }
 
@@ -202,5 +216,6 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         features_unchanged,
         features_same,
         launcher_overlay_diffs,
+        newly_tracked_overlays,
     }
 }

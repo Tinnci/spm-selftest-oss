@@ -16,7 +16,7 @@ use super::resolve::{
     filter_v6_partitions, find_mtk_companion_files, normalize_path, parse_scatter_summary,
     resolve_adb, resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port,
     small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot,
-    validate_fastboot_images, validate_scatter_images, validate_v6, verify_pac_full,
+    validate_fastboot_images, validate_scatter_images, validate_v6,
 };
 use super::staging::{StagingDir, prepare_local_payload};
 use super::types::{
@@ -68,6 +68,7 @@ struct TargetExecutionParams<'a> {
     port_timeout_secs: Option<u64>,
     mtk_reboot_mode: Option<&'a str>,
     selected_partitions: Option<&'a [String]>,
+    pac_verified: bool,
     ctx: Option<(&'a str, usize, usize)>,
 }
 
@@ -94,8 +95,12 @@ pub fn filter_fastboot_images(
 
 fn parse_com_port_number(label: &str) -> Option<u16> {
     let trimmed = label.trim();
-    if trimmed.len() >= 4 && trimmed[..3].eq_ignore_ascii_case("COM") {
-        trimmed[3..].parse::<u16>().ok().filter(|&port| port > 0)
+    if trimmed
+        .get(..3)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("COM"))
+        && let Some(rest) = trimmed.get(3..)
+    {
+        rest.parse::<u16>().ok().filter(|&port| port > 0)
     } else {
         None
     }
@@ -347,6 +352,50 @@ fn resolve_target_file(
     }
 }
 
+fn verify_unisoc_pac_once(
+    resolved: &ResolvedFirmware,
+    local_root: &Path,
+    ctx: Option<(&str, usize, usize)>,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+) -> Result<(), String> {
+    let pac_path = resolve_target_file(resolved, local_root, "Missing PAC file path.")?;
+    emit_event(
+        on_progress,
+        FlashStage::Verifying,
+        "Verifying PAC checksums…".into(),
+        Some(0),
+        Some("pac_verify"),
+        None,
+        ctx,
+    );
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let _ = super::pac::verify_pac_cancellable(
+        &pac_path,
+        &cancel,
+        |done, total, bytes_per_sec, eta_seconds| {
+            let pct = done
+                .saturating_mul(100)
+                .checked_div(total)
+                .map(|value| value.min(100) as u8)
+                .unwrap_or(100);
+            on_progress(FlashProgressEvent {
+                stage: FlashStage::Verifying,
+                message: format!("Verifying PAC checksums ({pct}%)…"),
+                percent: Some(pct),
+                log_line: None,
+                target_id: ctx.map(|(id, _, _)| id.to_owned()),
+                target_index: ctx.map(|(_, idx, _)| idx),
+                target_total: ctx.map(|(_, _, total)| total),
+                bytes_per_sec,
+                eta_seconds,
+                substage: Some("pac_verify".to_owned()),
+                action_required: None,
+            });
+        },
+    )?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_unisoc_target(
     resolved: &ResolvedFirmware,
@@ -368,16 +417,9 @@ fn execute_unisoc_target(
         );
     }
     let pac_path = resolve_target_file(resolved, local_root, "Missing PAC file path.")?;
-    emit_event(
-        on_progress,
-        FlashStage::Verifying,
-        "Verifying PAC checksums…".into(),
-        None,
-        Some("pac_verify"),
-        None,
-        params.ctx,
-    );
-    let _ = verify_pac_full(&pac_path)?;
+    if !params.pac_verified {
+        verify_unisoc_pac_once(resolved, local_root, params.ctx, on_progress)?;
+    }
     let exe = resolve_vendor_engine(FlashEngine::Unisoc, params.desktop_dir)
         .ok_or("CmdDloader.exe was not found.")?;
     let runtime = staging.path().join(format!("research-tool{suffix}"));
@@ -1072,6 +1114,7 @@ pub fn execute_version(
             port_timeout_secs: options.port_timeout_secs,
             mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
             selected_partitions: options.selected_partitions.as_deref(),
+            pac_verified: false,
             ctx: None,
         },
         on_progress,
@@ -1099,6 +1142,10 @@ pub fn execute_batch(
         .selected_file
         .clone()
         .unwrap_or_else(|| options.path.clone());
+
+    if engine == FlashEngine::Unisoc {
+        verify_unisoc_pac_once(&resolved, &local_root, None, on_progress)?;
+    }
 
     let total = options.targets.len();
     let mut outcomes = Vec::with_capacity(total);
@@ -1143,6 +1190,7 @@ pub fn execute_batch(
                 port_timeout_secs: options.port_timeout_secs,
                 mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
                 selected_partitions: options.selected_partitions.as_deref(),
+                pac_verified: engine == FlashEngine::Unisoc,
                 ctx,
             },
             on_progress,
@@ -1298,5 +1346,14 @@ mod tests {
         assert_eq!(filtered.len(), 2);
         assert_eq!(filtered[0].partition, "boot");
         assert_eq!(filtered[1].partition, "vendor_boot");
+    }
+
+    #[test]
+    fn parse_com_port_number_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(super::parse_com_port_number("测COM1"), None);
+        assert_eq!(super::parse_com_port_number("固件"), None);
+        assert_eq!(super::parse_com_port_number("COM9"), Some(9));
+        assert_eq!(super::parse_com_port_number("com14"), Some(14));
+        assert_eq!(super::parse_com_port_number("COM0"), None);
     }
 }

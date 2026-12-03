@@ -2,13 +2,38 @@ import { useTranslation } from "react-i18next";
 import type { SelfTestRecord } from "@/api/self_test";
 import { CopyPre } from "@/components/ui/copy-pre";
 import { KeyValueList } from "./key-value-list";
+import { LegacySectionNotice } from "./legacy-capture-notice";
 
 export function HardwarePanel({
   hardware,
 }: {
-  hardware: NonNullable<SelfTestRecord["hardware"]>;
+  hardware?: SelfTestRecord["hardware"];
 }) {
   const { t } = useTranslation();
+
+  const isEmpty =
+    !hardware ||
+    (Object.keys(hardware.active).length === 0 &&
+      Object.keys(hardware.mmi).length === 0 &&
+      Object.keys(hardware.inventory_sources).length === 0 &&
+      hardware.issues.length === 0);
+
+  if (isEmpty) {
+    return (
+      <div
+        className="selftest-drm"
+        role="tabpanel"
+        id="selftest-panel-hardware"
+        aria-labelledby="selftest-tab-hardware"
+        tabIndex={0}
+      >
+        <LegacySectionNotice
+          title={t("selftest.legacy.hardwareTitle")}
+          description={t("selftest.legacy.hardwareDesc")}
+        />
+      </div>
+    );
+  }
 
   const activeItems = Object.entries(hardware.active).map(([key, read]) => ({
     key: `hw-active-${key}`,

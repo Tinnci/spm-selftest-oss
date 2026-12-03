@@ -1,10 +1,10 @@
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,24 +64,69 @@ async fn run_quick_command(program: &Path, args: &[&OsStr]) -> Option<String> {
     spm_selftest::cmd_util::format_command_output(&output, "device-watcher").ok()
 }
 
-async fn poll_adb_devices() -> Vec<String> {
-    let Some(adb) = spm_selftest::flash_core::resolve::resolve_adb() else {
+struct ToolPathCache {
+    adb: Option<PathBuf>,
+    fastboot: Option<PathBuf>,
+    refreshed_at: Option<Instant>,
+}
+
+impl ToolPathCache {
+    fn new() -> Self {
+        Self {
+            adb: None,
+            fastboot: None,
+            refreshed_at: None,
+        }
+    }
+
+    async fn refresh_if_needed(&mut self) {
+        let stale = self
+            .refreshed_at
+            .is_none_or(|instant| instant.elapsed() >= Duration::from_secs(30));
+        if !stale && self.adb.is_some() && self.fastboot.is_some() {
+            return;
+        }
+        let (adb, fastboot) = tokio::task::spawn_blocking(|| {
+            (
+                spm_selftest::flash_core::resolve::resolve_adb(),
+                spm_selftest::flash_core::resolve::resolve_fastboot().ok(),
+            )
+        })
+        .await
+        .unwrap_or((None, None));
+        self.adb = adb;
+        self.fastboot = fastboot;
+        self.refreshed_at = Some(Instant::now());
+    }
+}
+
+async fn poll_adb_devices(adb: Option<&Path>) -> Vec<String> {
+    let Some(adb) = adb else {
         return Vec::new();
     };
-    let Some(raw) = run_quick_command(&adb, &[OsStr::new("devices")]).await else {
+    let Some(raw) = run_quick_command(adb, &[OsStr::new("devices")]).await else {
         return Vec::new();
     };
     format_adb_topology(&raw)
 }
 
-async fn poll_fastboot_serials() -> Vec<String> {
-    let Ok(fastboot) = spm_selftest::flash_core::resolve::resolve_fastboot() else {
+async fn poll_fastboot_serials(fastboot: Option<&Path>) -> Vec<String> {
+    let Some(fastboot) = fastboot else {
         return Vec::new();
     };
-    let Some(raw) = run_quick_command(&fastboot, &[OsStr::new("devices")]).await else {
+    let Some(raw) = run_quick_command(fastboot, &[OsStr::new("devices")]).await else {
         return Vec::new();
     };
     format_fastboot_topology(&raw)
+}
+
+fn is_main_window_inactive(app: &AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    let hidden = matches!(window.is_visible(), Ok(false));
+    let minimized = matches!(window.is_minimized(), Ok(true));
+    hidden || minimized
 }
 
 fn current_timestamp_ms() -> u64 {
@@ -95,25 +140,50 @@ pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot: Option<TopologySnapshot> = None;
         let mut last_usb_poll: Option<Instant> = None;
+        let mut tool_paths = ToolPathCache::new();
 
         loop {
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            let low_perf = spm_selftest::host_perf::is_low_perf_or_hdd_host();
+            let inactive = is_main_window_inactive(&app);
+            let com_interval = if inactive {
+                Duration::from_millis(5000)
+            } else if low_perf {
+                Duration::from_millis(2000)
+            } else {
+                Duration::from_millis(400)
+            };
+            let usb_interval = if inactive {
+                Duration::from_millis(5000)
+            } else if low_perf {
+                Duration::from_millis(4000)
+            } else {
+                Duration::from_millis(1600)
+            };
+
+            tokio::time::sleep(com_interval).await;
 
             let Ok(guard) = crate::flashing::FLASH.try_lock() else {
                 continue;
             };
             drop(guard);
 
-            let com_ports = spm_selftest::flash_core::ports::list_com_port_numbers();
+            let com_ports =
+                tokio::task::spawn_blocking(spm_selftest::flash_core::ports::list_com_port_numbers)
+                    .await
+                    .unwrap_or_default();
             let com_changed = last_snapshot
                 .as_ref()
                 .is_some_and(|previous| previous.com_ports != com_ports);
             let should_poll_usb = last_usb_poll
-                .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(1600))
+                .is_none_or(|instant| instant.elapsed() >= usb_interval)
                 || com_changed;
 
             let (adb_devices, fastboot_serials) = if should_poll_usb {
-                let result = tokio::join!(poll_adb_devices(), poll_fastboot_serials());
+                tool_paths.refresh_if_needed().await;
+                let result = tokio::join!(
+                    poll_adb_devices(tool_paths.adb.as_deref()),
+                    poll_fastboot_serials(tool_paths.fastboot.as_deref())
+                );
                 last_usb_poll = Some(Instant::now());
                 result
             } else if let Some(previous) = &last_snapshot {
