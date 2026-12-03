@@ -794,6 +794,140 @@ pub fn package_storage_summary(
     }
 }
 
+pub fn filter_v5_scatter(scatter_text: &str, selected: &[String]) -> Result<String, String> {
+    if selected.is_empty() {
+        return Err("Select at least one partition to flash.".into());
+    }
+    let mut parts = scatter_text.split("- partition_index:");
+    let Some(header) = parts.next() else {
+        return Err("Scatter file is empty.".into());
+    };
+    let mut output = String::with_capacity(scatter_text.len() + 64);
+    output.push_str(header);
+    let mut matched = 0_usize;
+
+    for block in parts {
+        output.push_str("- partition_index:");
+        let partition_name = scatter_partition_field(block, "partition_name");
+        let file_name = scatter_partition_field(block, "file_name");
+        let has_file = file_name.is_some_and(|f| !f.is_empty() && !f.eq_ignore_ascii_case("NONE"));
+        let is_selected = has_file
+            && partition_name
+                .is_some_and(|name| selected.iter().any(|item| item.eq_ignore_ascii_case(name)));
+        if is_selected {
+            matched += 1;
+        }
+        let target_val = if is_selected { "true" } else { "false" };
+        let mut saw_is_download = false;
+        for line in block.split_inclusive('\n') {
+            let trimmed = line.trim();
+            if let Some((key, _)) = trimmed.split_once(':')
+                && key.trim() == "is_download"
+            {
+                saw_is_download = true;
+                let indent_len = line.len() - line.trim_start().len();
+                let indent = &line[..indent_len];
+                let ending = if line.ends_with("\r\n") {
+                    "\r\n"
+                } else if line.ends_with('\n') {
+                    "\n"
+                } else {
+                    ""
+                };
+                output.push_str(indent);
+                output.push_str("is_download: ");
+                output.push_str(target_val);
+                output.push_str(ending);
+            } else {
+                output.push_str(line);
+            }
+        }
+        if !saw_is_download && has_file {
+            if !output.ends_with('\n') {
+                output.push('\n');
+            }
+            output.push_str("  is_download: ");
+            output.push_str(target_val);
+            output.push('\n');
+        }
+    }
+
+    if matched == 0 {
+        return Err("None of the selected partitions matched the scatter file.".into());
+    }
+    Ok(output)
+}
+
+pub fn filter_v6_partitions(xml: &str, selected: &[String]) -> Result<String, String> {
+    use quick_xml::{Reader, Writer, XmlVersion, events::Event};
+
+    if selected.is_empty() {
+        return Err("Select at least one partition to flash.".into());
+    }
+    let mut reader = Reader::from_str(xml);
+    let mut writer = Writer::new(Vec::with_capacity(xml.len()));
+    let mut in_flash_list = false;
+    let mut skip_depth = 0_usize;
+    let mut kept = 0_usize;
+
+    loop {
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        if skip_depth > 0 {
+            match event {
+                Event::Start(_) => skip_depth += 1,
+                Event::End(_) => skip_depth -= 1,
+                Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+                Event::Eof => break,
+                _ => {}
+            }
+            continue;
+        }
+        match &event {
+            Event::Start(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = true;
+            }
+            Event::End(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = false;
+            }
+            Event::Empty(tag) | Event::Start(tag)
+                if in_flash_list && tag.name().as_ref() == "pt" =>
+            {
+                let mut matched = false;
+                for attr in tag.attributes() {
+                    let attr = attr.map_err(|error| error.to_string())?;
+                    if attr.key.as_ref() == "name" {
+                        let val = attr
+                            .normalized_value(XmlVersion::Implicit1_0)
+                            .map_err(|error| error.to_string())?;
+                        if selected.iter().any(|item| item.eq_ignore_ascii_case(&val)) {
+                            matched = true;
+                        }
+                    }
+                }
+                if matched {
+                    kept += 1;
+                } else {
+                    if matches!(event, Event::Start(_)) {
+                        skip_depth = 1;
+                    }
+                    continue;
+                }
+            }
+            Event::DocType(_) => return Err("V6 console XML may not contain a DTD.".into()),
+            Event::Eof => break,
+            _ => {}
+        }
+        writer
+            .write_event(event)
+            .map_err(|error| error.to_string())?;
+    }
+
+    if kept == 0 {
+        return Err("None of the selected partitions matched the MTK V6 XML flash_list.".into());
+    }
+    String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
+}
+
 pub fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<PathBuf, String> {
     let source = exe
         .parent()
@@ -812,7 +946,7 @@ pub fn stage_research_tool(exe: &Path, runtime: &Path, reset: bool) -> Result<Pa
 
 #[cfg(test)]
 mod tests {
-    use super::{rewrite_v6_port, v5_config, validate_v6};
+    use super::{filter_v5_scatter, filter_v6_partitions, rewrite_v6_port, v5_config, validate_v6};
     use std::path::Path;
 
     #[test]
@@ -854,5 +988,32 @@ mod tests {
         assert!(rewritten.contains(r#"com_port_name="""#));
         assert!(validate_v6(&rewritten, "").is_ok());
         assert!(validate_v6(&rewritten, "COM3").is_err());
+    }
+
+    #[test]
+    fn filter_v5_scatter_enables_only_selected_partitions_and_rejects_empty() {
+        let scatter = "- general: MTK_PLATFORM_CFG\n  platform: MT6768\n  storage: EMMC\n- partition_index: SYS0\n  partition_name: preloader\n  file_name: preloader.bin\n  is_download: true\n- partition_index: SYS1\n  partition_name: boot\n  file_name: boot.img\n  is_download: true\n- partition_index: SYS2\n  partition_name: userdata\n  file_name: userdata.img\n  is_download: false\n- partition_index: SYS3\n  partition_name: pgpt\n  file_name: NONE\n  is_download: false\n";
+        assert!(filter_v5_scatter(scatter, &[]).is_err());
+        assert!(filter_v5_scatter(scatter, &["nonexistent".into()]).is_err());
+
+        let filtered = filter_v5_scatter(scatter, &["boot".into(), "userdata".into()]).unwrap();
+        let active: Vec<&str> = crate::flash_core::resolve::active_scatter_partitions(&filtered)
+            .filter_map(|(block, _)| {
+                crate::flash_core::resolve::scatter_partition_field(block, "partition_name")
+            })
+            .collect();
+        assert_eq!(active, vec!["boot", "userdata"]);
+    }
+
+    #[test]
+    fn filter_v6_partitions_keeps_only_selected_pt_nodes_and_rejects_empty() {
+        let xml = r#"<cflashtool-config><general><connect-args com_port_name="COM5"/></general><commands><WRITE-PARTITIONS><flash_list><pt name="preloader"/><pt name="boot"/><pt name="userdata"/></flash_list></WRITE-PARTITIONS></commands></cflashtool-config>"#;
+        assert!(filter_v6_partitions(xml, &[]).is_err());
+        assert!(filter_v6_partitions(xml, &["missing".into()]).is_err());
+
+        let filtered = filter_v6_partitions(xml, &["boot".into()]).unwrap();
+        assert!(filtered.contains(r#"name="boot""#));
+        assert!(!filtered.contains(r#"name="preloader""#));
+        assert!(!filtered.contains(r#"name="userdata""#));
     }
 }

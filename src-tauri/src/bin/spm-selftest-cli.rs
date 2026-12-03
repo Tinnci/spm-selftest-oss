@@ -836,6 +836,7 @@ fn run() -> ExitCode {
                 wait_adb,
                 port_timeout_secs: Some(60),
                 mtk_reboot_mode,
+                selected_partitions: None,
             };
             let mut emit = |event: FlashProgressEvent| {
                 if json {

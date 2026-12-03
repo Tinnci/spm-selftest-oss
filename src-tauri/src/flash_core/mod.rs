@@ -117,6 +117,7 @@ mod tests {
             engine_hint: None,
             needs_staging: false,
             boot_layout: Vec::new(),
+            partition_table: Vec::new(),
         }
     }
 

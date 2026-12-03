@@ -19,6 +19,18 @@ pub struct FastbootImage {
     pub relative_path: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FirmwarePartitionInfo {
+    pub name: String,
+    pub file_name: String,
+    pub size_bytes: Option<u64>,
+    pub default_enabled: bool,
+    pub selectable: bool,
+    pub critical: bool,
+    pub region: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FirmwareCandidate {
@@ -50,6 +62,8 @@ pub struct ResolvedFirmware {
     pub needs_staging: bool,
     #[serde(default)]
     pub boot_layout: Vec<String>,
+    #[serde(default)]
+    pub partition_table: Vec<FirmwarePartitionInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +142,8 @@ pub struct DirectFlashBatchOptions {
     pub port_timeout_secs: Option<u64>,
     #[serde(default)]
     pub mtk_reboot_mode: Option<String>,
+    #[serde(default)]
+    pub selected_partitions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +204,8 @@ pub struct DirectFlashOptions {
     pub port_timeout_secs: Option<u64>,
     #[serde(default)]
     pub mtk_reboot_mode: Option<String>,
+    #[serde(default)]
+    pub selected_partitions: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

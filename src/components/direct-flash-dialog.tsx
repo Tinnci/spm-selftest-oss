@@ -47,6 +47,8 @@ import {
   buildFlashRunPlan,
   type FlashRunPlan,
 } from "@/selftest/flash-pipeline";
+import { useDeviceWatcher } from "@/hooks/useDeviceWatcher";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -60,6 +62,7 @@ import { CurrentAttemptCard } from "@/components/flash/current-attempt-card";
 import { FirmwareSourcePicker } from "@/components/flash/firmware-source-picker";
 import { FirmwareSummaryCard } from "@/components/flash/firmware-summary-card";
 import { FlashHistoryPanel } from "@/components/flash/flash-history-panel";
+import { PartitionTablePanel } from "@/components/flash/partition-table-panel";
 import { TargetSelector } from "@/components/flash/target-selector";
 
 const RECENT_PATHS_KEY = "spm-direct-flash-recent";
@@ -143,6 +146,8 @@ export function DirectFlashDialog({
   const [authPath, setAuthPath] = useState("");
   const [expectedProduct, setExpectedProduct] = useState("");
   const [partition, setPartition] = useState("boot");
+  const [flashMode, setFlashMode] = useState<"standard" | "expert">("standard");
+  const [selectedPartitions, setSelectedPartitions] = useState<string[]>([]);
   const [discovery, setDiscovery] = useState<TargetDiscovery | null>(null);
   const [selectedTargetId, setSelectedTargetId] = useState("auto");
   const [batchMode, setBatchMode] = useState(false);
@@ -324,6 +329,17 @@ export function DirectFlashDialog({
         const info = await resolveFirmwareVersion(trimmed, selectedCandidate);
         if (token !== inspectTokenRef.current) return;
         setResolved(info);
+        const nextTable = info.partitionTable ?? [];
+        const defaultSelected = nextTable
+          .filter((item) => item.selectable && item.defaultEnabled)
+          .map((item) => item.name);
+        setSelectedPartitions(
+          defaultSelected.length > 0
+            ? defaultSelected
+            : nextTable
+                .filter((item) => item.selectable)
+                .map((item) => item.name),
+        );
         if (info.isArchive) {
           await lookupCachedMatch(trimmed, token);
         }
@@ -646,6 +662,7 @@ export function DirectFlashDialog({
       reset,
       waitAdb,
       mtkRebootMode,
+      ...(isCustomPartitionSubset && { selectedPartitions }),
       chinese: language === "zh-CN",
     };
     const onFlashProgress = (event: FlashProgressEvent) => {
@@ -837,6 +854,34 @@ export function DirectFlashDialog({
 
   const busy =
     resolving || downloading || flashing || collecting || approvingRoot;
+  const { watching } = useDeviceWatcher({
+    enabled: open && !flashing,
+    paused: flashing || busy,
+    onChange: () => void refreshTargets(path, candidate || undefined),
+  });
+  const partitionTable = resolved?.partitionTable ?? [];
+  const selectablePartitions = partitionTable.filter((item) => item.selectable);
+  const hasSelectablePartitions = selectablePartitions.length > 0;
+  const defaultSelectableNames = (() => {
+    const enabled = selectablePartitions
+      .filter((item) => item.defaultEnabled)
+      .map((item) => item.name);
+    return enabled.length > 0
+      ? enabled
+      : selectablePartitions.map((item) => item.name);
+  })();
+  const expertZeroSelected =
+    flashMode === "expert" &&
+    hasSelectablePartitions &&
+    selectedPartitions.length === 0;
+  const isCustomPartitionSubset =
+    flashMode === "expert" &&
+    hasSelectablePartitions &&
+    !expertZeroSelected &&
+    (selectedPartitions.length !== defaultSelectableNames.length ||
+      selectedPartitions.some(
+        (name) => !defaultSelectableNames.includes(name),
+      ));
   const showDownload =
     canDownload && /(?:\\\\|\/\/)[^\\/]+[\\/]/.test(path) && !resolved;
   const targetReady = batchMode
@@ -851,6 +896,7 @@ export function DirectFlashDialog({
     Boolean(resolved?.engine) &&
     Boolean(resolved?.engineAvailable) &&
     targetReady &&
+    !expertZeroSelected &&
     !busy;
   const activeTargetLabel = manualPort.trim()
     ? `COM${manualPort.trim()}`
@@ -868,19 +914,23 @@ export function DirectFlashDialog({
         ? t("directFlash.footer.chooseCandidate")
         : !resolved.engineAvailable
           ? t("directFlash.footer.missingEngine")
-          : !targetReady
-            ? batchMode
-              ? t("directFlash.footer.selectBatchTargets")
-              : t("directFlash.footer.selectTarget")
-            : batchMode
-              ? t("directFlash.footer.readyBatch", {
-                  file: compactPath(resolved.selectedFile ?? path.trim(), 28),
-                  count: batchIds.length,
-                })
-              : t("directFlash.footer.ready", {
-                  file: compactPath(resolved.selectedFile ?? path.trim(), 28),
-                  target: activeTargetLabel,
-                });
+          : expertZeroSelected
+            ? t("directFlash.footer.selectPartitions", {
+                defaultValue: "Select at least one partition in Expert mode",
+              })
+            : !targetReady
+              ? batchMode
+                ? t("directFlash.footer.selectBatchTargets")
+                : t("directFlash.footer.selectTarget")
+              : batchMode
+                ? t("directFlash.footer.readyBatch", {
+                    file: compactPath(resolved.selectedFile ?? path.trim(), 28),
+                    count: batchIds.length,
+                  })
+                : t("directFlash.footer.ready", {
+                    file: compactPath(resolved.selectedFile ?? path.trim(), 28),
+                    target: activeTargetLabel,
+                  });
 
   useEffect(() => {
     const currentTrimmed = path.trim();
@@ -1013,6 +1063,15 @@ export function DirectFlashDialog({
             busy={busy}
           />
 
+          {flashMode === "expert" && (
+            <PartitionTablePanel
+              partitions={partitionTable}
+              selectedNames={selectedPartitions}
+              onSelectedNamesChange={setSelectedPartitions}
+              busy={busy}
+            />
+          )}
+
           <TargetSelector
             discovery={discovery}
             selectedTargetId={selectedTargetId}
@@ -1044,6 +1103,8 @@ export function DirectFlashDialog({
             showAutoPort={
               resolved.engine !== "fastboot" && !discovery?.multipleMatches
             }
+            engine={resolved.engine}
+            watching={watching}
             targetNotice={targetNotice}
             mtkRebootMode={mtkRebootMode}
             onMtkRebootModeChange={setMtkRebootMode}
@@ -1136,6 +1197,43 @@ export function DirectFlashDialog({
     />
   );
 
+  const flashModeToggle = (
+    <div
+      className="flash-mode-toggle"
+      role="group"
+      aria-label={t("directFlash.modeLabel", { defaultValue: "Flashing mode" })}
+    >
+      <button
+        type="button"
+        className="flash-mode-toggle-btn"
+        aria-pressed={flashMode === "standard"}
+        disabled={flashing}
+        onClick={() => setFlashMode("standard")}
+      >
+        {t("directFlash.mode.standard", { defaultValue: "Standard" })}
+      </button>
+      <button
+        type="button"
+        className="flash-mode-toggle-btn"
+        aria-pressed={flashMode === "expert"}
+        disabled={flashing}
+        onClick={() => setFlashMode("expert")}
+      >
+        {t("directFlash.mode.expert", { defaultValue: "Expert" })}
+      </button>
+    </div>
+  );
+
+  const customPartitionsBadge = isCustomPartitionSubset ? (
+    <Badge variant="secondary" className="shrink-0">
+      {t("directFlash.partitions.customBadge", {
+        selected: selectedPartitions.length,
+        total: selectablePartitions.length,
+        defaultValue: "Custom: {{selected}}/{{total}} partitions",
+      })}
+    </Badge>
+  ) : null;
+
   const flashButton = (
     <Button disabled={!canFlash} onClick={() => void handleFlash()}>
       <Zap aria-hidden="true" size={14} />
@@ -1176,14 +1274,17 @@ export function DirectFlashDialog({
                 {t("directFlash.description")}
               </p>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={flashing || downloading}
-              onClick={() => onOpenChange(false)}
-            >
-              {t("guide.returnSelfTest")}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {flashModeToggle}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={flashing || downloading}
+                onClick={() => onOpenChange(false)}
+              >
+                {t("guide.returnSelfTest")}
+              </Button>
+            </div>
           </div>
 
           <div className="direct-flash-grid">
@@ -1191,12 +1292,19 @@ export function DirectFlashDialog({
               {setupContent}
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border bg-muted/20 px-3.5 py-2.5">
                 <span
-                  className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                  className={
+                    !canFlash && !flashing
+                      ? "min-w-0 flex-1 truncate text-xs text-amber-700 dark:text-amber-300"
+                      : "min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                  }
                   title={footerHint}
                 >
                   {footerHint}
                 </span>
-                {flashButton}
+                <div className="flex shrink-0 items-center gap-2">
+                  {customPartitionsBadge}
+                  {flashButton}
+                </div>
               </div>
             </div>
 
@@ -1228,21 +1336,24 @@ export function DirectFlashDialog({
     >
       <DialogContent className="settings-dialog app-settings-dialog direct-flash-dialog">
         <DialogHeader className="shrink-0">
-          <div className="flex items-center justify-between gap-2 pr-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
             <DialogTitle className="flex items-center gap-2">
               <Zap aria-hidden="true" size={16} />
               {t("directFlash.title")}
             </DialogTitle>
-            <Button
-              variant={historyOpen ? "secondary" : "ghost"}
-              size="sm"
-              aria-pressed={historyOpen}
-              disabled={busy}
-              onClick={() => setHistoryOpen((current) => !current)}
-            >
-              <History aria-hidden="true" size={14} />
-              {t("directFlash.historyTitle")}
-            </Button>
+            <div className="flex items-center gap-2">
+              {!historyOpen && flashModeToggle}
+              <Button
+                variant={historyOpen ? "secondary" : "ghost"}
+                size="sm"
+                aria-pressed={historyOpen}
+                disabled={busy}
+                onClick={() => setHistoryOpen((current) => !current)}
+              >
+                <History aria-hidden="true" size={14} />
+                {t("directFlash.historyTitle")}
+              </Button>
+            </div>
           </div>
           <DialogDescription>{t("directFlash.description")}</DialogDescription>
         </DialogHeader>
@@ -1263,13 +1374,18 @@ export function DirectFlashDialog({
             <span className="min-w-0 flex-1" />
           ) : (
             <span
-              className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+              className={
+                !canFlash && !flashing
+                  ? "min-w-0 flex-1 truncate text-xs text-amber-700 dark:text-amber-300"
+                  : "min-w-0 flex-1 truncate text-xs text-muted-foreground"
+              }
               title={footerHint}
             >
               {footerHint}
             </span>
           )}
           <div className="flex shrink-0 items-center gap-2">
+            {!historyOpen && customPartitionsBadge}
             <Button
               variant="outline"
               disabled={flashing || downloading}

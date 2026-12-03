@@ -7,6 +7,7 @@ import {
   type SelfTestEnv,
 } from "@/api/self_test";
 import { desktop } from "@/api/transport";
+import { useDeviceWatcher } from "@/hooks/useDeviceWatcher";
 import { errorText } from "@/selftest/errors";
 
 const ENV_POLL_MS = 5000;
@@ -78,6 +79,13 @@ export function useAdbEnv({
     }
   };
 
+  useDeviceWatcher({
+    enabled: desktop(),
+    paused: busy || scanning || adbBusy || waiting,
+    onChange: () => silentRefresh.current(),
+    fallbackIntervalMs: ENV_POLL_MS,
+  });
+
   useEffect(() => {
     if (!desktop()) {
       setEnv({
@@ -89,33 +97,16 @@ export function useAdbEnv({
       });
       return;
     }
-    let timer: number | undefined;
     const tick = () => void silentRefresh.current();
-    const start = () => {
-      if (timer === undefined) timer = window.setInterval(tick, ENV_POLL_MS);
-    };
-    const stop = () => {
-      if (timer !== undefined) {
-        window.clearInterval(timer);
-        timer = undefined;
-      }
-    };
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        tick();
-        start();
-      } else {
-        stop();
-      }
+      if (document.visibilityState === "visible") tick();
     };
     const onFocus = () => {
       if (document.visibilityState === "visible") tick();
     };
-    if (document.visibilityState === "visible") start();
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", onFocus);
     return () => {
-      stop();
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
     };

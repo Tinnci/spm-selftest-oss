@@ -125,6 +125,16 @@ export type FastbootImage = {
   relativePath: string;
 };
 
+export interface FirmwarePartitionInfo {
+  name: string;
+  fileName: string;
+  sizeBytes?: number | null;
+  defaultEnabled: boolean;
+  selectable: boolean;
+  critical: boolean;
+  region?: string | null;
+}
+
 export type FirmwareCandidate = {
   name: string;
   relativePath: string;
@@ -147,6 +157,7 @@ export type ResolvedFirmware = {
   daPath: string | null;
   authPath: string | null;
   partitions: FastbootImage[];
+  partitionTable?: FirmwarePartitionInfo[];
   engineAvailable: boolean;
   engineHint: string | null;
   needsStaging: boolean;
@@ -255,6 +266,7 @@ export type DirectFlashBatchRequest = {
   waitAdb: boolean;
   continueOnError: boolean;
   mtkRebootMode?: MtkRebootMode;
+  selectedPartitions?: string[] | null;
   chinese: boolean;
 };
 
@@ -316,6 +328,7 @@ export type DirectFlashRequest = {
   reset: boolean;
   waitAdb: boolean;
   mtkRebootMode?: MtkRebootMode;
+  selectedPartitions?: string[] | null;
   chinese: boolean;
 };
 

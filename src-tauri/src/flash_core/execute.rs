@@ -12,17 +12,17 @@ use super::device_cmd::{
 use super::logs::append_flash_log_lines;
 use super::ports::{list_com_ports, matches_engine_port, wait_for_com_port};
 use super::resolve::{
-    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, find_mtk_companion_files,
-    normalize_path, parse_scatter_summary, resolve_adb, resolve_fastboot, resolve_vendor_engine,
-    resolve_version, rewrite_v6_port, small_text_file, stage_research_tool, v5_config,
-    v6_rebase_paths, v6_reboot, validate_fastboot_images, validate_scatter_images, validate_v6,
-    verify_pac_full,
+    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, filter_v5_scatter,
+    filter_v6_partitions, find_mtk_companion_files, normalize_path, parse_scatter_summary,
+    resolve_adb, resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port,
+    small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot,
+    validate_fastboot_images, validate_scatter_images, validate_v6, verify_pac_full,
 };
 use super::staging::{StagingDir, prepare_local_payload};
 use super::types::{
     AdbReconnectStatus, BatchTargetOutcome, BatchTargetSpec, DirectFlashBatchOptions,
-    DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FlashEngine, FlashProgressEvent,
-    FlashStage, FlashUserAction, ResolvedFirmware, WriteConfirmation,
+    DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FastbootImage, FlashEngine,
+    FlashProgressEvent, FlashStage, FlashUserAction, ResolvedFirmware, WriteConfirmation,
 };
 use super::vendor_runner::{run_vendor_streaming, run_vendor_streaming_with_trigger};
 
@@ -67,7 +67,29 @@ struct TargetExecutionParams<'a> {
     wait_adb: bool,
     port_timeout_secs: Option<u64>,
     mtk_reboot_mode: Option<&'a str>,
+    selected_partitions: Option<&'a [String]>,
     ctx: Option<(&'a str, usize, usize)>,
+}
+
+pub fn filter_fastboot_images(
+    images: Vec<FastbootImage>,
+    selected: &[String],
+) -> Result<Vec<FastbootImage>, String> {
+    if selected.is_empty() {
+        return Err("Select at least one partition to flash.".into());
+    }
+    let filtered: Vec<FastbootImage> = images
+        .into_iter()
+        .filter(|img| {
+            selected
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&img.partition))
+        })
+        .collect();
+    if filtered.is_empty() {
+        return Err("None of the selected partitions matched the Fastboot image list.".into());
+    }
+    Ok(filtered)
 }
 
 fn parse_com_port_number(label: &str) -> Option<u16> {
@@ -336,6 +358,15 @@ fn execute_unisoc_target(
     params: &TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
+    if let Some(selected) = params.selected_partitions {
+        if selected.is_empty() {
+            return Err("Select at least one partition to flash.".into());
+        }
+        return Err(
+            "UNISOC PAC packages flash as a whole and do not support selective partition flashing."
+                .into(),
+        );
+    }
     let pac_path = resolve_target_file(resolved, local_root, "Missing PAC file path.")?;
     emit_event(
         on_progress,
@@ -395,6 +426,14 @@ fn execute_mtk_v5_target(
     let scatter_text = small_text_file(&scatter_path)?;
     let (chip, storage) = parse_scatter_summary(&scatter_text)?;
     validate_scatter_images(&scatter_path)?;
+    let effective_scatter_path = if let Some(selected) = params.selected_partitions {
+        let filtered = filter_v5_scatter(&scatter_text, selected)?;
+        let filtered_path = staging.path().join(format!("scatter-filtered{suffix}.txt"));
+        fs::write(&filtered_path, filtered).map_err(|error| error.to_string())?;
+        filtered_path
+    } else {
+        scatter_path.clone()
+    };
     let pkg_dir = scatter_path.parent().unwrap_or(local_root);
     let (auto_da, auto_auth) = find_mtk_companion_files(pkg_dir, params.desktop_dir);
     let da_path = params
@@ -436,7 +475,7 @@ fn execute_mtk_v5_target(
                 &chip,
                 storage,
                 &port_name,
-                &scatter_path,
+                &effective_scatter_path,
                 &da_path,
                 auth_path.as_deref(),
             );
@@ -467,7 +506,12 @@ fn execute_mtk_v6_target(
         None
     };
     let rebased = v6_rebase_paths(&raw_xml, mapping)?;
-    let command_xml = v6_reboot(&rebased, params.reset)?;
+    let filtered = if let Some(selected) = params.selected_partitions {
+        filter_v6_partitions(&rebased, selected)?
+    } else {
+        rebased
+    };
+    let command_xml = v6_reboot(&filtered, params.reset)?;
     let preflight_xml = rewrite_v6_port(&command_xml, "COM1")?;
     validate_v6(&preflight_xml, "COM1")?;
     let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
@@ -506,6 +550,9 @@ fn execute_fastboot_target(
             return Err(format!("Unsupported Fastboot partition: {override_part}"));
         }
         images[0].partition = override_part.to_owned();
+    }
+    if let Some(selected) = params.selected_partitions {
+        images = filter_fastboot_images(images, selected)?;
     }
     if images.is_empty() {
         return Err("No Fastboot partition images found.".into());
@@ -1024,6 +1071,7 @@ pub fn execute_version(
             wait_adb: options.wait_adb,
             port_timeout_secs: options.port_timeout_secs,
             mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
+            selected_partitions: options.selected_partitions.as_deref(),
             ctx: None,
         },
         on_progress,
@@ -1094,6 +1142,7 @@ pub fn execute_batch(
                 wait_adb: options.wait_adb,
                 port_timeout_secs: options.port_timeout_secs,
                 mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
+                selected_partitions: options.selected_partitions.as_deref(),
                 ctx,
             },
             on_progress,
@@ -1162,8 +1211,8 @@ fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::{
-        FlashProgressEvent, FlashStage, FlashUserAction, batch_done_percent,
-        fastboot_partition_percents,
+        FastbootImage, FlashProgressEvent, FlashStage, FlashUserAction, batch_done_percent,
+        fastboot_partition_percents, filter_fastboot_images,
     };
 
     #[test]
@@ -1219,5 +1268,35 @@ mod tests {
         let plain_json = serde_json::to_value(&plain).unwrap();
         assert!(plain_json.get("substage").is_none());
         assert!(plain_json.get("actionRequired").is_none());
+    }
+
+    #[test]
+    fn filters_fastboot_images_by_selected_partitions_and_rejects_empty() {
+        let images = vec![
+            FastbootImage {
+                partition: "boot".into(),
+                file_name: "boot.img".into(),
+                relative_path: "boot.img".into(),
+            },
+            FastbootImage {
+                partition: "vendor_boot".into(),
+                file_name: "vendor_boot.img".into(),
+                relative_path: "vendor_boot.img".into(),
+            },
+            FastbootImage {
+                partition: "system".into(),
+                file_name: "system.img".into(),
+                relative_path: "system.img".into(),
+            },
+        ];
+
+        assert!(filter_fastboot_images(images.clone(), &[]).is_err());
+        assert!(filter_fastboot_images(images.clone(), &["recovery".into()]).is_err());
+
+        let filtered =
+            filter_fastboot_images(images, &["BOOT".into(), "vendor_boot".into()]).unwrap();
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].partition, "boot");
+        assert_eq!(filtered[1].partition, "vendor_boot");
     }
 }

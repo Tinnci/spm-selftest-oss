@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import { call } from "@/api/transport";
+import { listFlashComPorts, type ComPortInfo } from "@/api/flash";
+import { call, desktop } from "@/api/transport";
+import { useDeviceWatcher } from "@/hooks/useDeviceWatcher";
 import { t, type Language } from "@/i18n";
 import { formatExitCode } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
@@ -52,6 +54,25 @@ export function VendorFlashPanel({
   const [running, setRunning] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [status, setStatus] = useState("");
+  const [comPorts, setComPorts] = useState<ComPortInfo[]>([]);
+
+  const refreshComPorts = useCallback(async () => {
+    if (!desktop()) return;
+    try {
+      const ports = await listFlashComPorts();
+      setComPorts(Array.isArray(ports) ? ports : []);
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    void refreshComPorts();
+  }, [refreshComPorts]);
+
+  useDeviceWatcher({
+    enabled: desktop(),
+    paused: running || blocked,
+    onChange: refreshComPorts,
+  });
   const normalizedPort = port.trim().replace(/^com/i, "").trim();
   const portNumber = Number(normalizedPort);
   const validPort =
@@ -150,6 +171,25 @@ export function VendorFlashPanel({
           />
         </label>
       </div>
+      {comPorts.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {comPorts.map((item) => (
+            <Button
+              key={item.port}
+              type="button"
+              size="xs"
+              variant={
+                normalizedPort === String(item.port) ? "secondary" : "outline"
+              }
+              disabled={running || blocked}
+              title={item.description || item.name}
+              onClick={() => setPort(String(item.port))}
+            >
+              COM{item.port}
+            </Button>
+          ))}
+        </div>
+      )}
       <p className="text-sm text-muted-foreground">
         {t(`vendorFlash.${vendor}`)}
       </p>

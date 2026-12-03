@@ -768,6 +768,62 @@ h1 {
   font-size: 12px;
   font-weight: 500;
 }
+.flash-watch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  padding: 2px 8px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.flash-watch-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flash-watch-dot {
+    animation: flash-watch-pulse 1.8s ease-in-out infinite;
+  }
+}
+@keyframes flash-watch-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+.flash-mode-toggle {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  padding: 2px;
+  gap: 2px;
+}
+.flash-mode-toggle-btn {
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.flash-mode-toggle-btn[aria-pressed="true"] {
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 10%, transparent);
+}
 .workspace-dialog-title {
   padding-right: 32px;
   font-size: 22px;

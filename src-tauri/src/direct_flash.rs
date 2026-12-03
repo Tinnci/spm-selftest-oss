@@ -24,6 +24,8 @@ pub struct DirectFlashCommandRequest {
     reset: bool,
     wait_adb: bool,
     mtk_reboot_mode: Option<String>,
+    #[serde(default)]
+    selected_partitions: Option<Vec<String>>,
     chinese: bool,
 }
 
@@ -41,6 +43,8 @@ pub struct DirectFlashBatchCommandRequest {
     wait_adb: bool,
     continue_on_error: bool,
     mtk_reboot_mode: Option<String>,
+    #[serde(default)]
+    selected_partitions: Option<Vec<String>>,
     chinese: bool,
 }
 
@@ -455,6 +459,7 @@ pub async fn flash_execute_version(
         wait_adb: request.wait_adb,
         port_timeout_secs: Some(60),
         mtk_reboot_mode: request.mtk_reboot_mode,
+        selected_partitions: request.selected_partitions,
     };
 
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -565,6 +570,7 @@ pub async fn flash_execute_batch(
         continue_on_error: request.continue_on_error,
         port_timeout_secs: Some(60),
         mtk_reboot_mode: request.mtk_reboot_mode,
+        selected_partitions: request.selected_partitions,
     };
 
     let batch = tauri::async_runtime::spawn_blocking(move || {

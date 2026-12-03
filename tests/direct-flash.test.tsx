@@ -2325,6 +2325,12 @@ describe("Direct version flashing", () => {
   });
 
   it("strips leading COM prefix in VendorFlashPanel and shows inline disabled reasons", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_com_ports") return [] as T;
+      return undefined as T;
+    });
     const user = userEvent.setup();
     render(
       <VendorFlashPanel
@@ -2355,5 +2361,250 @@ describe("Direct version flashing", () => {
 
     await user.type(screen.getByLabelText("COM port number"), "COM12");
     expect(flashBtn).toHaveProperty("disabled", false);
+  });
+
+  it("hides partition selection in Standard mode and passes selectedPartitions in Expert mode", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          normalizedPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          isRemote: false,
+          isArchive: false,
+          engine: "mtk_v5",
+          selectedFile: "MT6768_Android_scatter.txt",
+          summary: "MT6768 · EMMC",
+          packageProduct: null,
+          packageChip: "MT6768",
+          candidates: [],
+          daPath: "D:\\Firmware\\MTK_AllInOne_DA.bin",
+          authPath: null,
+          partitions: [],
+          partitionTable: [
+            {
+              name: "preloader",
+              fileName: "preloader.bin",
+              sizeBytes: 262144,
+              defaultEnabled: true,
+              selectable: true,
+              critical: true,
+              region: "EMMC_BOOT_1",
+            },
+            {
+              name: "boot",
+              fileName: "boot.img",
+              sizeBytes: 33554432,
+              defaultEnabled: true,
+              selectable: true,
+              critical: false,
+              region: "EMMC_USER",
+            },
+            {
+              name: "userdata",
+              fileName: "userdata.img",
+              sizeBytes: 1073741824,
+              defaultEnabled: true,
+              selectable: true,
+              critical: true,
+              region: "EMMC_USER",
+            },
+          ],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [
+            {
+              id: "adb:MTK1",
+              transport: "adb",
+              label: "ADB · MTK1",
+              serial: "MTK1",
+              port: null,
+              model: "MtkPhone",
+              product: "MtkPhone",
+              socVendor: "MediaTek",
+              socModel: "MT6768",
+              unlocked: null,
+              userspace: null,
+              compatibility: "recommended",
+              score: 95,
+              reasons: [],
+              modePlan: {
+                currentMode: "android_adb",
+                requiredMode: "mtk_vcom",
+                transition: "automatic",
+                commandHint: null,
+                instruction: "Auto reboot",
+              },
+            },
+          ],
+          recommendedId: "adb:MTK1",
+          multipleMatches: false,
+          defaultModeGuidance: "MTK VCOM",
+        } as T;
+      }
+      if (command === "flash_execute_version") {
+        return {
+          engine: "mtk_v5",
+          verified: true,
+          logPath: null,
+          output: "OK",
+          resolvedFile: "MT6768_Android_scatter.txt",
+          port: 7,
+          adbSerial: null,
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    await user.type(
+      screen.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\MT6768_Android_scatter.txt",
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("MTK V5 · Scatter");
+
+    expect(screen.queryByText("Partitions")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    const standardCall = invoke.mock.calls.find(
+      ([cmd]) => cmd === "flash_execute_version",
+    );
+    expect(
+      (standardCall?.[1] as { request?: Record<string, unknown> })?.request
+        ?.selectedPartitions,
+    ).toBeUndefined();
+
+    await user.click(screen.getByRole("button", { name: "Expert" }));
+    expect(await screen.findByText("3 / 3 selected")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Boot only" }));
+    expect(screen.getByText("Custom: 1/3 partitions")).toBeTruthy();
+
+    await user.click(screen.getByRole("checkbox", { name: "boot" }));
+    expect(
+      screen.getByText("Select at least one partition in Expert mode"),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Flash version" }),
+    ).toHaveProperty("disabled", true);
+
+    await user.click(screen.getByRole("button", { name: "Boot only" }));
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+    const expertCalls = invoke.mock.calls.filter(
+      ([cmd]) => cmd === "flash_execute_version",
+    );
+    expect(
+      (expertCalls[1]?.[1] as { request?: Record<string, unknown> })?.request
+        ?.selectedPartitions,
+    ).toEqual(["boot"]);
+  });
+
+  it("shows read-only partition table for UNISOC PAC and No-Device Guided Recovery card for MTK", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_resolve_version") {
+          const isPac = String(args?.path ?? "").endsWith(".pac");
+          return {
+            inputPath: String(args?.path ?? ""),
+            normalizedPath: String(args?.path ?? ""),
+            isRemote: false,
+            isArchive: false,
+            engine: isPac ? "unisoc" : "mtk_v5",
+            selectedFile: isPac ? "demo.pac" : "scatter.txt",
+            summary: isPac ? "UNISOC PAC" : "MTK Scatter",
+            packageProduct: null,
+            packageChip: null,
+            candidates: [],
+            daPath: null,
+            authPath: null,
+            partitions: [],
+            partitionTable: isPac
+              ? [
+                  {
+                    name: "FDL1",
+                    fileName: "fdl1-sign.bin",
+                    sizeBytes: 65536,
+                    defaultEnabled: true,
+                    selectable: false,
+                    critical: true,
+                    region: null,
+                  },
+                ]
+              : [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [],
+            recommendedId: null,
+            multipleMatches: false,
+            defaultModeGuidance: "Connect a device.",
+          } as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    const pathInput = screen.getByLabelText("Firmware version path");
+    await user.type(pathInput, "D:\\Firmware\\demo.pac");
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC · PAC");
+
+    await user.click(screen.getByRole("button", { name: "Expert" }));
+    expect(await screen.findByText("Whole package")).toBeTruthy();
+    expect(
+      screen.getByText(/flashes as a complete image|complete image/),
+    ).toBeTruthy();
+    expect(screen.queryByRole("checkbox", { name: "FDL1" })).toBeNull();
+
+    await user.clear(pathInput);
+    await user.type(pathInput, "D:\\Firmware\\scatter.txt");
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("MTK V5 · Scatter");
+
+    expect(
+      screen.getByRole("region", { name: "No compatible device detected" }),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Switch to Manual VCOM mode" }),
+    );
+    expect(screen.getByLabelText("MTK ADB download entry")).toHaveProperty(
+      "value",
+      "manual",
+    );
   });
 });

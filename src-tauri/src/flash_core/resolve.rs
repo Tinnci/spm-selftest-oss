@@ -5,11 +5,13 @@ use std::path::{Component, Path, PathBuf};
 use tauri::Url;
 
 pub use super::archive::*;
-pub(crate) use super::pac::read_pac_header_info;
 pub use super::pac::verify_pac_full;
+pub(crate) use super::pac::{read_pac_header_info, read_pac_partition_entries};
 pub use super::vendor_config::*;
 
-use super::types::{FastbootImage, FirmwareCandidate, FlashEngine, ResolvedFirmware};
+use super::types::{
+    FastbootImage, FirmwareCandidate, FirmwarePartitionInfo, FlashEngine, ResolvedFirmware,
+};
 
 pub const FASTBOOT_PARTITIONS: &[&str] = &[
     "boot",
@@ -34,6 +36,162 @@ struct SingleFileDetails {
     da_path: Option<PathBuf>,
     auth_path: Option<PathBuf>,
     partitions: Vec<FastbootImage>,
+    partition_table: Vec<FirmwarePartitionInfo>,
+}
+
+fn is_critical_mtk_partition(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "preloader"
+            | "userdata"
+            | "nvram"
+            | "nvdata"
+            | "nvcfg"
+            | "protect1"
+            | "protect2"
+            | "sec1"
+            | "seccfg"
+    )
+}
+
+fn is_critical_fastboot_partition(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "userdata" | "bootloader"
+    )
+}
+
+pub fn parse_scatter_partition_table(
+    text: &str,
+    base_dir: Option<&Path>,
+) -> Vec<FirmwarePartitionInfo> {
+    let mut table = Vec::new();
+    for block in text.split("- partition_index:").skip(1) {
+        let Some(file_name) = scatter_partition_field(block, "file_name") else {
+            continue;
+        };
+        if file_name.is_empty() || file_name.eq_ignore_ascii_case("NONE") {
+            continue;
+        }
+        let Some(name) = scatter_partition_field(block, "partition_name") else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        let default_enabled = !scatter_partition_field(block, "is_download")
+            .is_some_and(|value| value.eq_ignore_ascii_case("false"));
+        let region = scatter_partition_field(block, "region")
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let size_bytes = base_dir
+            .and_then(|dir| fs::metadata(dir.join(file_name)).ok())
+            .map(|meta| meta.len());
+        table.push(FirmwarePartitionInfo {
+            name: name.to_owned(),
+            file_name: file_name.to_owned(),
+            size_bytes,
+            default_enabled,
+            selectable: true,
+            critical: is_critical_mtk_partition(name),
+            region,
+        });
+    }
+    table
+}
+
+pub fn parse_v6_partition_table(xml: &str) -> Vec<FirmwarePartitionInfo> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut in_flash_list = false;
+    let mut table = Vec::new();
+    while let Ok(event) = reader.read_event() {
+        match event {
+            quick_xml::events::Event::Start(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = true;
+            }
+            quick_xml::events::Event::End(tag) if tag.name().as_ref() == "flash_list" => {
+                in_flash_list = false;
+            }
+            quick_xml::events::Event::Empty(tag) | quick_xml::events::Event::Start(tag)
+                if in_flash_list && tag.name().as_ref() == "pt" =>
+            {
+                let mut name = String::new();
+                let mut file_name = String::new();
+                for attr in tag.attributes().flatten() {
+                    let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0) else {
+                        continue;
+                    };
+                    match attr.key.as_ref() {
+                        "name" => name = val.into_owned(),
+                        "file_name" | "file" => file_name = val.into_owned(),
+                        _ => {}
+                    }
+                }
+                if name.trim().is_empty() {
+                    continue;
+                }
+                let critical = is_critical_mtk_partition(&name);
+                table.push(FirmwarePartitionInfo {
+                    name,
+                    file_name,
+                    size_bytes: None,
+                    default_enabled: true,
+                    selectable: true,
+                    critical,
+                    region: None,
+                });
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    table
+}
+
+fn fastboot_partition_table(
+    images: &[FastbootImage],
+    base_path: Option<&Path>,
+) -> Vec<FirmwarePartitionInfo> {
+    images
+        .iter()
+        .map(|img| {
+            let size_bytes = base_path.and_then(|base| {
+                let path = if base.is_file() {
+                    base.to_path_buf()
+                } else {
+                    base.join(&img.relative_path)
+                };
+                fs::metadata(path).ok().map(|meta| meta.len())
+            });
+            FirmwarePartitionInfo {
+                name: img.partition.clone(),
+                file_name: img.file_name.clone(),
+                size_bytes,
+                default_enabled: true,
+                selectable: true,
+                critical: is_critical_fastboot_partition(&img.partition),
+                region: None,
+            }
+        })
+        .collect()
+}
+
+fn read_zip_text_entry(archive_path: &Path, relative_path: &str) -> Option<String> {
+    let file = File::open(archive_path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).ok()?;
+        let Some(enclosed) = entry.enclosed_name() else {
+            continue;
+        };
+        let rel = enclosed.to_string_lossy().replace('\\', "/");
+        if rel == relative_path {
+            let mut text = String::new();
+            let _ = (&mut entry).take(2 * 1024 * 1024).read_to_string(&mut text);
+            return Some(text);
+        }
+    }
+    None
 }
 
 fn extract_path_candidate(raw: &str) -> String {
@@ -316,6 +474,7 @@ fn inspect_single_file(
         let header = read_pac_header_info(&mut file, length)?;
         let summary = Some(header.summary());
         let package_product = Some(header.product).filter(|value| !value.trim().is_empty());
+        let partition_table = read_pac_partition_entries(path);
         return Ok(SingleFileDetails {
             engine: FlashEngine::Unisoc,
             summary,
@@ -324,6 +483,7 @@ fn inspect_single_file(
             da_path: None,
             auth_path: None,
             partitions: Vec::new(),
+            partition_table,
         });
     }
     if lower.ends_with("_scatter.txt") || (lower.ends_with(".txt") && lower.contains("scatter")) {
@@ -331,6 +491,7 @@ fn inspect_single_file(
         let (chip, storage) = parse_scatter_summary(&text)?;
         let parent = path.parent().unwrap_or(path);
         let (da_path, auth_path) = find_mtk_companion_files(parent, desktop_dir);
+        let partition_table = parse_scatter_partition_table(&text, Some(parent));
         return Ok(SingleFileDetails {
             engine: FlashEngine::MtkV5,
             summary: Some(format!("{chip} · {storage} · Download Only")),
@@ -339,6 +500,7 @@ fn inspect_single_file(
             da_path,
             auth_path,
             partitions: Vec::new(),
+            partition_table,
         });
     }
     if lower.ends_with(".xml") {
@@ -346,6 +508,7 @@ fn inspect_single_file(
         if !is_v6_xml_text(&text) {
             return Err("XML file is not an MTK V6 cflashtool-config file.".into());
         }
+        let partition_table = parse_v6_partition_table(&text);
         return Ok(SingleFileDetails {
             engine: FlashEngine::MtkV6,
             summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
@@ -354,6 +517,7 @@ fn inspect_single_file(
             da_path: None,
             auth_path: None,
             partitions: Vec::new(),
+            partition_table,
         });
     }
     if lower.ends_with(".img") {
@@ -363,6 +527,7 @@ fn inspect_single_file(
             file_name: file_name.to_owned(),
             relative_path: file_name.to_owned(),
         }];
+        let partition_table = fastboot_partition_table(&images, Some(path));
         return Ok(SingleFileDetails {
             engine: FlashEngine::Fastboot,
             summary: Some(format!("Fastboot · {partition}")),
@@ -371,6 +536,7 @@ fn inspect_single_file(
             da_path: None,
             auth_path: None,
             partitions: images,
+            partition_table,
         });
     }
     Err("Unsupported firmware file. Choose a .pac, scatter .txt, V6 .xml, .img, or .zip.".into())
@@ -651,6 +817,7 @@ pub fn resolve_version(
             engine_hint: (!available).then(|| engine_hint(details.engine).to_owned()),
             needs_staging: is_remote,
             boot_layout,
+            partition_table: details.partition_table,
         });
     }
 
@@ -692,6 +859,8 @@ fn build_bundle_resolution(
             images.len(),
             names.join(", ")
         ));
+        let partition_table =
+            fastboot_partition_table(&images, (!is_archive).then_some(normalized.as_path()));
         return Ok(ResolvedFirmware {
             input_path: raw_path.trim().to_owned(),
             normalized_path: normalized,
@@ -710,6 +879,7 @@ fn build_bundle_resolution(
             engine_hint: (!available).then(|| engine_hint(FlashEngine::Fastboot).to_owned()),
             needs_staging: is_remote || is_archive,
             boot_layout,
+            partition_table,
         });
     }
 
@@ -763,6 +933,40 @@ fn build_bundle_resolution(
         } else {
             (None, None)
         };
+        let partition_table = match chosen.engine {
+            FlashEngine::MtkV5 => {
+                if is_archive {
+                    read_zip_text_entry(&normalized, &chosen.relative_path)
+                        .map(|text| parse_scatter_partition_table(&text, None))
+                        .unwrap_or_default()
+                } else {
+                    let scatter_path = normalized.join(&chosen.relative_path);
+                    small_text_file(&scatter_path)
+                        .map(|text| parse_scatter_partition_table(&text, scatter_path.parent()))
+                        .unwrap_or_default()
+                }
+            }
+            FlashEngine::MtkV6 => {
+                if is_archive {
+                    read_zip_text_entry(&normalized, &chosen.relative_path)
+                        .map(|text| parse_v6_partition_table(&text))
+                        .unwrap_or_default()
+                } else {
+                    let xml_path = normalized.join(&chosen.relative_path);
+                    small_text_file(&xml_path)
+                        .map(|text| parse_v6_partition_table(&text))
+                        .unwrap_or_default()
+                }
+            }
+            FlashEngine::Unisoc => {
+                if is_archive {
+                    Vec::new()
+                } else {
+                    read_pac_partition_entries(&normalized.join(&chosen.relative_path))
+                }
+            }
+            FlashEngine::Fastboot => Vec::new(),
+        };
         let available = resolve_vendor_engine(chosen.engine, desktop_dir).is_some();
         return Ok(ResolvedFirmware {
             input_path: raw_path.trim().to_owned(),
@@ -782,6 +986,7 @@ fn build_bundle_resolution(
             engine_hint: (!available).then(|| engine_hint(chosen.engine).to_owned()),
             needs_staging: is_remote || is_archive,
             boot_layout,
+            partition_table,
         });
     }
 
@@ -806,6 +1011,7 @@ fn build_bundle_resolution(
         engine_hint: None,
         needs_staging: is_remote || is_archive,
         boot_layout,
+        partition_table: Vec::new(),
     })
 }
 
@@ -925,6 +1131,8 @@ pub fn validate_fastboot_images(local_root: &Path, images: &[FastbootImage]) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     #[test]
     fn detects_gki_and_debug_boot_layout_from_names() {
         let layout = super::detect_boot_layout_from_names(&[
@@ -934,5 +1142,42 @@ mod tests {
             "images/system.img",
         ]);
         assert_eq!(layout, vec!["boot", "init_boot", "vendor_boot-debug"]);
+    }
+
+    #[test]
+    fn parses_scatter_and_v6_partition_tables_with_critical_flags_and_sizes() {
+        let dir = std::env::temp_dir().join(format!("spm-pt-table-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("boot.img"), vec![0_u8; 4096]).unwrap();
+
+        let scatter = "- general: MTK_PLATFORM_CFG\n  platform: MT6768\n  storage: EMMC\n- partition_index: SYS0\n  partition_name: preloader\n  file_name: preloader.bin\n  is_download: true\n  region: EMMC_BOOT_1\n- partition_index: SYS1\n  partition_name: boot\n  file_name: boot.img\n  is_download: true\n  region: EMMC_USER\n- partition_index: SYS2\n  partition_name: userdata\n  file_name: userdata.img\n  is_download: false\n  region: EMMC_USER\n- partition_index: SYS3\n  partition_name: pgpt\n  file_name: NONE\n  is_download: false\n";
+        let table = super::parse_scatter_partition_table(scatter, Some(&dir));
+        assert_eq!(table.len(), 3);
+        assert_eq!(table[0].name, "preloader");
+        assert!(table[0].critical);
+        assert!(table[0].default_enabled);
+        assert!(table[0].selectable);
+        assert_eq!(table[0].region.as_deref(), Some("EMMC_BOOT_1"));
+
+        assert_eq!(table[1].name, "boot");
+        assert!(!table[1].critical);
+        assert_eq!(table[1].size_bytes, Some(4096));
+
+        assert_eq!(table[2].name, "userdata");
+        assert!(table[2].critical);
+        assert!(!table[2].default_enabled);
+
+        let v6_xml = r#"<cflashtool-config><commands><WRITE-PARTITIONS><flash_list><pt name="boot" file_name="boot.img"/><pt name="nvram"/></flash_list></WRITE-PARTITIONS></commands></cflashtool-config>"#;
+        let v6_table = super::parse_v6_partition_table(v6_xml);
+        assert_eq!(v6_table.len(), 2);
+        assert_eq!(v6_table[0].name, "boot");
+        assert_eq!(v6_table[0].file_name, "boot.img");
+        assert!(!v6_table[0].critical);
+        assert!(v6_table[0].selectable);
+        assert_eq!(v6_table[1].name, "nvram");
+        assert!(v6_table[1].critical);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

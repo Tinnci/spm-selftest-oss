@@ -1,6 +1,13 @@
-import { Check, ChevronRight, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  RefreshCw,
+  Usb,
+} from "lucide-react";
 import type {
   BatchTargetOutcome,
+  FlashEngine,
   ModeTransition,
   MtkRebootMode,
   TargetCompatibility,
@@ -58,6 +65,8 @@ export function TargetSelector({
   onManualPortChange,
   showMtkRebootMode,
   showAutoPort = true,
+  engine = null,
+  watching = false,
   targetNotice = null,
   mtkRebootMode,
   onMtkRebootModeChange,
@@ -88,6 +97,8 @@ export function TargetSelector({
   onManualPortChange: (value: string) => void;
   showMtkRebootMode: boolean;
   showAutoPort?: boolean;
+  engine?: FlashEngine | null;
+  watching?: boolean;
   targetNotice?: { tone: "info" | "error"; text: string } | null;
   mtkRebootMode: MtkRebootMode;
   onMtkRebootModeChange: (mode: MtkRebootMode) => void;
@@ -104,6 +115,67 @@ export function TargetSelector({
   busy: boolean;
 }) {
   const targets = discovery?.targets ?? [];
+  const hasUnauthorizedAdb = targets.some(
+    (item) =>
+      item.transport === "adb" &&
+      [item.modePlan.instruction, ...item.reasons].some((text) =>
+        /unauthorized/i.test(text),
+      ),
+  );
+  const hasWrongSoc = targets.some(
+    (item) =>
+      item.compatibility === "incompatible" &&
+      [item.modePlan.instruction, ...item.reasons].some((text) =>
+        /device soc is|not a unisoc|not a mediatek|does not match/i.test(text),
+      ),
+  );
+  const recoverySteps: string[] = (() => {
+    if (engine === "mtk_v5" || engine === "mtk_v6") {
+      return [
+        t("directFlash.noDeviceCard.mtkStep1", {
+          defaultValue:
+            "Connect an ADB-authorized MediaTek phone, or power the phone completely off.",
+        }),
+        t("directFlash.noDeviceCard.mtkStep2", {
+          defaultValue:
+            "Hold Volume Up / Down (if required by the board) and plug in USB to expose the PreLoader / BROM VCOM port.",
+        }),
+        t("directFlash.noDeviceCard.mtkStep3", {
+          defaultValue:
+            "Close SP Flash Tool or other serial monitors that may hold the COM port.",
+        }),
+      ];
+    }
+    if (engine === "unisoc") {
+      return [
+        t("directFlash.noDeviceCard.unisocStep1", {
+          defaultValue:
+            "Connect an ADB-authorized UNISOC phone to reboot automatically via autodloader.",
+        }),
+        t("directFlash.noDeviceCard.unisocStep2", {
+          defaultValue:
+            "Or power off, hold the download key (usually Volume Down), and plug in USB for SPRD U2S Diag COM port.",
+        }),
+        t("directFlash.noDeviceCard.unisocStep3", {
+          defaultValue:
+            "Close ResearchDownload / UpgradeDownload if another tool is holding the port.",
+        }),
+      ];
+    }
+    if (engine === "fastboot") {
+      return [
+        t("directFlash.noDeviceCard.fastbootStep1", {
+          defaultValue:
+            "Connect an ADB-authorized device or boot the phone into Bootloader / Fastbootd mode.",
+        }),
+        t("directFlash.noDeviceCard.fastbootStep2", {
+          defaultValue:
+            "Ensure the bootloader is unlocked and Android Fastboot USB drivers are installed.",
+        }),
+      ];
+    }
+    return [];
+  })();
   const optionSummary = [
     !batchMode && selectedTargetId.startsWith("adb:") && autoEnterMode
       ? t("directFlash.autoEnterMode")
@@ -186,10 +258,99 @@ export function TargetSelector({
         </label>
       )}
 
-      {targets.length === 0 && discovery?.defaultModeGuidance && (
-        <p className="rounded bg-muted/50 px-2.5 py-2 text-xs text-muted-foreground">
-          {localizeFlashText(discovery.defaultModeGuidance)}
-        </p>
+      {targets.length === 0 && (
+        <div
+          className="grid gap-2 rounded-md border bg-muted/30 p-3 text-xs"
+          role="region"
+          aria-label={t("directFlash.noDeviceCard.title", {
+            defaultValue: "No compatible device detected",
+          })}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 font-medium text-foreground">
+              <Usb
+                aria-hidden="true"
+                size={14}
+                className="text-muted-foreground"
+              />
+              {t("directFlash.noDeviceCard.title", {
+                defaultValue: "No compatible device detected",
+              })}
+            </span>
+            {watching && (
+              <span className="flash-watch-pill">
+                <span className="flash-watch-dot" aria-hidden="true" />
+                {t("directFlash.watchingForDevice", {
+                  defaultValue: "Watching for device…",
+                })}
+              </span>
+            )}
+          </div>
+          {recoverySteps.length > 0 ? (
+            <ol className="grid list-decimal gap-1 pl-4 text-muted-foreground">
+              {recoverySteps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          ) : discovery?.defaultModeGuidance ? (
+            <p className="text-muted-foreground">
+              {localizeFlashText(discovery.defaultModeGuidance)}
+            </p>
+          ) : null}
+          {showMtkRebootMode && mtkRebootMode !== "manual" && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={busy}
+                onClick={() => onMtkRebootModeChange("manual")}
+              >
+                {t("directFlash.noDeviceCard.switchMtkManual", {
+                  defaultValue: "Switch to Manual VCOM mode",
+                })}
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {hasUnauthorizedAdb && (
+        <div
+          role="alert"
+          className="flex items-start gap-1.5 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs"
+        >
+          <AlertTriangle
+            aria-hidden="true"
+            size={13}
+            className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
+          />
+          <span>
+            {t("directFlash.targetWarning.unauthorizedAdb", {
+              defaultValue:
+                "An ADB device is unauthorized — unlock the phone and approve the USB debugging prompt.",
+            })}
+          </span>
+        </div>
+      )}
+
+      {hasWrongSoc && (
+        <div
+          role="alert"
+          className="flex items-start gap-1.5 rounded border border-destructive/40 bg-destructive/5 px-2.5 py-1.5 text-xs text-destructive"
+        >
+          <AlertTriangle
+            aria-hidden="true"
+            size={13}
+            className="mt-0.5 shrink-0"
+          />
+          <span>
+            {t("directFlash.targetWarning.wrongSoc", {
+              defaultValue:
+                "A connected device uses a different SoC or incompatible interface for this firmware.",
+            })}
+          </span>
+        </div>
       )}
 
       {discovery?.multipleMatches && !batchMode && (

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_update;
+mod device_watcher;
 mod direct_flash;
 mod firmware_catalog;
 mod firmware_source;
@@ -84,6 +85,7 @@ fn main() {
                     spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
                 });
             }
+            device_watcher::start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
