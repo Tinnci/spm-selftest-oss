@@ -130,12 +130,13 @@ fn run_vendor(
     } else {
         FlashEngine::MtkV5
     };
+    let start_offset = fs::metadata(&log_path).map(|m| m.len()).unwrap_or(0);
     let result = spm_selftest::flash_core::vendor_runner::run_vendor_process(
         exe,
         args,
         engine,
         &log_path,
-        0,
+        start_offset,
         |text, _, _| {
             let _ = progress.send(text.to_owned());
         },
