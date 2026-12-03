@@ -805,6 +805,26 @@ struct HelperError {
 #[cfg(any(windows, test))]
 impl HelperError {
     fn format_message(&self) -> String {
+        if self.stage.as_deref() == Some("allocate") {
+            return match self.win32_code {
+                Some(112) => format!(
+                    "[allocate / Win32 112] Not enough free disk space to create the temporary download file. Free up disk space or clear cached firmware in Settings. ({})",
+                    self.message
+                ),
+                Some(5) => format!(
+                    "[allocate / Win32 5] Permission denied while creating the temporary download file. Check folder permissions or antivirus exclusions for the temp download folder. ({})",
+                    self.message
+                ),
+                Some(code) => format!(
+                    "[allocate / Win32 {code}] Failed to create temporary download file: {}",
+                    self.message
+                ),
+                None => format!(
+                    "[allocate] Failed to create temporary download file: {}",
+                    self.message
+                ),
+            };
+        }
         match (self.stage.as_deref(), self.win32_code) {
             (Some(stage), Some(code)) => format!("[{stage} / Win32 {code}] {}", self.message),
             (Some(stage), None) => format!("[{stage}] {}", self.message),
@@ -1011,6 +1031,30 @@ fn formats_helper_errors_with_stage_and_win32_code() {
 
     let legacy_err: HelperError = serde_json::from_str(r#"{"message":"Legacy error"}"#).unwrap();
     assert_eq!(legacy_err.format_message(), "Legacy error");
+
+    let alloc_disk_full: HelperError = serde_json::from_str(
+        r#"{"stage":"allocate","win32Code":112,"message":"Not enough free disk space"}"#,
+    )
+    .unwrap();
+    let disk_msg = alloc_disk_full.format_message();
+    assert!(disk_msg.contains("Win32 112"));
+    assert!(disk_msg.contains("disk space"));
+    assert!(disk_msg.contains("Settings"));
+
+    let alloc_denied: HelperError =
+        serde_json::from_str(r#"{"stage":"allocate","win32Code":5,"message":"Access is denied"}"#)
+            .unwrap();
+    let denied_msg = alloc_denied.format_message();
+    assert!(denied_msg.contains("Win32 5"));
+    assert!(denied_msg.contains("Permission denied"));
+    assert!(denied_msg.contains("antivirus"));
+
+    let alloc_generic: HelperError =
+        serde_json::from_str(r#"{"stage":"allocate","message":"I/O device error"}"#).unwrap();
+    assert_eq!(
+        alloc_generic.format_message(),
+        "[allocate] Failed to create temporary download file: I/O device error"
+    );
 }
 
 #[cfg(all(test, windows))]
@@ -1162,6 +1206,14 @@ fn download_progress_deserializes_optional_speed_and_eta() {
         serde_json::from_str(r#"{"bytes":512,"total":4096,"phase":"verifying"}"#).unwrap();
     assert_eq!(without_stats.bytes_per_sec, None);
     assert_eq!(without_stats.eta_seconds, None);
+
+    let allocating: DownloadProgress = serde_json::from_str(
+        r#"{"bytes":268435456,"total":4294967296,"phase":"allocating","bytesPerSec":536870912,"etaSeconds":8}"#,
+    )
+    .unwrap();
+    assert_eq!(allocating.phase.as_deref(), Some("allocating"));
+    assert_eq!(allocating.bytes_per_sec, Some(536_870_912));
+    assert_eq!(allocating.eta_seconds, Some(8));
 }
 
 #[test]

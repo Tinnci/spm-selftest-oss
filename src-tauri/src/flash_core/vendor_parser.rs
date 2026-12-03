@@ -20,6 +20,7 @@ pub fn parse_vendor_progress_percent(line: &str) -> Option<u8> {
         || lower.contains("writing")
         || lower.contains("progress")
         || lower.contains("send")
+        || lower.contains("sent")
         || lower.contains("verify")
         || lower.contains("erase")
         || lower.contains("readback");
@@ -104,9 +105,18 @@ fn extract_com_port_label(line: &str) -> Option<String> {
 }
 
 fn extract_bracket_partition(line: &str) -> Option<String> {
-    let start = line.find('[')?;
-    let end = line[start + 1..].find(']')?;
-    let inner = line[start + 1..start + 1 + end].trim();
+    let lower = line.to_ascii_lowercase();
+    let needle = "write to partition";
+    let rest = if let Some(pos) = lower.find(needle) {
+        let after = &line[pos + needle.len()..];
+        let start = after.find('[')?;
+        &after[start + 1..]
+    } else {
+        let start = line.rfind('[')?;
+        &line[start + 1..]
+    };
+    let end = rest.find(']')?;
+    let inner = rest[..end].trim();
     if inner.is_empty() {
         None
     } else {
@@ -839,5 +849,28 @@ mod tests {
                 .as_deref(),
             Some("partition_write")
         );
+    }
+
+    #[test]
+    fn replays_mtk_v5_indexed_partition_and_sent_percent_lines() {
+        let mut parser = VendorStreamParser::new(FlashEngine::MtkV5);
+        parser.observe("DA Connected");
+
+        let part = parser.observe("[47] WRITE TO PARTITION [ super ]").unwrap();
+        assert_eq!(part.stage, FlashStage::Flashing);
+        assert_eq!(part.message, "Writing super…");
+        assert_eq!(part.substage.as_deref(), Some("partition_write"));
+
+        let p47 = parser
+            .observe("47% of image data has been sent (2.47G of 5.27G)")
+            .unwrap();
+        assert_eq!(p47.percent, Some(47));
+        assert_eq!(p47.message, "Writing super · 47% of this image");
+
+        let p67 = parser
+            .observe("67% of image data has been sent (3.53G of 5.27G)")
+            .unwrap();
+        assert_eq!(p67.percent, Some(67));
+        assert_eq!(p67.message, "Writing super · 67% of this image");
     }
 }

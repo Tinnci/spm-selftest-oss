@@ -109,6 +109,12 @@ const EXACT_MAP: Record<string, string> = {
     "directFlash.remoteRequiresDownload",
 };
 
+export function isTempFileAllocationError(text: string): boolean {
+  return /disk space|win32 (?:error |错误 )?112|\ballocate\b|temporary (?:download )?file|磁盘空间|临时文件/i.test(
+    text,
+  );
+}
+
 export function localizeFlashText(raw: string): string {
   const downloadError = parseFirmwareDownloadError(raw);
   if (downloadError.stage) {
@@ -117,7 +123,34 @@ export function localizeFlashText(raw: string): string {
         message: downloadError.message,
       });
     }
-    const stage = t(`flash.downloadStage.${downloadError.stage}`);
+    if (downloadError.stage === "allocate") {
+      if (
+        downloadError.win32Code === 112 ||
+        /disk space|not enough space|no space/i.test(downloadError.message)
+      ) {
+        return t("flash.downloadError.allocateDiskFull", {
+          message: downloadError.message,
+          defaultValue:
+            "Not enough disk space to create the temporary download file (Win32 error 112). Free space or clear firmware cache in Settings. Details: {{message}}",
+        });
+      }
+      if (
+        downloadError.win32Code === 5 ||
+        /access is denied|permission denied/i.test(downloadError.message)
+      ) {
+        return t("flash.downloadError.allocateAccessDenied", {
+          message: downloadError.message,
+          defaultValue:
+            "Permission denied while creating the temporary download file (Win32 error 5). Check cache folder permissions in Settings. Details: {{message}}",
+        });
+      }
+    }
+    const stage =
+      downloadError.stage === "allocate"
+        ? t("flash.downloadStage.allocate", {
+            defaultValue: "creating temporary file",
+          })
+        : t(`flash.downloadStage.${downloadError.stage}`);
     if (downloadError.win32Code !== undefined) {
       return t("flash.downloadError.stageWithCode", {
         stage,
@@ -391,6 +424,10 @@ export function formatDownloadPhase(
   switch (progress.phase) {
     case "checking_source":
       return t("flash.phase.checkingSource");
+    case "allocating":
+      return t("directFlash.downloadPhase.allocating", {
+        defaultValue: "Creating temp file…",
+      });
     case "verifying":
       return t("flash.verifyingDownloaded");
     case "saving_cache":

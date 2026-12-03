@@ -3,6 +3,7 @@ import { call, desktop } from "./transport";
 
 export type FirmwareDownloadPhase =
   | "checking_source"
+  | "allocating"
   | "downloading"
   | "verifying"
   | "saving_cache"
@@ -16,7 +17,7 @@ export type FirmwareDownloadProgress = {
   etaSeconds?: number | null;
 };
 export type FirmwareDownloadStage =
-  "open" | "stat" | "read" | "write" | "verify" | "rename";
+  "open" | "stat" | "allocate" | "read" | "write" | "verify" | "rename";
 export type FirmwareDownloadErrorDetail = {
   stage?: FirmwareDownloadStage;
   win32Code?: number;
@@ -34,7 +35,7 @@ export function parseFirmwareDownloadError(
 ): FirmwareDownloadErrorDetail {
   const text = raw instanceof Error ? raw.message : String(raw ?? "");
   const stageMatch = text.match(
-    /^\[(open|stat|read|write|verify|rename)(?: \/ Win32 (\d+))?\] ([\s\S]+)$/,
+    /^\[(open|stat|allocate|read|write|verify|rename)(?: \/ Win32 (\d+))?\] ([\s\S]+)$/,
   );
   if (stageMatch) {
     return {

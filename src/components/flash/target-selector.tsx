@@ -122,13 +122,21 @@ export function TargetSelector({
         /unauthorized/i.test(text),
       ),
   );
-  const hasWrongSoc = targets.some(
-    (item) =>
-      item.compatibility === "incompatible" &&
-      [item.modePlan.instruction, ...item.reasons].some((text) =>
-        /device soc is|not a unisoc|not a mediatek|does not match/i.test(text),
-      ),
+  const hasCompatibleTarget = targets.some(
+    (item) => item.compatibility !== "incompatible",
   );
+  const hasWrongSoc =
+    !hasCompatibleTarget &&
+    targets.some(
+      (item) =>
+        item.compatibility === "incompatible" &&
+        item.transport !== "com_port" &&
+        [item.modePlan.instruction, ...item.reasons].some((text) =>
+          /device soc is|not a unisoc|not a mediatek|expected (?:unisoc|mediatek)/i.test(
+            text,
+          ),
+        ),
+    );
   const recoverySteps: string[] = (() => {
     if (engine === "mtk_v5" || engine === "mtk_v6") {
       return [

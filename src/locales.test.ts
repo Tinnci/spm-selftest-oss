@@ -96,6 +96,21 @@ describe("translation catalogs", () => {
       message: "Incomplete write to the local firmware file.",
     });
 
+    const allocateFull =
+      "[allocate / Win32 112] There is not enough space on the disk.";
+    expect(parseFirmwareDownloadError(allocateFull)).toEqual({
+      stage: "allocate",
+      win32Code: 112,
+      message: "There is not enough space on the disk.",
+    });
+
+    const allocateDenied = "[allocate / Win32 5] Access is denied.";
+    expect(parseFirmwareDownloadError(allocateDenied)).toEqual({
+      stage: "allocate",
+      win32Code: 5,
+      message: "Access is denied.",
+    });
+
     await setLanguage("en");
     expect(localizeFlashText(openDenied)).toContain("Win32 error 5");
     expect(localizeFlashText(openDenied)).toContain("Windows denied access");
@@ -103,6 +118,8 @@ describe("translation catalogs", () => {
       "reading source stream (Win32 error 64)",
     );
     expect(localizeFlashText(writeNoCode)).toContain("writing local file:");
+    expect(localizeFlashText(allocateFull)).toContain("Win32 error 112");
+    expect(localizeFlashText(allocateDenied)).toContain("Win32 error 5");
 
     await setLanguage("zh-CN");
     expect(localizeFlashText(openDenied)).toContain("Win32 错误 5");
@@ -121,6 +138,9 @@ describe("translation catalogs", () => {
     expect(
       formatDownloadPhase({ bytes: 0, total: 0, phase: "checking_source" }),
     ).toBe("Checking remote source…");
+    expect(
+      formatDownloadPhase({ bytes: 0, total: 1024, phase: "allocating" }),
+    ).toBe("Creating temp file…");
     expect(
       formatDownloadPhase({ bytes: 50, total: 100, phase: "downloading" }),
     ).toBe("Downloading firmware 50%");

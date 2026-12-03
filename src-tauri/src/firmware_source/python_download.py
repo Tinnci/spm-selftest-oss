@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import sys
 import tempfile
 import threading
@@ -114,29 +115,54 @@ def download(source, target):
         total = initial[0]
         if total <= 0:
             raise StageError("stat", "The firmware file is empty.")
-        emit("progress", phase="downloading", bytes=0, total=total)
-        digest = hashlib.sha256()
-        written = 0
-        step = 16 * 1024 * 1024
-        started = time.monotonic()
-        last_t = started
-        last_done = 0
-        ema_rate = None
+        try:
+            usage = shutil.disk_usage(target.parent)
+        except OSError as error:
+            raise StageError("allocate", str(error), getattr(error, "winerror", None)) from error
+        if usage.free < total:
+            raise StageError(
+                "allocate",
+                f"Not enough free disk space in {target.parent} (need {total} bytes, available {usage.free} bytes).",
+                112,
+            )
+        emit("progress", phase="allocating", bytes=0, total=total)
         try:
             staging_ctx = tempfile.TemporaryDirectory(prefix=".spm-download-", dir=target.parent)
         except OSError as error:
-            raise StageError("write", str(error), getattr(error, "winerror", None)) from error
+            raise StageError("allocate", str(error), getattr(error, "winerror", None)) from error
         with staging_ctx as staging:
             part = Path(staging) / "firmware.partial"
             try:
                 output = part.open("xb", buffering=0)
             except OSError as error:
-                raise StageError("write", str(error), getattr(error, "winerror", None)) from error
+                raise StageError("allocate", str(error), getattr(error, "winerror", None)) from error
+            alloc_step = min(256 * 1024 * 1024, max(32 * 1024 * 1024, total // 16))
+            alloc_started = time.monotonic()
+            alloc_last_t = alloc_started
+            alloc_last_done = 0
+            alloc_ema = None
+            allocated = 0
             try:
-                output.truncate(total)
+                while allocated < total:
+                    next_size = min(total, allocated + alloc_step)
+                    output.truncate(next_size)
+                    allocated = next_size
+                    alloc_last_t, alloc_last_done, alloc_ema, alloc_rate, alloc_eta = progress_stats(
+                        allocated, total, alloc_started, alloc_last_t, alloc_last_done, alloc_ema
+                    )
+                    emit_progress("allocating", allocated, total, alloc_rate, alloc_eta)
                 output.seek(0)
-            except OSError:
-                pass
+            except OSError as error:
+                output.close()
+                raise StageError("allocate", str(error), getattr(error, "winerror", None)) from error
+            emit("progress", phase="downloading", bytes=0, total=total)
+            digest = hashlib.sha256()
+            written = 0
+            step = 16 * 1024 * 1024
+            started = time.monotonic()
+            last_t = started
+            last_done = 0
+            ema_rate = None
             pool_slots = 4
             buf_size = 8 * 1024 * 1024
             free_bufs = queue.Queue(maxsize=pool_slots)

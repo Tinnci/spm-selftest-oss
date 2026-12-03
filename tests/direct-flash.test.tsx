@@ -2848,4 +2848,260 @@ describe("Direct version flashing", () => {
       ),
     ).toBeTruthy();
   });
+
+  it("shows temp-file allocation progress (indeterminate at 0%, determinate + ETA > 0%) and recovery actions on disk-full error", async () => {
+    mockIPC(() => undefined);
+    const onOpenSettings = vi.fn();
+    const remote = String.raw`\\nas\Publish\huge.pac`;
+    let emitProgress: ((event: Record<string, unknown>) => void) | null = null;
+    let rejectDownload!: (error: Error) => void;
+    let downloadCalls = 0;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_tools") return { firmware_download: true } as T;
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_route_path") {
+          return {
+            action: "remote_download",
+            normalizedPath: remote,
+            matchedRoot: String.raw`\\nas\Publish`,
+          } as T;
+        }
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [],
+            recommendedId: null,
+            multipleMatches: false,
+            defaultModeGuidance: "UNISOC",
+          } as T;
+        }
+        if (command === "download_firmware") {
+          downloadCalls += 1;
+          const channel = args?.progress as
+            | { onmessage?: (event: Record<string, unknown>) => void }
+            | undefined;
+          emitProgress = (event) => channel?.onmessage?.(event);
+          return (await new Promise<unknown>((_resolve, reject) => {
+            rejectDownload = reject;
+          })) as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Firmware version path"), remote);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Download and inspect locally",
+      }),
+    );
+
+    await waitFor(() => expect(emitProgress).not.toBeNull());
+    emitProgress!({
+      bytes: 0,
+      total: 1024 * 1024 * 1024,
+      phase: "allocating",
+      bytesPerSec: null,
+      etaSeconds: null,
+    });
+
+    expect(await screen.findByText("Creating temp file…")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Stop download" }),
+    ).toHaveProperty("disabled", false);
+    const indeterminateBar = document.querySelector(
+      '[data-slot="progress-indicator"][data-indeterminate="true"]',
+    );
+    expect(indeterminateBar).not.toBeNull();
+
+    emitProgress!({
+      bytes: 512 * 1024 * 1024,
+      total: 1024 * 1024 * 1024,
+      phase: "allocating",
+      bytesPerSec: 128 * 1024 * 1024,
+      etaSeconds: 4,
+    });
+
+    expect(
+      await screen.findByText(/512\.0 MB \/ 1\.00 GB · 128\.0 MB\/s · ~4s/),
+    ).toBeTruthy();
+    expect(
+      document.querySelector(
+        '[data-slot="progress-indicator"][data-indeterminate="true"]',
+      ),
+    ).toBeNull();
+
+    rejectDownload(
+      new Error(
+        "[allocate / Win32 112] There is not enough space on the disk.",
+      ),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Win32 error 112");
+    await user.click(
+      within(alert).getByRole("button", { name: "Manage cache in Settings" }),
+    );
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    await user.click(
+      within(alert).getByRole("button", { name: "Retry download" }),
+    );
+    await waitFor(() => expect(downloadCalls).toBe(2));
+  });
+
+  it("does not show wrong-SoC banner when a compatible device and generic COM1 coexist, but shows it when only a wrong-SoC phone is connected", async () => {
+    mockIPC(() => undefined);
+    let onlyWrongSoc = false;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          normalizedPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          isRemote: false,
+          isArchive: false,
+          engine: "mtk_v5",
+          selectedFile: "MT6768_Android_scatter.txt",
+          summary: "MT6768 · EMMC",
+          packageProduct: null,
+          packageChip: "MT6768",
+          candidates: [],
+          daPath: "D:\\Firmware\\MTK_AllInOne_DA.bin",
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_discover_targets") {
+        return {
+          targets: onlyWrongSoc
+            ? [
+                {
+                  id: "adb:UNI999",
+                  transport: "adb",
+                  label: "ADB · UNI999 · UnisocPhone",
+                  serial: "UNI999",
+                  port: null,
+                  model: "UnisocPhone",
+                  product: "UnisocPhone",
+                  socVendor: "Unisoc",
+                  socModel: "T606",
+                  unlocked: null,
+                  userspace: null,
+                  compatibility: "incompatible",
+                  score: 0,
+                  reasons: ["Device SoC is unisoc, expected MediaTek"],
+                  modePlan: {
+                    currentMode: "android_adb",
+                    requiredMode: "mtk_vcom",
+                    transition: "manual_required",
+                    commandHint: null,
+                    instruction: "Not a MediaTek device.",
+                  },
+                },
+              ]
+            : [
+                {
+                  id: "adb:MTK123",
+                  transport: "adb",
+                  label: "ADB · MTK123 · MtkPhone",
+                  serial: "MTK123",
+                  port: null,
+                  model: "MtkPhone",
+                  product: "MtkPhone",
+                  socVendor: "MediaTek",
+                  socModel: "MT6768",
+                  unlocked: null,
+                  userspace: null,
+                  compatibility: "recommended",
+                  score: 95,
+                  reasons: ["ADB device uses MediaTek SoC"],
+                  modePlan: {
+                    currentMode: "android_adb",
+                    requiredMode: "mtk_vcom",
+                    transition: "automatic",
+                    commandHint: null,
+                    instruction: "Auto reboot",
+                  },
+                },
+                {
+                  id: "com:1",
+                  transport: "com_port",
+                  label: "COM1 · Communications Port",
+                  serial: null,
+                  port: 1,
+                  model: null,
+                  product: null,
+                  socVendor: null,
+                  socModel: null,
+                  unlocked: null,
+                  userspace: null,
+                  compatibility: "incompatible",
+                  score: 0,
+                  reasons: ["COM port is not a MediaTek VCOM interface"],
+                  modePlan: {
+                    currentMode: "unknown",
+                    requiredMode: "mtk_vcom",
+                    transition: "manual_required",
+                    commandHint: null,
+                    instruction: "Connect a MediaTek PreLoader/BROM VCOM port.",
+                  },
+                },
+              ],
+          recommendedId: onlyWrongSoc ? null : "adb:MTK123",
+          multipleMatches: false,
+          defaultModeGuidance: "MTK VCOM",
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    await user.type(
+      screen.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\MT6768_Android_scatter.txt",
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("MTK V5 · Scatter");
+
+    expect(
+      screen.queryByText(/different SoC or incompatible interface/i),
+    ).toBeNull();
+
+    onlyWrongSoc = true;
+    await user.click(
+      screen.getByRole("button", { name: "Refresh devices and COM ports" }),
+    );
+    expect(
+      await screen.findByText(/different SoC or incompatible interface/i),
+    ).toBeTruthy();
+  });
 });

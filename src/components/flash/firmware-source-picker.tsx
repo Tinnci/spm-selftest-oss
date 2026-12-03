@@ -23,6 +23,7 @@ import {
   formatBytes,
   formatDownloadPhase,
   formatTransferStats,
+  isTempFileAllocationError,
 } from "@/selftest/flash-i18n";
 
 export function FirmwareSourcePicker({
@@ -174,18 +175,52 @@ export function FirmwareSourcePicker({
           {inspectError}
         </p>
       )}
-      {sourceNotice && (
-        <p
-          role={sourceNotice.tone === "error" ? "alert" : "status"}
-          className={
-            sourceNotice.tone === "error"
-              ? "rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
-              : "rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground break-words"
-          }
-        >
-          {sourceNotice.text}
-        </p>
-      )}
+      {sourceNotice &&
+        (sourceNotice.tone === "error" &&
+        isTempFileAllocationError(sourceNotice.text) ? (
+          <div
+            role="alert"
+            className="grid gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2.5 text-xs text-destructive"
+          >
+            <p className="break-words">{sourceNotice.text}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onDownloadAndInspect}
+              >
+                <Download aria-hidden="true" size={13} />
+                {t("directFlash.retryDownload", {
+                  defaultValue: "Retry download",
+                })}
+              </Button>
+              {onOpenSettings && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={onOpenSettings}
+                >
+                  {t("directFlash.manageCacheSettings", {
+                    defaultValue: "Manage cache in Settings",
+                  })}
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <p
+            role={sourceNotice.tone === "error" ? "alert" : "status"}
+            className={
+              sourceNotice.tone === "error"
+                ? "rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
+                : "rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground break-words"
+            }
+          >
+            {sourceNotice.text}
+          </p>
+        ))}
       {remoteRoute?.action === "remote_download" && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
           <div className="grid min-w-0 flex-1 gap-1">
@@ -356,18 +391,24 @@ export function FirmwareSourcePicker({
               )}
             </div>
           </div>
-          {downloadProgress.total > 0 &&
+          {((downloadProgress.total > 0 &&
             downloadProgress.phase !== "checking_source" &&
-            downloadProgress.phase !== "inspecting" && (
-              <Progress
-                value={Math.floor(
-                  (downloadProgress.bytes /
-                    Math.max(1, downloadProgress.total)) *
-                    100,
-                )}
-                className="h-1.5"
-              />
-            )}
+            downloadProgress.phase !== "inspecting") ||
+            downloadProgress.phase === "allocating") && (
+            <Progress
+              value={
+                downloadProgress.phase === "allocating" &&
+                downloadProgress.bytes === 0
+                  ? null
+                  : Math.floor(
+                      (downloadProgress.bytes /
+                        Math.max(1, downloadProgress.total)) *
+                        100,
+                    )
+              }
+              className="h-1.5"
+            />
+          )}
         </div>
       )}
       {primaryMatch && (
