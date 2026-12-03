@@ -1,3 +1,4 @@
+#[cfg(any(windows, test))]
 use std::fs;
 use std::path::{Path, PathBuf};
 #[cfg(any(windows, test))]

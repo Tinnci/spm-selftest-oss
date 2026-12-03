@@ -1,9 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ToastProvider } from "@/components/ui/toast";
 import { HighlightText } from "@/components/ui/highlight-text";
+import { UpdateSettings } from "@/components/update-settings";
 import { FilterableMonoList } from "@/components/self-test/filterable-mono-list";
 import { DiffPanel } from "@/components/self-test/diff-panel";
 import { DrmPanel } from "@/components/self-test/drm-panel";
@@ -341,5 +348,62 @@ describe("UX polish helpers and components", () => {
     ).toBe("(not set)");
 
     expect(container.querySelector(".selftest-empty")).toBeTruthy();
+  });
+
+  it("keeps UpdateSettings version, trigger, and available-update action grouped in one card", () => {
+    const checkForUpdate = vi.fn().mockResolvedValue(undefined);
+    const install = vi.fn().mockResolvedValue(undefined);
+    const baseUpdate = {
+      enabled: true,
+      status: "idle" as const,
+      availableVersion: undefined as string | undefined,
+      portable: false,
+      portableReplace: false,
+      progress: null,
+      installerPath: null,
+      checkForUpdate,
+      install,
+    };
+
+    const { rerender } = render(
+      <UpdateSettings
+        update={baseUpdate}
+        collecting={false}
+        version="0.1.44"
+      />,
+    );
+
+    const card = screen.getByRole("region", {
+      name: /Software update|软件更新/i,
+    });
+    expect(card.getAttribute("data-available")).toBeNull();
+    expect(within(card).getByText("v0.1.44")).toBeTruthy();
+    fireEvent.click(
+      within(card).getByRole("button", { name: /Check for updates|检查更新/i }),
+    );
+    expect(checkForUpdate).toHaveBeenCalledOnce();
+
+    rerender(
+      <UpdateSettings
+        update={{ ...baseUpdate, availableVersion: "0.1.45" }}
+        collecting={false}
+        version="0.1.44"
+      />,
+    );
+
+    const updatedCard = screen.getByRole("region", {
+      name: /Software update|软件更新/i,
+    });
+    expect(updatedCard.getAttribute("data-available")).toBe("true");
+    expect(within(updatedCard).getByText("v0.1.44")).toBeTruthy();
+    expect(within(updatedCard).getByRole("status").textContent).toContain(
+      "0.1.45",
+    );
+    fireEvent.click(
+      within(updatedCard).getByRole("button", {
+        name: /Install and restart|安装并重启/i,
+      }),
+    );
+    expect(install).toHaveBeenCalledOnce();
   });
 });

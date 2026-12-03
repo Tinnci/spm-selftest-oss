@@ -194,8 +194,14 @@ export function SettingsDialog({
 
         {open ? (
           <div className="settings-groups">
-            {update.availableVersion || update.status === "restartRequired" ? (
-              <UpdateSettings update={update} collecting={collecting} />
+            {update.enabled ||
+            update.availableVersion ||
+            update.status === "restartRequired" ? (
+              <UpdateSettings
+                update={update}
+                collecting={collecting}
+                version={version}
+              />
             ) : null}
             <SettingsGroup title={t("settings.appearance")}>
               <div className="settings-row">
@@ -409,11 +415,6 @@ export function SettingsDialog({
                   {version || "—"} · {t("app.name")}
                 </span>
               </div>
-              {update.enabled &&
-              !update.availableVersion &&
-              update.status !== "restartRequired" ? (
-                <UpdateSettings update={update} collecting={collecting} />
-              ) : null}
               <div className="settings-row">
                 <span>{t("settings.openSource")}</span>
                 <div className="settings-actions">

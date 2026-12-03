@@ -1,5 +1,6 @@
-import { FolderOpen } from "lucide-react";
+import { Download, FolderOpen, RefreshCw } from "lucide-react";
 import { revealPath } from "@/api/shell";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import type { useDesktopUpdate } from "@/hooks/useDesktopUpdate";
@@ -8,9 +9,11 @@ import { t } from "@/i18n";
 export function UpdateSettings({
   update,
   collecting,
+  version,
 }: {
   update: ReturnType<typeof useDesktopUpdate>;
   collecting: boolean;
+  version?: string;
 }) {
   const {
     status,
@@ -23,6 +26,7 @@ export function UpdateSettings({
   const waiting =
     status === "checking" || status === "installing" || status === "launching";
   const restartRequired = status === "restartRequired";
+  const hasUpdate = Boolean(availableVersion) || restartRequired;
 
   const progressText = (() => {
     if (status !== "installing") return "";
@@ -57,13 +61,22 @@ export function UpdateSettings({
       ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100))
       : null;
 
+  const formattedVersion = version ? `v${version.replace(/^v/i, "")}` : null;
+
   return (
-    <div className="settings-row">
-      <span>{t("settings.update")}</span>
-      <div className="settings-actions">
+    <section
+      className="settings-update-card"
+      data-available={hasUpdate ? "true" : undefined}
+      aria-label={t("settings.update")}
+    >
+      <div className="settings-update-main">
+        <span className="settings-update-title">{t("settings.update")}</span>
+        {formattedVersion ? (
+          <span className="settings-update-version">{formattedVersion}</span>
+        ) : null}
         <Button
           type="button"
-          variant="outline"
+          variant={availableVersion ? "default" : "outline"}
           size="sm"
           disabled={
             waiting ||
@@ -74,6 +87,11 @@ export function UpdateSettings({
             void (availableVersion ? update.install() : update.checkForUpdate())
           }
         >
+          {availableVersion ? (
+            <Download aria-hidden="true" size={14} />
+          ) : (
+            <RefreshCw aria-hidden="true" size={14} />
+          )}
           {t(
             availableVersion
               ? "settings.update.install"
@@ -87,24 +105,28 @@ export function UpdateSettings({
             size="sm"
             onClick={() => void revealPath(installerPath).catch(() => {})}
           >
-            <FolderOpen aria-hidden="true" />
+            <FolderOpen aria-hidden="true" size={14} />
             {t("settings.update.openInstaller")}
           </Button>
         ) : null}
-        {status === "installing" ? (
-          <div className="basis-full">
-            <Progress value={progressValue} />
-          </div>
-        ) : null}
-        <span className="quiet basis-full" role="status">
-          {message}
-        </span>
-        {portable && !portableReplace && availableVersion ? (
-          <span className="quiet basis-full">
-            {t("settings.update.portableHint")}
-          </span>
+        {message ? (
+          status === "idle" && availableVersion ? (
+            <Badge variant="secondary" role="status">
+              {message}
+            </Badge>
+          ) : (
+            <span className="quiet settings-update-status" role="status">
+              {message}
+            </span>
+          )
         ) : null}
       </div>
-    </div>
+      {status === "installing" ? <Progress value={progressValue} /> : null}
+      {portable && !portableReplace && availableVersion ? (
+        <p className="quiet settings-note text-xs">
+          {t("settings.update.portableHint")}
+        </p>
+      ) : null}
+    </section>
   );
 }
