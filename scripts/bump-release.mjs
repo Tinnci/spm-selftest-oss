@@ -35,7 +35,12 @@ const json = (path) => JSON.parse(read(path));
 const pkg = json("package.json");
 const current = parse(pkg.version);
 const [major, minor, patch] = current.slice(0, 3).map(BigInt);
+const devNext =
+  current.length === 5 && current[3] === "dev" && numeric.test(current[4])
+    ? `${major}.${minor}.${patch}-dev.${BigInt(current[4]) + 1n}`
+    : `${major}.${minor}.${patch + 1n}-dev.1`;
 const bumps = {
+  dev: devNext,
   major: `${major + 1n}.0.0`,
   minor: `${major}.${minor + 1n}.0`,
   patch:

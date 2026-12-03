@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag (for retrying from main)
+        description: Existing release tag (for retrying from main or dev)
         required: false
         type: string
 
@@ -24,7 +24,7 @@ env:
 jobs:
   frontend:
     name: Build release frontend
-    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && inputs.tag != '')
+    if: github.ref_type == 'tag' || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && inputs.tag != '')
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
@@ -84,7 +84,7 @@ jobs:
 
   draft:
     name: Prepare draft release
-    if: github.ref_type == 'tag' || (github.ref == 'refs/heads/main' && inputs.tag != '')
+    if: github.ref_type == 'tag' || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && inputs.tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -108,6 +108,16 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
       - name: Create or reuse draft
         id: draft
         shell: bash
@@ -116,7 +126,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
-          release="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+          releases_json="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100")"
+          release="$(printf '%s' "$releases_json" |
             jq -r --arg tag "$RELEASE_TAG" '.[] | select(.tag_name == $tag) | [.id, .draft] | @tsv')"
           if [[ "$release" == *$'\tfalse' ]]; then
             echo "::error::Release $RELEASE_TAG is already published."
@@ -127,9 +138,29 @@ jobs:
           else
             prerelease=false
             if [[ "$RELEASE_TAG" == *-* ]]; then prerelease=true; fi
-            release_id="$(gh api --method POST "repos/$GH_REPO/releases" \
-              -f tag_name="$RELEASE_TAG" -f name="SPM Self-Test $RELEASE_TAG" \
-              -F draft=true -F prerelease="$prerelease" -F generate_release_notes=true --jq '.id')"
+            if [[ "$prerelease" == "true" ]]; then
+              prev_tag="$(printf '%s' "$releases_json" |
+                jq -r --arg tag "$RELEASE_TAG" '[.[] | select(.draft == false and .tag_name != "dev-latest" and .tag_name != $tag)][0].tag_name // empty')"
+            else
+              prev_tag="$(printf '%s' "$releases_json" |
+                jq -r --arg tag "$RELEASE_TAG" '[.[] | select(.draft == false and .prerelease == false and .tag_name != $tag)][0].tag_name // empty')"
+            fi
+            notes_dir="$(mktemp -d)"
+            gh_notes_file="$notes_dir/gh-notes.md"
+            gen_args=(-f tag_name="$RELEASE_TAG")
+            if [[ -n "$prev_tag" ]]; then
+              gen_args+=(-f previous_tag_name="$prev_tag")
+            fi
+            gh api --method POST "repos/$GH_REPO/releases/generate-notes" "${gen_args[@]}" --jq '.body // ""' > "$gh_notes_file" || printf '' > "$gh_notes_file"
+            node scripts/generate-release-notes.mjs "$RELEASE_TAG" "$prev_tag" "$gh_notes_file" > "$notes_dir/body.md"
+            args=(
+              -f tag_name="$RELEASE_TAG"
+              -f name="SPM Self-Test $RELEASE_TAG"
+              -F draft=true
+              -F prerelease="$prerelease"
+              -F body="$(cat "$notes_dir/body.md")"
+            )
+            release_id="$(gh api --method POST "repos/$GH_REPO/releases" "${args[@]}" --jq '.id')"
           fi
           if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
             echo "::error::Missing draft ID for $RELEASE_TAG."
@@ -325,7 +356,7 @@ jobs:
 
   manifest:
     name: Verify assets and publish
-    needs: [draft, build]
+    needs: [frontend, draft, build]
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -345,14 +376,67 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ needs.draft.outputs.release-id }}
           RELEASE_TAG: ${{ needs.draft.outputs.tag }}
+          GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
+          GIT_REV: ${{ needs.frontend.outputs.git_rev }}
         run: |
           manifest_dir="$(mktemp -d)"
           gh api "repos/$GH_REPO/releases/$RELEASE_ID/assets?per_page=100" > "$manifest_dir/assets.json"
+          gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '.body // ""' > "$manifest_dir/notes.md"
+          tag_body="$(git tag -l --format='%(contents)' "$RELEASE_TAG" || true)"
+          promoted_from="$(printf '%s\n' "$tag_body" | sed -n 's/^[[:space:]]*Promoted-From-Version:[[:space:]]*//p' | head -n1 | tr -d '\r')"
+          promoted_from_sha="$(printf '%s\n' "$tag_body" | sed -n 's/^[[:space:]]*Promoted-From-Sha:[[:space:]]*//p' | head -n1 | tr -d '\r')"
           gh release download "$RELEASE_TAG" --pattern '*.sig' --dir "$manifest_dir"
-          node scripts/prepare-update-manifest.mjs "$manifest_dir/latest.json" "$manifest_dir/assets.json" "$GH_REPO" "$RELEASE_TAG"
+          manifest_args=(
+            "$manifest_dir/latest.json"
+            "$manifest_dir/assets.json"
+            "$GH_REPO"
+            "$RELEASE_TAG"
+            --notes-file "$manifest_dir/notes.md"
+          )
+          if [[ -n "$GIT_SHA" ]]; then manifest_args+=(--git-sha "$GIT_SHA"); fi
+          if [[ -n "$GIT_REV" ]]; then manifest_args+=(--git-rev "$GIT_REV"); fi
+          if [[ -n "$promoted_from" ]]; then manifest_args+=(--promoted-from "$promoted_from"); fi
+          if [[ -n "$promoted_from_sha" ]]; then manifest_args+=(--promoted-from-sha "$promoted_from_sha"); fi
+          node scripts/prepare-update-manifest.mjs "${manifest_args[@]}"
           gh release upload "$RELEASE_TAG" "$manifest_dir/latest.json" --clobber
           if [[ "$RELEASE_TAG" == *-* ]]; then
             gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
           else
             gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi
+
+          if ! gh release view dev-latest >/dev/null 2>&1; then
+            gh release create dev-latest --prerelease --latest=false --title "Dev Channel (Latest)" --notes "Rolling dev updater manifest pointer."
+          fi
+          current_dev_ver=""
+          if gh release download dev-latest --pattern 'latest.json' --dir "$manifest_dir/dev-current" >/dev/null 2>&1; then
+            current_dev_ver="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version ?? ""' "$manifest_dir/dev-current/latest.json" 2>/dev/null || true)"
+          fi
+          new_ver="${RELEASE_TAG#v}"
+          should_update_dev="$(node -e '
+            const [next, cur] = process.argv.slice(1);
+            if (!cur) { console.log("true"); process.exit(0); }
+            const parse = (v) => {
+              const m = v.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+              if (!m) return null;
+              return [BigInt(m[1]), BigInt(m[2]), BigInt(m[3]), ...(m[4] ? m[4].split(".") : [])];
+            };
+            const a = parse(next), b = parse(cur);
+            if (!a || !b) { console.log("false"); process.exit(0); }
+            const num = /^\d+$/;
+            for (let i = 0; i < Math.min(a.length, b.length); i++) {
+              if (a[i] === b[i]) continue;
+              if (i < 3) { console.log(a[i] > b[i] ? "true" : "false"); process.exit(0); }
+              const na = num.test(a[i]), nb = num.test(b[i]);
+              if (na && nb) { console.log(BigInt(a[i]) > BigInt(b[i]) ? "true" : "false"); process.exit(0); }
+              if (na !== nb) { console.log(!na ? "true" : "false"); process.exit(0); }
+              console.log(a[i] > b[i] ? "true" : "false"); process.exit(0);
+            }
+            if (a.length === 3 && b.length === 3) { console.log("true"); process.exit(0); }
+            if (a.length === 3) { console.log("true"); process.exit(0); }
+            if (b.length === 3) { console.log("false"); process.exit(0); }
+            console.log(a.length >= b.length ? "true" : "false");
+          ' "$new_ver" "$current_dev_ver")"
+          if [[ "$should_update_dev" == "true" ]]; then
+            gh release upload dev-latest "$manifest_dir/latest.json" --clobber
           fi

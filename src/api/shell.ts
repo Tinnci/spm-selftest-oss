@@ -10,6 +10,13 @@ export function openRepository() {
   return openUrl(SOURCE_REPOSITORY);
 }
 
+export function openReleases(tag?: string) {
+  const target = tag
+    ? `${SOURCE_REPOSITORY}/releases/tag/${encodeURIComponent(tag)}`
+    : `${SOURCE_REPOSITORY}/releases`;
+  return openUrl(target);
+}
+
 export async function copyText(text: string) {
   if (isTauri()) await writeText(text);
   else await navigator.clipboard.writeText(text);

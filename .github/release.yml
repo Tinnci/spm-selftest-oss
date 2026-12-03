@@ -1,0 +1,27 @@
+changelog:
+  exclude:
+    labels:
+      - release
+      - skip-changelog
+    authors:
+      - github-actions[bot]
+      - dependabot[bot]
+  categories:
+    - title: Breaking Changes
+      labels:
+        - breaking
+    - title: Features
+      labels:
+        - feat
+        - enhancement
+    - title: Fixes
+      labels:
+        - fix
+        - bug
+    - title: Performance
+      labels:
+        - perf
+        - performance
+    - title: Other Changes
+      labels:
+        - "*"

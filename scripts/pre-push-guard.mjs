@@ -22,7 +22,7 @@ if (!isCi) {
   if (blockedTags.length > 0) {
     console.error(`Blocked manual release tag push: ${blockedTags.join(", ")}`);
     console.error(
-      "Release tags are created and pushed by GitHub Actions: gh workflow run cut-release.yml -f bump=patch",
+      "Release tags are created and pushed by GitHub Actions: gh workflow run cut-release.yml -f bump=dev (on dev) or promote-stable.yml (dev -> main)",
     );
     console.error(
       "If you genuinely need an emergency manual tag push, re-run with ALLOW_MANUAL_RELEASE_TAG=1.",

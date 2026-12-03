@@ -12,6 +12,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -47,7 +48,11 @@ import { useDesktopUpdate } from "./hooks/useDesktopUpdate";
 import { useHostPerfMode } from "./hooks/useHostPerfMode";
 import { appendAppLog, appVersion } from "./api/shell";
 import { locale, setLanguage, t, type LanguagePreference } from "./i18n";
-import { readPreferences, savePreferences } from "./preferences";
+import {
+  readPreferences,
+  resolveUpdateChannel,
+  savePreferences,
+} from "./preferences";
 import { setTheme, themePreference, type Theme } from "./theme";
 import { formatBackupImportMessage } from "./selftest/report";
 
@@ -80,7 +85,11 @@ function AppShell() {
   const [dropKind, setDropKind] = useState<
     "backup" | "firmware" | "tool" | null
   >(null);
-  const update = useDesktopUpdate();
+  const updateChannel = resolveUpdateChannel(
+    preferences.updateChannel,
+    version,
+  );
+  const update = useDesktopUpdate(updateChannel);
   const { perfTier, perfProfile } = useHostPerfMode(preferences.perfMode);
   const activeWorkRef = useRef<{
     busy: boolean;
@@ -372,6 +381,10 @@ function AppShell() {
         perfMode={preferences.perfMode}
         perfTier={perfTier}
         perfProfile={perfProfile}
+        updateChannel={updateChannel}
+        onUpdateChannel={(channel) =>
+          updatePreferences({ updateChannel: channel })
+        }
         onPreferencesChange={updatePreferences}
         onBackupImported={() => setRecordsRevision((n) => n + 1)}
         onOpenDirectFlash={(initialPath, autoStart) => {
@@ -395,21 +408,32 @@ function AppShell() {
         >
           <BrandMark busy={busy || flashingBusy} />
           <span className="wordmark-label">{t("app.name")}</span>
+          {version.includes("-dev.") || updateChannel === "dev" ? (
+            <Badge variant="secondary" className="appbar-dev-badge">
+              {t("app.channel.devBadge")}
+            </Badge>
+          ) : null}
         </button>
         <div className="appbar-center" data-tauri-drag-region>
           <span className="appbar-scope">{t("app.scope")}</span>
         </div>
         <div className="appbar-actions">
-          {update.availableVersion ? (
+          {update.availableVersion &&
+          !(update.promotedEquivalent && updateChannel === "dev") ? (
             <Button
               variant="outline"
               size="sm"
               onClick={() => setSettings(true)}
             >
               <ArrowDownToLine aria-hidden="true" />
-              {t("settings.update.available", {
-                version: update.availableVersion,
-              })}
+              {t(
+                update.promotedEquivalent
+                  ? "settings.update.graduateToStablePill"
+                  : "settings.update.available",
+                {
+                  version: update.availableVersion,
+                },
+              )}
             </Button>
           ) : null}
           {desktop() ? (

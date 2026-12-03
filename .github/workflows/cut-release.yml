@@ -4,17 +4,18 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: "Version bump type (or custom)"
+        description: "Version bump type (dev on dev branch; patch/minor/major/custom on main)"
         required: true
         default: "patch"
         type: choice
         options:
+          - dev
           - patch
           - minor
           - major
           - custom
       custom_version:
-        description: "Custom semver without 'v' (e.g. 0.1.5 or 0.1.5-rc1, used when bump=custom)"
+        description: "Custom semver without 'v' (e.g. 0.1.54 or 0.1.54-dev.1, used when bump=custom)"
         required: false
         default: ""
         type: string
@@ -23,32 +24,86 @@ on:
         required: false
         default: false
         type: boolean
+  schedule:
+    - cron: "0 18 * * *"
 
 concurrency:
-  group: cut-release-main
+  group: cut-release-${{ github.event_name == 'schedule' && 'dev' || github.ref_name }}
   cancel-in-progress: false
 
 permissions:
   contents: write
   actions: write
+  pull-requests: write
 
 jobs:
   cut-release:
     name: Bump, Tag & Trigger Release
-    if: github.ref == 'refs/heads/main'
+    if: >
+      (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
+      (github.event_name == 'schedule' && vars.ENABLE_NIGHTLY_DEV_RELEASE == 'true')
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout main (full history)
+      - name: Determine target branch and bump
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_BUMP: ${{ inputs.bump }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            branch="dev"
+            bump="dev"
+          else
+            branch="$REF_NAME"
+            bump="$INPUT_BUMP"
+          fi
+          if [ "$branch" = "dev" ]; then
+            if [ "$bump" != "dev" ] && ! { [ "$bump" = "custom" ] && [[ "$CUSTOM_VERSION" == *-dev.* ]]; }; then
+              echo "::error::On dev branch, only bump=dev (or custom *-dev.<N>) is allowed. Use promote-stable.yml for stable releases."
+              exit 1
+            fi
+          elif [ "$branch" = "main" ]; then
+            if [ "$bump" = "dev" ] || { [ "$bump" = "custom" ] && [[ "$CUSTOM_VERSION" == *-* ]]; }; then
+              echo "::error::On main branch, only stable versions (patch/minor/major or non-prerelease custom) are allowed."
+              exit 1
+            fi
+          else
+            echo "::error::Unsupported release branch: $branch"
+            exit 1
+          fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          echo "bump=$bump" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout target branch (full history)
         uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ steps.target.outputs.branch }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
 
-      - if: ${{ !inputs.skip_ci_check }}
+      - name: Check for unreleased commits on scheduled dev build
+        id: changes
+        if: github.event_name == 'schedule'
+        run: |
+          last_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          if [ -z "$last_tag" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          count="$(git rev-list --count "${last_tag}..HEAD")"
+          echo "Commits since $last_tag: $count"
+          if [ "$count" -eq 0 ]; then
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: ${{ (github.event_name != 'schedule' || steps.changes.outputs.has_changes == 'true') && !inputs.skip_ci_check }}
         name: Verify CI passed on HEAD
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,9 +135,11 @@ jobs:
           exit 1
 
       - name: Bump version, commit, tag & trigger release
+        if: github.event_name != 'schedule' || steps.changes.outputs.has_changes == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          BUMP: ${{ inputs.bump }}
+          TARGET_BRANCH: ${{ steps.target.outputs.branch }}
+          BUMP: ${{ steps.target.outputs.bump }}
           CUSTOM_VERSION: ${{ inputs.custom_version }}
         run: |
           npm run check:versions
@@ -98,5 +155,51 @@ jobs:
           git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
           git commit -m "chore(release): ${NEW_TAG}"
           git tag -a "$NEW_TAG" -m "Release $NEW_TAG"
-          git push --atomic origin HEAD:refs/heads/main "refs/tags/$NEW_TAG"
-          gh workflow run release.yml --ref main -f tag="$NEW_TAG"
+          git push --atomic origin "HEAD:refs/heads/${TARGET_BRANCH}" "refs/tags/$NEW_TAG"
+          gh workflow run release.yml --ref "$TARGET_BRANCH" -f tag="$NEW_TAG"
+
+      - name: Sync main hotfix back to dev
+        if: steps.target.outputs.branch == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! git ls-remote --exit-code --heads origin dev >/dev/null 2>&1; then
+            echo "No remote dev branch yet; skipping back-sync."
+            exit 0
+          fi
+          MAIN_SHA="$(git rev-parse HEAD)"
+          git fetch origin dev
+          git checkout -B dev origin/dev
+          VERSION_FILES=(package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock)
+          if git merge --no-edit "$MAIN_SHA"; then
+            git push origin dev:refs/heads/dev
+            exit 0
+          fi
+          CONFLICTS="$(git diff --name-only --diff-filter=U)"
+          NON_VERSION=""
+          for f in $CONFLICTS; do
+            case "$f" in
+              package.json|package-lock.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/Cargo.lock) ;;
+              *) NON_VERSION="$NON_VERSION $f" ;;
+            esac
+          done
+          if [ -z "$NON_VERSION" ]; then
+            MAIN_VER="$(git show "${MAIN_SHA}:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+            DEV_VER="$(git show "origin/dev:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+            USE_SIDE="--ours"
+            if node -e 'const [a,b]=process.argv.slice(1); const p=v=>v.split("-")[0].split(".").map(Number); const pa=p(a),pb=p(b); for(let i=0;i<3;i++){if(pa[i]!==pb[i])process.exit(pa[i]>pb[i]?0:1);} process.exit(a.includes("-")&&!b.includes("-")?1:0);' "$MAIN_VER" "$DEV_VER"; then
+              USE_SIDE="--theirs"
+            fi
+            git checkout "$USE_SIDE" -- "${VERSION_FILES[@]}"
+            git add "${VERSION_FILES[@]}"
+            git commit --no-edit
+            git push origin dev:refs/heads/dev
+            exit 0
+          fi
+          git merge --abort
+          SYNC_BRANCH="chore/sync-main-to-dev-${MAIN_SHA:0:7}"
+          git checkout -b "$SYNC_BRANCH" origin/dev
+          git push -f origin "$SYNC_BRANCH"
+          gh pr create --base dev --head "$SYNC_BRANCH" \
+            --title "chore: sync main hotfix (${MAIN_SHA:0:7}) into dev" \
+            --body "Automatic merge from \`main\` had non-version conflicts in:$NON_VERSION. Please resolve and merge into \`dev\`."

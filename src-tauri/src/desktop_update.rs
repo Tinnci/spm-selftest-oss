@@ -13,16 +13,19 @@ use std::{fs::File, io::Write};
 
 use futures_util::{StreamExt, stream};
 use regex::Regex;
-use reqwest::{Client, ClientBuilder, Response, redirect::Policy};
-use serde::Serialize;
+use reqwest::{Client, ClientBuilder, Response, StatusCode, redirect::Policy};
+use semver::Version;
+use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager, Resource, ResourceId, Url, Webview};
 use tauri_plugin_updater::{Update, Updater, UpdaterExt};
 use tokio::{net::lookup_host, sync::Mutex, time::timeout};
 
 const DIRECTORY: &str = "https://github.akams.cn";
 const RELEASES: &str = "/Tinnci/spm-selftest-oss/releases";
-const MANIFEST: &str =
+const STABLE_MANIFEST: &str =
     "https://github.com/Tinnci/spm-selftest-oss/releases/latest/download/latest.json";
+const DEV_MANIFEST: &str =
+    "https://github.com/Tinnci/spm-selftest-oss/releases/download/dev-latest/latest.json";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(4);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -54,13 +57,61 @@ struct PendingUpdate {
 
 impl Resource for PendingUpdate {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    Stable,
+    Dev,
+}
+
+impl UpdateChannel {
+    fn manifest_url(self) -> &'static str {
+        match self {
+            Self::Stable => STABLE_MANIFEST,
+            Self::Dev => DEV_MANIFEST,
+        }
+    }
+
+    fn default_for_version(version: &str) -> Self {
+        if version.contains("-dev.") {
+            Self::Dev
+        } else {
+            Self::Stable
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateCheckState {
+    UpToDate,
+    UpdateAvailable,
+    AheadOfChannel,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailableUpdate {
     id: ResourceId,
     version: String,
+    channel: UpdateChannel,
+    notes: Option<String>,
     portable: bool,
     portable_replace: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckResult {
+    state: UpdateCheckState,
+    channel: UpdateChannel,
+    current_version: String,
+    latest_version: Option<String>,
+    latest_pub_date: Option<String>,
+    notes: Option<String>,
+    release_url: Option<String>,
+    promoted_equivalent: bool,
+    update: Option<AvailableUpdate>,
 }
 
 #[derive(Serialize)]
@@ -290,7 +341,10 @@ fn trusted_asset(url: &Url, version: &str) -> bool {
         && url.query().is_none()
         && url.fragment().is_none()
         && url.path().strip_prefix(&path_prefix).is_some_and(|name| {
-            !name.is_empty() && !name.contains('/') && !name.eq_ignore_ascii_case("latest.json")
+            !name.is_empty()
+                && !name.contains('/')
+                && !name.eq_ignore_ascii_case("latest.json")
+                && !name.eq_ignore_ascii_case("dev.json")
         })
 }
 
@@ -469,20 +523,8 @@ fn replace_portable_exe(exe_path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_version_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    let core = raw.split('-').next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
-        return None;
-    }
-    Some((major, minor, patch))
-}
-
 fn cleanup_old_staged_updates(root: &Path, current_version: &str) {
-    let Some(current) = parse_version_tuple(current_version) else {
+    let Ok(current) = Version::parse(current_version.trim()) else {
         return;
     };
     let Ok(entries) = fs::read_dir(root) else {
@@ -499,7 +541,7 @@ fn cleanup_old_staged_updates(root: &Path, current_version: &str) {
         let Some(ver) = name.strip_prefix('v') else {
             continue;
         };
-        if let Some(parsed) = parse_version_tuple(ver)
+        if let Ok(parsed) = Version::parse(ver)
             && parsed <= current
         {
             let _ = fs::remove_dir_all(path);
@@ -513,7 +555,87 @@ fn updates_root_dir() -> Result<PathBuf, String> {
         .map_err(|error| error.message.unwrap_or(error.code))
 }
 
-async fn probe_mirror(updater: &Updater, host: String) -> Option<(Mirror, Option<Update>)> {
+fn trusted_release_url(raw: Option<&str>) -> Option<String> {
+    let url = Url::parse(raw?.trim()).ok()?;
+    let valid = url.scheme() == "https"
+        && url.host_str() == Some("github.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (url.path() == RELEASES || url.path().starts_with(&format!("{RELEASES}/")));
+    valid.then(|| url.to_string())
+}
+
+fn is_promoted_equivalent(
+    current_version: &str,
+    current_git_sha: Option<&str>,
+    remote_version: &str,
+    promoted_from: Option<&str>,
+    promoted_from_sha: Option<&str>,
+) -> bool {
+    let current_is_dev = current_version.contains("-dev.");
+    let remote_is_dev = remote_version.contains("-dev.");
+    if !current_is_dev || remote_is_dev {
+        return false;
+    }
+    let version_match = promoted_from.is_some_and(|from| from.trim() == current_version.trim());
+    let sha_match = current_git_sha
+        .map(str::trim)
+        .filter(|sha| !sha.is_empty())
+        .is_some_and(|sha| {
+            promoted_from_sha
+                .map(str::trim)
+                .is_some_and(|from_sha| from_sha.eq_ignore_ascii_case(sha))
+        });
+    version_match || sha_match
+}
+
+fn classify_check_state(
+    has_update: bool,
+    current_version: &str,
+    latest_version: Option<&str>,
+) -> UpdateCheckState {
+    if has_update {
+        return UpdateCheckState::UpdateAvailable;
+    }
+    if let (Ok(current), Some(Ok(remote))) = (
+        Version::parse(current_version.trim()),
+        latest_version.map(|v| Version::parse(v.trim())),
+    ) && remote < current
+    {
+        return UpdateCheckState::AheadOfChannel;
+    }
+    UpdateCheckState::UpToDate
+}
+
+async fn fetch_direct_manifest(
+    channel: UpdateChannel,
+) -> Result<Option<serde_json::Value>, String> {
+    let client = http_client(Client::builder())
+        .timeout(CHECK_TIMEOUT)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .get(channel.manifest_url())
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let response = response
+        .error_for_status()
+        .map_err(|error| error.to_string())?;
+    let bytes = bounded_body(response, MAX_MANIFEST_BYTES).await?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    Ok(Some(manifest))
+}
+
+async fn probe_mirror(
+    channel: UpdateChannel,
+    host: String,
+) -> Option<(Mirror, Option<serde_json::Value>)> {
     let mirror = resolve_mirror(host).await?;
     let client = mirror
         .configure(Client::builder())
@@ -521,26 +643,49 @@ async fn probe_mirror(updater: &Updater, host: String) -> Option<(Mirror, Option
         .build()
         .ok()?;
     let response = client
-        .get(mirror.url(MANIFEST).ok()?)
+        .get(mirror.url(channel.manifest_url()).ok()?)
         .send()
         .await
-        .ok()?
-        .error_for_status()
         .ok()?;
+    if response.status() == StatusCode::NOT_FOUND && channel == UpdateChannel::Dev {
+        return Some((mirror, None));
+    }
+    let response = response.error_for_status().ok()?;
     let bytes = bounded_body(response, MAX_MANIFEST_BYTES).await.ok()?;
     let manifest = serde_json::from_slice(&bytes).ok()?;
-    let update = validate_update(updater.restore_update(manifest).ok()?).ok()?;
-    Some((mirror, update))
+    Some((mirror, Some(manifest)))
+}
+
+fn normalize_notes(body: Option<&str>) -> Option<String> {
+    body.map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn empty_check_result(channel: UpdateChannel) -> UpdateCheckResult {
+    UpdateCheckResult {
+        state: UpdateCheckState::UpToDate,
+        channel,
+        current_version: env!("CARGO_PKG_VERSION").to_owned(),
+        latest_version: None,
+        latest_pub_date: None,
+        notes: None,
+        release_url: None,
+        promoted_equivalent: false,
+        update: None,
+    }
 }
 
 fn store_update(
     webview: &Webview,
     update: Update,
+    channel: UpdateChannel,
     mirror: Option<Mirror>,
     portable: bool,
     portable_replace: bool,
 ) -> AvailableUpdate {
     let version = update.version.clone();
+    let notes = normalize_notes(update.body.as_deref());
     let id = webview.resources_table().add(PendingUpdate {
         update,
         mirror,
@@ -551,46 +696,125 @@ fn store_update(
     AvailableUpdate {
         id,
         version,
+        channel,
+        notes,
         portable,
         portable_replace,
     }
 }
 
+fn evaluate_manifest(
+    webview: &Webview,
+    updater: &Updater,
+    manifest: serde_json::Value,
+    channel: UpdateChannel,
+    mirror: Option<Mirror>,
+    portable: bool,
+    portable_replace: bool,
+) -> Result<UpdateCheckResult, String> {
+    let current_version = env!("CARGO_PKG_VERSION").to_owned();
+    let latest_version = manifest
+        .get("version")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let latest_pub_date = manifest
+        .get("pub_date")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned);
+    let notes = normalize_notes(manifest.get("notes").and_then(|v| v.as_str()));
+    let release_url = trusted_release_url(manifest.get("release_url").and_then(|v| v.as_str()));
+    let promoted_from = manifest.get("promoted_from").and_then(|v| v.as_str());
+    let promoted_from_sha = manifest.get("promoted_from_sha").and_then(|v| v.as_str());
+    let promoted_equivalent = latest_version.as_deref().is_some_and(|remote_ver| {
+        is_promoted_equivalent(
+            &current_version,
+            option_env!("SELFTEST_GIT_SHA"),
+            remote_ver,
+            promoted_from,
+            promoted_from_sha,
+        )
+    });
+
+    let restored = updater
+        .restore_update(manifest)
+        .map_err(|error| error.to_string())?;
+    let validated = validate_update(restored)?;
+    let update = validated.map(|u| {
+        let mut available = store_update(webview, u, channel, mirror, portable, portable_replace);
+        if available.notes.is_none() {
+            available.notes = notes.clone();
+        }
+        available
+    });
+    let state = classify_check_state(
+        update.is_some(),
+        &current_version,
+        latest_version.as_deref(),
+    );
+
+    Ok(UpdateCheckResult {
+        state,
+        channel,
+        current_version,
+        latest_version,
+        latest_pub_date,
+        notes,
+        release_url,
+        promoted_equivalent,
+        update,
+    })
+}
+
 async fn check_with_updater(
     webview: &Webview,
     updater: &Updater,
+    channel: UpdateChannel,
     portable: bool,
     portable_replace: bool,
-) -> Result<Option<AvailableUpdate>, String> {
-    if let Ok(Ok(update)) = timeout(CHECK_TIMEOUT, updater.check()).await
-        && let Ok(update) = validate_update(update)
-    {
-        return Ok(
-            update.map(|update| store_update(webview, update, None, portable, portable_replace))
-        );
+) -> Result<UpdateCheckResult, String> {
+    if let Ok(direct) = fetch_direct_manifest(channel).await {
+        return match direct {
+            Some(manifest) => evaluate_manifest(
+                webview,
+                updater,
+                manifest,
+                channel,
+                None,
+                portable,
+                portable_replace,
+            ),
+            None if channel == UpdateChannel::Dev => Ok(empty_check_result(channel)),
+            None => Err("the update feed is unreachable".to_owned()),
+        };
     }
 
     let candidates = mirror_candidates(None).await;
     let mut probes = stream::iter(candidates)
-        .map(|host| probe_mirror(updater, host))
+        .map(|host| probe_mirror(channel, host))
         .buffer_unordered(PROBE_CONCURRENCY);
     let mut reachable = false;
     while let Some(result) = probes.next().await {
-        if let Some((mirror, update)) = result {
-            if let Some(update) = update {
-                return Ok(Some(store_update(
+        if let Some((mirror, manifest)) = result {
+            if let Some(manifest) = manifest {
+                return evaluate_manifest(
                     webview,
-                    update,
+                    updater,
+                    manifest,
+                    channel,
                     Some(mirror),
                     portable,
                     portable_replace,
-                )));
+                );
             }
             reachable = true;
         }
     }
-    if reachable {
-        Ok(None)
+    if reachable && channel == UpdateChannel::Dev {
+        Ok(empty_check_result(channel))
     } else {
         Err("the update feed is unreachable".to_owned())
     }
@@ -606,10 +830,18 @@ fn portable_target_name() -> &'static str {
 }
 
 #[tauri::command]
-pub async fn check_desktop_update(webview: Webview) -> Result<Option<AvailableUpdate>, String> {
+pub async fn check_desktop_update(
+    webview: Webview,
+    channel: Option<UpdateChannel>,
+) -> Result<UpdateCheckResult, String> {
+    let resolved_channel =
+        channel.unwrap_or_else(|| UpdateChannel::default_for_version(env!("CARGO_PKG_VERSION")));
     if !webview.config().plugins.0.contains_key("updater") {
-        return Ok(None);
+        return Ok(empty_check_result(resolved_channel));
     }
+    let endpoint =
+        Url::parse(resolved_channel.manifest_url()).map_err(|error| error.to_string())?;
+
     if let Ok(root) = updates_root_dir() {
         cleanup_old_staged_updates(&root, env!("CARGO_PKG_VERSION"));
     }
@@ -619,23 +851,31 @@ pub async fn check_desktop_update(webview: Webview) -> Result<Option<AvailableUp
 
     #[cfg(windows)]
     if portable
-        && let Ok(portable_updater) = webview
-            .updater_builder()
+        && let Ok(builder) = webview.updater_builder().endpoints(vec![endpoint.clone()])
+        && let Ok(portable_updater) = builder
             .configure_client(http_client)
             .target(portable_target_name())
             .build()
-        && let Ok(Some(available)) =
-            check_with_updater(&webview, &portable_updater, portable, true).await
+        && let Ok(result) = check_with_updater(
+            &webview,
+            &portable_updater,
+            resolved_channel,
+            portable,
+            true,
+        )
+        .await
     {
-        return Ok(Some(available));
+        return Ok(result);
     }
 
     let updater = webview
         .updater_builder()
+        .endpoints(vec![endpoint])
+        .map_err(|error| error.to_string())?
         .configure_client(http_client)
         .build()
         .map_err(|error| error.to_string())?;
-    check_with_updater(&webview, &updater, portable, false).await
+    check_with_updater(&webview, &updater, resolved_channel, portable, false).await
 }
 
 async fn fetch_from_mirror(
@@ -941,5 +1181,105 @@ mod tests {
         assert!(!old.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_update_channel_and_prerelease_cleanup() {
+        assert_eq!(
+            UpdateChannel::default_for_version("0.1.53"),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            UpdateChannel::default_for_version("0.1.54-dev.1"),
+            UpdateChannel::Dev
+        );
+        assert_eq!(UpdateChannel::Stable.manifest_url(), STABLE_MANIFEST);
+        assert_eq!(UpdateChannel::Dev.manifest_url(), DEV_MANIFEST);
+        assert!(!trusted_asset(
+            &Url::parse("https://github.com/Tinnci/spm-selftest-oss/releases/download/v0.1.54-dev.1/dev.json").unwrap(),
+            "0.1.54-dev.1"
+        ));
+        assert!(trusted_asset(
+            &Url::parse("https://github.com/Tinnci/spm-selftest-oss/releases/download/v0.1.54-dev.1/SPM-SelfTest.exe").unwrap(),
+            "0.1.54-dev.1"
+        ));
+
+        let root = std::env::temp_dir().join(format!("spm_update_semver_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let older_stable = stage_installer_bytes(&root, "0.1.53", b"old").unwrap();
+        let current_dev = stage_installer_bytes(&root, "0.1.54-dev.1", b"cur").unwrap();
+        let newer_dev = stage_installer_bytes(&root, "0.1.54-dev.2", b"new-dev").unwrap();
+        let promoted_stable = stage_installer_bytes(&root, "0.1.54", b"stable").unwrap();
+
+        cleanup_old_staged_updates(&root, "0.1.54-dev.1");
+        assert!(!older_stable.exists());
+        assert!(!current_dev.exists());
+        assert!(newer_dev.is_file());
+        assert!(promoted_stable.is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn evaluates_promoted_equivalence_ahead_of_channel_and_release_urls() {
+        assert!(is_promoted_equivalent(
+            "0.1.54-dev.5",
+            Some("abc1234"),
+            "0.1.54",
+            Some("0.1.54-dev.5"),
+            Some("abc1234"),
+        ));
+        assert!(is_promoted_equivalent(
+            "0.1.54-dev.5",
+            Some("ABC1234"),
+            "0.1.54",
+            None,
+            Some("abc1234"),
+        ));
+        assert!(!is_promoted_equivalent(
+            "0.1.54-dev.2",
+            Some("9999999"),
+            "0.1.54",
+            Some("0.1.54-dev.5"),
+            Some("abc1234"),
+        ));
+        assert!(!is_promoted_equivalent(
+            "0.1.53",
+            Some("abc1234"),
+            "0.1.54",
+            Some("0.1.54-dev.5"),
+            Some("abc1234"),
+        ));
+        assert!(!is_promoted_equivalent(
+            "0.1.54-dev.5",
+            Some("abc1234"),
+            "0.1.54-dev.6",
+            Some("0.1.54-dev.5"),
+            Some("abc1234"),
+        ));
+
+        assert_eq!(
+            classify_check_state(true, "0.1.54-dev.5", Some("0.1.54")),
+            UpdateCheckState::UpdateAvailable
+        );
+        assert_eq!(
+            classify_check_state(false, "0.1.54-dev.5", Some("0.1.53")),
+            UpdateCheckState::AheadOfChannel
+        );
+        assert_eq!(
+            classify_check_state(false, "0.1.54", Some("0.1.54")),
+            UpdateCheckState::UpToDate
+        );
+
+        assert_eq!(
+            trusted_release_url(Some(
+                "https://github.com/Tinnci/spm-selftest-oss/releases/tag/v0.1.54"
+            )),
+            Some("https://github.com/Tinnci/spm-selftest-oss/releases/tag/v0.1.54".to_owned())
+        );
+        assert_eq!(
+            trusted_release_url(Some("https://evil.example.com/releases/tag/v0.1.54")),
+            None
+        );
     }
 }

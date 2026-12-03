@@ -104,7 +104,7 @@ if (!isCi && stagedVersionFiles.length > 0) {
       console.error(`  - ${item}`);
     }
     console.error(
-      "Releases are cut automatically by GitHub Actions: gh workflow run cut-release.yml -f bump=patch",
+      "Releases are cut automatically by GitHub Actions: gh workflow run cut-release.yml -f bump=dev (on dev) or promote-stable.yml (dev -> main)",
     );
     console.error(
       "If you genuinely need an emergency local bump, re-run with ALLOW_MANUAL_VERSION_BUMP=1.",

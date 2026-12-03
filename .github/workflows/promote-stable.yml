@@ -1,0 +1,186 @@
+name: Promote Dev to Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Source ref on dev to promote (branch, commit SHA, or vX.Y.Z-dev.N tag)"
+        required: true
+        default: "dev"
+        type: string
+      bump:
+        description: "Stable version bump type"
+        required: true
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+      skip_ci_check:
+        description: "Skip verifying CI passed on source_ref (emergency only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: promote-stable-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+  pull-requests: write
+
+jobs:
+  promote-stable:
+    name: Promote Dev Ref to Stable Main
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (full history)
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Resolve source ref
+        id: source
+        env:
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          git fetch origin --tags
+          git fetch origin dev
+          if git rev-parse --verify --quiet "origin/${SOURCE_REF}^{commit}" >/dev/null; then
+            sha="$(git rev-parse "origin/${SOURCE_REF}^{commit}")"
+          elif git rev-parse --verify --quiet "${SOURCE_REF}^{commit}" >/dev/null; then
+            sha="$(git rev-parse "${SOURCE_REF}^{commit}")"
+          else
+            echo "::error::Could not resolve source_ref: ${SOURCE_REF}"
+            exit 1
+          fi
+          echo "Resolved ${SOURCE_REF} -> ${sha}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - if: ${{ !inputs.skip_ci_check }}
+        name: Verify CI passed on source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          for attempt in $(seq 1 60); do
+            read -r status conclusion url < <(
+              gh run list --workflow ci.yml --commit "$SOURCE_SHA" --limit 1 --json status,conclusion,url \
+                | node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8"))[0]; console.log(r ? `${r.status ?? ""} ${r.conclusion ?? ""} ${r.url ?? ""}` : "missing none -")'
+            )
+            if [ "$status" = "completed" ]; then
+              if [ "$conclusion" = "success" ]; then
+                echo "CI passed on $SOURCE_SHA ($url)"
+                exit 0
+              fi
+              echo "::error::CI on $SOURCE_SHA finished with conclusion=$conclusion ($url)"
+              exit 1
+            fi
+            if [ "$status" = "missing" ] && [ "$attempt" -ge 3 ]; then
+              echo "::error::No CI run found for $SOURCE_SHA."
+              exit 1
+            fi
+            echo "Waiting for CI on $SOURCE_SHA (status=$status, attempt=$attempt/60)..."
+            sleep 10
+          done
+          echo "::error::Timed out waiting for CI on $SOURCE_SHA ($url)"
+          exit 1
+
+      - name: Merge source into main, bump stable version, tag & trigger release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          VERSION_FILES=(package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock)
+          if ! git merge --no-edit "$SOURCE_SHA"; then
+            CONFLICTS="$(git diff --name-only --diff-filter=U)"
+            NON_VERSION=""
+            for f in $CONFLICTS; do
+              case "$f" in
+                package.json|package-lock.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/Cargo.lock) ;;
+                *) NON_VERSION="$NON_VERSION $f" ;;
+              esac
+            done
+            if [ -n "$NON_VERSION" ]; then
+              echo "::error::Non-version merge conflicts merging $SOURCE_SHA into main:$NON_VERSION"
+              exit 1
+            fi
+            MAIN_VER="$(git show "HEAD:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+            SRC_VER="$(git show "${SOURCE_SHA}:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+            USE_SIDE="--ours"
+            if node -e 'const [a,b]=process.argv.slice(1); const p=v=>v.split("-")[0].split(".").map(Number); const pa=p(a),pb=p(b); for(let i=0;i<3;i++){if(pa[i]!==pb[i])process.exit(pa[i]>pb[i]?0:1);} process.exit(a.includes("-")&&!b.includes("-")?1:0);' "$SRC_VER" "$MAIN_VER"; then
+              USE_SIDE="--theirs"
+            fi
+            git checkout "$USE_SIDE" -- "${VERSION_FILES[@]}"
+            git add "${VERSION_FILES[@]}"
+            git commit --no-edit
+          fi
+
+          npm run check:versions
+          NEW_VER="$(node scripts/bump-release.mjs "$BUMP")"
+          npm run check:versions
+          NEW_TAG="v${NEW_VER}"
+          if git show-ref --verify --quiet "refs/tags/$NEW_TAG"; then
+            echo "::error::Tag $NEW_TAG already exists."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "${VERSION_FILES[@]}"
+          git commit -m "chore(release): ${NEW_TAG}"
+          TAG_MSG="Release ${NEW_TAG}"
+          if git diff --quiet "$SOURCE_SHA" HEAD -- . ':!package.json' ':!package-lock.json' ':!src-tauri/tauri.conf.json' ':!src-tauri/Cargo.toml' ':!src-tauri/Cargo.lock'; then
+            SRC_VER="$(git show "${SOURCE_SHA}:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+            SRC_SHORT_SHA="$(git rev-parse --short=7 "$SOURCE_SHA")"
+            TAG_MSG="${TAG_MSG}
+
+          Promoted-From-Version: ${SRC_VER}
+          Promoted-From-Sha: ${SRC_SHORT_SHA}"
+          fi
+          git tag -a "$NEW_TAG" -m "$TAG_MSG"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/$NEW_TAG"
+          gh workflow run release.yml --ref main -f tag="$NEW_TAG"
+
+      - name: Sync main back to dev
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MAIN_SHA="$(git rev-parse HEAD)"
+          git fetch origin dev
+          git checkout -B dev origin/dev
+          VERSION_FILES=(package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock)
+          if git merge --no-edit "$MAIN_SHA"; then
+            git push origin dev:refs/heads/dev
+            exit 0
+          fi
+          CONFLICTS="$(git diff --name-only --diff-filter=U)"
+          NON_VERSION=""
+          for f in $CONFLICTS; do
+            case "$f" in
+              package.json|package-lock.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/Cargo.lock) ;;
+              *) NON_VERSION="$NON_VERSION $f" ;;
+            esac
+          done
+          if [ -z "$NON_VERSION" ]; then
+            git checkout --theirs -- "${VERSION_FILES[@]}"
+            git add "${VERSION_FILES[@]}"
+            git commit --no-edit
+            git push origin dev:refs/heads/dev
+            exit 0
+          fi
+          git merge --abort
+          SYNC_BRANCH="chore/sync-main-to-dev-${MAIN_SHA:0:7}"
+          git checkout -b "$SYNC_BRANCH" origin/dev
+          git push -f origin "$SYNC_BRANCH"
+          gh pr create --base dev --head "$SYNC_BRANCH" \
+            --title "chore: sync promoted stable (${MAIN_SHA:0:7}) into dev" \
+            --body "Automatic merge from \`main\` had non-version conflicts in:$NON_VERSION. Please resolve and merge into \`dev\`."

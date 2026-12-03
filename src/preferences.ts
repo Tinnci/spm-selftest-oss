@@ -61,6 +61,8 @@ export const DEFAULT_XLSX: XlsxPreferences = {
   ],
 };
 
+export type UpdateChannel = "stable" | "dev";
+
 export type AppPreferences = {
   railCollapsed: boolean;
   guideDismissed: boolean;
@@ -71,6 +73,7 @@ export type AppPreferences = {
   diffChangedOnly: boolean;
   sidebarDensity: "comfortable" | "compact";
   perfMode: HostPerfModePref;
+  updateChannel: UpdateChannel | null;
 };
 
 const DEFAULT: AppPreferences = {
@@ -83,7 +86,35 @@ const DEFAULT: AppPreferences = {
   diffChangedOnly: false,
   sidebarDensity: "comfortable",
   perfMode: "auto",
+  updateChannel: null,
 };
+
+export function resolveUpdateChannel(
+  preference: UpdateChannel | null | undefined,
+  appVersion: string,
+): UpdateChannel {
+  if (preference === "stable" || preference === "dev") {
+    return preference;
+  }
+  return appVersion.includes("-dev.") ? "dev" : "stable";
+}
+
+export type AppBuildInfo = {
+  version: string;
+  isDevBuild: boolean;
+  gitBuild: string | null;
+};
+
+export function parseAppBuildInfo(rawVersion: string): AppBuildInfo {
+  const match = rawVersion.trim().match(/^([^\s(]+)(?:\s*\(([^)]+)\))?$/);
+  const version = match?.[1] ?? rawVersion.trim();
+  const gitBuild = match?.[2]?.trim() || null;
+  return {
+    version,
+    isDevBuild: version.includes("-dev."),
+    gitBuild,
+  };
+}
 
 function readOrder<T extends string>(
   stored: OrderedField<T>[] | undefined,
@@ -133,6 +164,10 @@ export function readPreferences(): AppPreferences {
         parsed.perfMode === "low" || parsed.perfMode === "normal"
           ? parsed.perfMode
           : "auto",
+      updateChannel:
+        parsed.updateChannel === "stable" || parsed.updateChannel === "dev"
+          ? parsed.updateChannel
+          : null,
     };
   } catch {
     return DEFAULT;

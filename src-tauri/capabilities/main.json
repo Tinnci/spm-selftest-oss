@@ -79,7 +79,10 @@
     "opener:allow-reveal-item-in-dir",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://github.com/Tinnci/spm-selftest-oss" }]
+      "allow": [
+        { "url": "https://github.com/Tinnci/spm-selftest-oss" },
+        { "url": "https://github.com/Tinnci/spm-selftest-oss/releases*" }
+      ]
     },
     "process:allow-restart",
     "allow-check-desktop-update",

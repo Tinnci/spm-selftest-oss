@@ -209,6 +209,46 @@ test("release bump updates manifests and both lockfiles", (t) => {
   assert.equal(lock.packages[""].version, stable.stdout.trim());
 });
 
+test("bump-release supports dev channel prerelease sequence and stable promotion", (t) => {
+  const dir = tempDir(t);
+  mkdirSync(join(dir, "src-tauri"), { recursive: true });
+  const files = [
+    "package.json",
+    "package-lock.json",
+    "src-tauri/tauri.conf.json",
+    "src-tauri/Cargo.toml",
+    "src-tauri/Cargo.lock",
+  ];
+  for (const file of files) {
+    copyFileSync(new URL(`../${file}`, import.meta.url), join(dir, file));
+  }
+
+  const base = JSON.parse(
+    readFileSync(join(dir, "package.json"), "utf8"),
+  ).version;
+  const [major, minor, patch] = base.split(/[.-]/).map(Number);
+  const expectedDev1 = `${major}.${minor}.${patch + 1}-dev.1`;
+  const expectedDev2 = `${major}.${minor}.${patch + 1}-dev.2`;
+  const expectedStable = `${major}.${minor}.${patch + 1}`;
+  const expectedNextDev = `${major}.${minor}.${patch + 2}-dev.1`;
+
+  const dev1 = run(dir, "bump-release.mjs", "dev");
+  assert.equal(dev1.status, 0, dev1.stderr);
+  assert.equal(dev1.stdout.trim(), expectedDev1);
+
+  const dev2 = run(dir, "bump-release.mjs", "dev");
+  assert.equal(dev2.status, 0, dev2.stderr);
+  assert.equal(dev2.stdout.trim(), expectedDev2);
+
+  const promoted = run(dir, "bump-release.mjs", "patch");
+  assert.equal(promoted.status, 0, promoted.stderr);
+  assert.equal(promoted.stdout.trim(), expectedStable);
+
+  const nextDev = run(dir, "bump-release.mjs", "dev");
+  assert.equal(nextDev.status, 0, nextDev.stderr);
+  assert.equal(nextDev.stdout.trim(), expectedNextDev);
+});
+
 test("manifest keeps updater keys and requires signed binaries for all architectures", (t) => {
   const dir = tempDir(t);
   const assetNames = [
@@ -523,4 +563,120 @@ test("release installer bundles spm-selftest-cli and opt-in agent skill hook", (
   const tauriActionIdx = workflow.indexOf("tauri-apps/tauri-action");
   assert.ok(stageIdx > 0);
   assert.ok(tauriActionIdx > stageIdx);
+});
+
+test("dual-channel workflows keep dev, promote-stable, and dev-latest pointer wired", () => {
+  const readWorkflow = (name) =>
+    readFileSync(
+      new URL(`../.github/workflows/${name}`, import.meta.url),
+      "utf8",
+    );
+
+  const ci = readWorkflow("ci.yml");
+  assert.match(ci, /branches:\s*\[main,\s*dev\]/);
+
+  const cut = readWorkflow("cut-release.yml");
+  assert.match(cut, /-\s*dev/);
+  assert.match(cut, /refs\/heads\/dev/);
+  assert.match(cut, /ENABLE_NIGHTLY_DEV_RELEASE/);
+
+  const promote = readWorkflow("promote-stable.yml");
+  assert.match(promote, /source_ref:/);
+  assert.match(promote, /chore\(release\):/);
+  assert.match(promote, /release\.yml --ref main/);
+
+  const release = readWorkflow("release.yml");
+  assert.match(release, /previous_tag_name/);
+  assert.match(release, /gh release upload dev-latest/);
+  assert.match(release, /generate-release-notes\.mjs/);
+  assert.match(release, /--promoted-from/);
+});
+
+test("release notes generator filters release noise and prepare-update-manifest embeds metadata", async (t) => {
+  const { buildReleaseNotes } = await import("./generate-release-notes.mjs");
+  const built = buildReleaseNotes({
+    targetTag: "v0.1.54",
+    previousTag: "v0.1.53",
+    githubNotes:
+      "## Features\n- Added channels (#42)\n\n## New Contributors\n* @bot\n\n**Full Changelog**: https://example.com/compare",
+    commits: [
+      { subject: "chore(release): v0.1.54-dev.1", hash: "1111111" },
+      { subject: "chore(sync): merge main into dev", hash: "2222222" },
+      { subject: "feat: dual channel (#42)", hash: "3333333" },
+      { subject: "fix: guard pac verify", hash: "4444444" },
+      { subject: "perf: stream xlsx", hash: "5555555" },
+    ],
+  });
+  assert.doesNotMatch(built, /chore\(release\)/);
+  assert.doesNotMatch(built, /chore\(sync\)/);
+  assert.doesNotMatch(built, /New Contributors/);
+  assert.doesNotMatch(built, /Full Changelog/);
+  assert.equal((built.match(/#42/g) ?? []).length, 1);
+  assert.match(built, /### Fixes\n- guard pac verify \(4444444\)/);
+  assert.match(built, /### Performance\n- stream xlsx \(5555555\)/);
+
+  const dir = tempDir(t);
+  const assetNames = [
+    "SPM.Self-Test_0.1.5_amd64.AppImage",
+    "SPM.Self-Test_0.1.5_x64-setup.exe",
+    "SPM.Self-Test_0.1.5_arm64-setup.exe",
+  ];
+  const assets = assetNames.flatMap((name) => {
+    const signature = `${name}.sig`;
+    writeFileSync(join(dir, signature), `signature for ${name}\n`);
+    return [name, signature];
+  });
+  for (const platform of ["windows-x86_64", "windows-aarch64"]) {
+    for (const extension of ["exe", "exe.sig", "zip", "sha256"]) {
+      const portableName = `SPM-SelfTest-0.1.5-${platform}.${extension}`;
+      if (extension === "exe.sig") {
+        writeFileSync(join(dir, portableName), `signature for ${platform}\n`);
+      }
+      assets.push(portableName);
+    }
+  }
+  const manifestPath = join(dir, "latest.json");
+  const assetsPath = join(dir, "assets.json");
+  const notesPath = join(dir, "notes.md");
+  writeFileSync(
+    assetsPath,
+    JSON.stringify(
+      assets.map((name) => ({ name, state: "uploaded", size: 100 })),
+    ),
+  );
+  writeFileSync(
+    notesPath,
+    `### Features\n- ${"x".repeat(12500)}\n\n**Full Changelog**: https://example.com`,
+  );
+
+  const res = run(
+    dir,
+    "prepare-update-manifest.mjs",
+    manifestPath,
+    assetsPath,
+    "owner/repo",
+    "v0.1.5",
+    "--notes-file",
+    notesPath,
+    "--git-sha",
+    "def5678",
+    "--git-rev",
+    "312",
+    "--promoted-from",
+    "0.1.5-dev.5",
+    "--promoted-from-sha",
+    "abc1234",
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  assert.equal(
+    manifest.release_url,
+    "https://github.com/owner/repo/releases/tag/v0.1.5",
+  );
+  assert.equal(manifest.git_sha, "def5678");
+  assert.equal(manifest.git_rev, "312");
+  assert.equal(manifest.promoted_from, "0.1.5-dev.5");
+  assert.equal(manifest.promoted_from_sha, "abc1234");
+  assert.ok(manifest.notes.length <= 12000);
+  assert.doesNotMatch(manifest.notes, /Full Changelog/);
 });

@@ -40,15 +40,22 @@ import {
   importSelfTestBackup,
   selfTestStorage,
 } from "./api/self_test";
-import { openRepository, revealPath, SOURCE_REPOSITORY } from "./api/shell";
+import {
+  openReleases,
+  openRepository,
+  revealPath,
+  SOURCE_REPOSITORY,
+} from "./api/shell";
 import { desktop, formatErrorMessage } from "./api/transport";
 import { t, type Language, type LanguagePreference } from "./i18n";
 import { compactPath } from "./selftest/flash-i18n";
 import { formatBackupImportMessage } from "./selftest/report";
 import type { Theme } from "./theme";
 import {
+  parseAppBuildInfo,
   RECORD_TAGS,
   type RecordTagVisibility,
+  type UpdateChannel,
   type XlsxPreferences,
   type savePreferences,
 } from "./preferences";
@@ -69,6 +76,8 @@ export function SettingsDialog({
   perfMode = "auto",
   perfTier = "normal",
   perfProfile = null,
+  updateChannel = "stable",
+  onUpdateChannel,
   onPreferencesChange,
   onBackupImported,
   onOpenDirectFlash,
@@ -88,6 +97,8 @@ export function SettingsDialog({
   perfMode?: HostPerfModePref;
   perfTier?: HostPerfTier;
   perfProfile?: HostPerfProfile | null;
+  updateChannel?: UpdateChannel;
+  onUpdateChannel?: (channel: UpdateChannel) => void;
   onPreferencesChange: typeof savePreferences;
   onBackupImported?: () => void;
   onOpenDirectFlash?: (initialPath?: string, autoStart?: boolean) => void;
@@ -207,6 +218,8 @@ export function SettingsDialog({
               update={update}
               collecting={collecting}
               version={version}
+              channel={updateChannel}
+              onChannelChange={onUpdateChannel}
             />
           ) : null}
 
@@ -517,15 +530,54 @@ export function SettingsDialog({
             ) : null}
 
             <SettingsGroup title={t("settings.about")}>
+              {(() => {
+                const buildInfo = parseAppBuildInfo(version);
+                const channelLabel = t(
+                  buildInfo.isDevBuild
+                    ? "settings.update.channelDev"
+                    : "settings.update.channelStable",
+                );
+                return (
+                  <div className="settings-row">
+                    <span>{t("settings.version")}</span>
+                    <span className="settings-version">
+                      {buildInfo.version
+                        ? `v${buildInfo.version.replace(/^v/i, "")} · ${channelLabel}`
+                        : "—"}
+                      {buildInfo.gitBuild ? (
+                        <span className="quiet"> · {buildInfo.gitBuild}</span>
+                      ) : null}
+                    </span>
+                  </div>
+                );
+              })()}
               <div className="settings-row">
-                <span>{t("settings.version")}</span>
+                <span>{t("settings.update.aboutChannel")}</span>
                 <span className="settings-version">
-                  {version || "—"} · {t("app.name")}
+                  {t(
+                    updateChannel === "dev"
+                      ? "settings.update.channelDev"
+                      : "settings.update.channelStable",
+                  )}
                 </span>
               </div>
               <div className="settings-row">
                 <span>{t("settings.openSource")}</span>
                 <div className="settings-actions">
+                  <a
+                    className="settings-project-link"
+                    href={`${SOURCE_REPOSITORY}/releases`}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={(event) => {
+                      if (!desktop()) return;
+                      event.preventDefault();
+                      void openReleases().catch(() => {});
+                    }}
+                  >
+                    {t("settings.update.changelogLink")}
+                    <ExternalLink aria-hidden="true" size={13} />
+                  </a>
                   <a
                     className="settings-project-link"
                     href={SOURCE_REPOSITORY}

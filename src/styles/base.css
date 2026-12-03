@@ -897,6 +897,65 @@ h1 {
 .settings-update-status {
   font-size: 12px;
 }
+.settings-update-channel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.settings-update-notes {
+  display: grid;
+  gap: 4px;
+}
+.settings-update-notes-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.settings-update-notes-body {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 160px;
+  overflow: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.settings-update-notes-heading {
+  font-weight: 600;
+  margin-top: 2px;
+}
+.settings-update-notes-bullet {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.settings-update-notes-line {
+  margin: 0;
+}
+.settings-update-inline-code {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--muted);
+}
+.settings-update-notes-toggle {
+  justify-self: start;
+}
+.settings-update-whats-new > summary {
+  cursor: pointer;
+}
+.appbar-dev-badge {
+  margin-left: 6px;
+}
 .settings-group {
   min-width: 0;
   border: 1px solid var(--line);

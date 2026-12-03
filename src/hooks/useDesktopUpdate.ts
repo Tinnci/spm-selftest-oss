@@ -2,12 +2,30 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
+import type { UpdateChannel } from "@/preferences";
+
+export type UpdateCheckState =
+  "upToDate" | "updateAvailable" | "aheadOfChannel";
 
 type Update = {
   id: number;
   version: string;
+  channel?: UpdateChannel;
+  notes?: string | null;
   portable?: boolean;
   portableReplace?: boolean;
+};
+
+type UpdateCheckResult = {
+  state: UpdateCheckState;
+  channel: UpdateChannel;
+  currentVersion: string;
+  latestVersion?: string | null;
+  latestPubDate?: string | null;
+  notes?: string | null;
+  releaseUrl?: string | null;
+  promotedEquivalent?: boolean;
+  update?: Update | null;
 };
 
 export type UpdateProgress = {
@@ -33,13 +51,20 @@ type UpdateStatus =
   | "installFailed"
   | "restartRequired";
 
-export function useDesktopUpdate() {
+export function useDesktopUpdate(channel: UpdateChannel = "stable") {
   const enabled = import.meta.env.PROD && isTauri();
   const [status, setStatus] = useState<UpdateStatus>("idle");
+  const [checkState, setCheckState] = useState<UpdateCheckState | null>(null);
   const [update, setUpdate] = useState<Update | null>(null);
+  const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  const [latestPubDate, setLatestPubDate] = useState<string | null>(null);
+  const [notes, setNotes] = useState<string | null>(null);
+  const [releaseUrl, setReleaseUrl] = useState<string | null>(null);
+  const [promotedEquivalent, setPromotedEquivalent] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [installerPath, setInstallerPath] = useState<string | null>(null);
-  const busy = useRef(false);
+  const installing = useRef(false);
+  const checkSeqRef = useRef(0);
 
   useEffect(() => {
     if (!enabled) return;
@@ -65,30 +90,68 @@ export function useDesktopUpdate() {
     };
   }, [enabled]);
 
-  const checkForUpdate = useCallback(async () => {
-    if (!enabled || busy.current) return;
-    busy.current = true;
-    setStatus("checking");
-    try {
-      const available = await invoke<Update | null>("check_desktop_update");
-      setUpdate(available);
-      setInstallerPath(null);
-      setProgress(null);
-      setStatus(available ? "idle" : "current");
-    } catch {
-      setStatus("checkFailed");
-    } finally {
-      busy.current = false;
-    }
-  }, [enabled]);
+  const checkForUpdate = useCallback(
+    async (overrideChannel?: UpdateChannel) => {
+      if (!enabled || installing.current) return;
+      const targetChannel = overrideChannel ?? channel;
+      const seq = ++checkSeqRef.current;
+      setStatus("checking");
+      try {
+        const raw = await invoke<UpdateCheckResult | Update | null>(
+          "check_desktop_update",
+          {
+            channel: targetChannel,
+          },
+        );
+        if (seq !== checkSeqRef.current) return;
+        const normalized: UpdateCheckResult =
+          raw && "state" in raw
+            ? raw
+            : {
+                state: raw ? "updateAvailable" : "upToDate",
+                channel: targetChannel,
+                currentVersion: "",
+                latestVersion: raw?.version ?? null,
+                notes: raw?.notes ?? null,
+                promotedEquivalent: false,
+                update: raw ?? null,
+              };
+        const available = normalized.update ?? null;
+        setUpdate(available);
+        setCheckState(normalized.state);
+        setLatestVersion(
+          normalized.latestVersion ?? available?.version ?? null,
+        );
+        setLatestPubDate(normalized.latestPubDate ?? null);
+        setNotes(normalized.notes ?? available?.notes ?? null);
+        setReleaseUrl(normalized.releaseUrl ?? null);
+        setPromotedEquivalent(Boolean(normalized.promotedEquivalent));
+        setInstallerPath(null);
+        setProgress(null);
+        setStatus(available ? "idle" : "current");
+      } catch {
+        if (seq !== checkSeqRef.current) return;
+        setUpdate(null);
+        setCheckState(null);
+        setLatestVersion(null);
+        setLatestPubDate(null);
+        setNotes(null);
+        setReleaseUrl(null);
+        setPromotedEquivalent(false);
+        setStatus("checkFailed");
+      }
+    },
+    [enabled, channel],
+  );
 
   useEffect(() => {
     void checkForUpdate();
   }, [checkForUpdate]);
 
   const install = async () => {
-    if (!update || busy.current) return;
-    busy.current = true;
+    if (!update || installing.current) return;
+    installing.current = true;
+    checkSeqRef.current += 1;
     setProgress(null);
     setStatus("installing");
     try {
@@ -108,14 +171,22 @@ export function useDesktopUpdate() {
       setProgress(null);
       setStatus("installFailed");
     } finally {
-      busy.current = false;
+      installing.current = false;
     }
   };
 
   return {
     enabled,
     status,
+    checkState,
+    channel,
     availableVersion: update?.version,
+    availableChannel: update?.channel,
+    latestVersion,
+    latestPubDate,
+    notes,
+    releaseUrl,
+    promotedEquivalent,
     portable: Boolean(update?.portable),
     portableReplace: Boolean(update?.portableReplace),
     progress,
