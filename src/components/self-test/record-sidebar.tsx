@@ -258,7 +258,11 @@ export function RecordSidebar({
           </Button>
         </div>
         {hasFilters ? (
-          <div className="selftest-active-filters" role="region">
+          <div
+            className="selftest-active-filters"
+            role="region"
+            aria-label={t("selftest.activeFiltersRegion")}
+          >
             {activeFilters.map((filter) => (
               <button
                 key={filter.key}
@@ -407,7 +411,11 @@ export function RecordSidebar({
           </div>
         ) : null}
         {selectedIds.length ? (
-          <div className="selftest-bulk" role="region">
+          <div
+            className="selftest-bulk"
+            role="region"
+            aria-label={t("selftest.bulkActionsRegion")}
+          >
             <div className="selftest-bulk-head">
               <strong>
                 {t("selftest.bulkSelected", {
@@ -522,7 +530,7 @@ export function RecordSidebar({
                               shiftKeyRef.current = false;
                               toggleSelected(rec.id, shift);
                             }}
-                            aria-label={t("selftest.selectRecordCheckbox")}
+                            aria-label={`${t("selftest.selectRecordCheckbox")}: ${rec.name || rec.model_code || rec.model}`}
                           />
                         </span>
                         <button
@@ -592,21 +600,6 @@ export function RecordSidebar({
                                     : ""}
                               </Badge>
                             ) : null}
-                            {sidebarDensity !== "compact" &&
-                            recordTags.soc &&
-                            rec.soc_vendor &&
-                            rec.soc_vendor !== "Unknown" &&
-                            rec.soc_vendor !== "(not set)" ? (
-                              <Badge
-                                variant="outline"
-                                className="selftest-badge-soc"
-                              >
-                                {rec.soc_vendor}
-                                {rec.soc_model && rec.soc_model !== "(not set)"
-                                  ? ` · ${rec.soc_model}`
-                                  : ""}
-                              </Badge>
-                            ) : null}
                             {recordTags.verdict ? (
                               <Badge
                                 variant={
@@ -618,15 +611,6 @@ export function RecordSidebar({
                                 }
                               >
                                 {t(`selftest.verdict.${rec.verdict}`)}
-                              </Badge>
-                            ) : null}
-                            {sidebarDensity !== "compact" &&
-                            recordTags.android ? (
-                              <Badge
-                                variant="outline"
-                                className="selftest-badge-android"
-                              >
-                                Android {rec.android}
                               </Badge>
                             ) : null}
                             {recordTags.review ? (
@@ -649,6 +633,30 @@ export function RecordSidebar({
                               </Badge>
                             ) : null}
                           </div>
+                          {sidebarDensity !== "compact" &&
+                          ((recordTags.soc &&
+                            rec.soc_vendor &&
+                            rec.soc_vendor !== "Unknown" &&
+                            rec.soc_vendor !== "(not set)") ||
+                            (recordTags.android && rec.android)) ? (
+                            <div className="selftest-record-hw">
+                              {recordTags.soc &&
+                              rec.soc_vendor &&
+                              rec.soc_vendor !== "Unknown" &&
+                              rec.soc_vendor !== "(not set)" ? (
+                                <span>
+                                  {rec.soc_vendor}
+                                  {rec.soc_model &&
+                                  rec.soc_model !== "(not set)"
+                                    ? ` · ${rec.soc_model}`
+                                    : ""}
+                                </span>
+                              ) : null}
+                              {recordTags.android && rec.android ? (
+                                <span>Android {rec.android}</span>
+                              ) : null}
+                            </div>
+                          ) : null}
                           {sidebarDensity !== "compact" &&
                           recordTags.tags &&
                           rec.tags.length ? (

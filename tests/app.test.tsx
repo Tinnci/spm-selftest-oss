@@ -376,11 +376,11 @@ describe("App shell", () => {
     await user.click(screen.getByText("Excel export"));
     expect(
       (
-        await screen.findByRole<HTMLInputElement>("checkbox", {
+        await screen.findByRole("checkbox", {
           name: "Chipset",
         })
-      ).checked,
-    ).toBe(false);
+      ).getAttribute("aria-checked"),
+    ).toBe("false");
     expect(
       screen.getByRole<HTMLInputElement>("textbox", { name: "GMS & Baseline" })
         .value,

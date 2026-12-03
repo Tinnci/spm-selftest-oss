@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   Pin,
   Trash2,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -256,6 +257,8 @@ export function SelfTestPage({
   };
   const [listFilter, setListFilter] = useState("");
   const [loadingRecords, setLoadingRecords] = useState(true);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [dismissedCollectionError, setDismissedCollectionError] = useState("");
   const [pendingDelete, setPendingDelete] = useState<{
     ids: string[];
     label: string;
@@ -321,6 +324,7 @@ export function SelfTestPage({
     setDetail(
       rec ? { ...rec, checks: rec.checks ?? [], tags: rec.tags ?? [] } : null,
     );
+    setLiveLauncher(null);
     resetMetaFields(rec, true);
     setCompareId(
       rec?.baseline_id && rec.baseline_id !== rec.id ? rec.baseline_id : "",
@@ -438,7 +442,7 @@ export function SelfTestPage({
     if (captureRequest.note) {
       collection.setDraft((current) => ({
         ...current,
-        note: `Flashed: ${captureRequest.note}`,
+        note: t("selftest.flashedNote", { note: captureRequest.note }),
       }));
     }
     collection.onOpenChange(true);
@@ -504,16 +508,19 @@ export function SelfTestPage({
     setExportedPath("");
     setListFilter("");
     if (compareId === id) setCompareId("");
+    setLoadingDetail(true);
     try {
       const rec = await selfTestGet(id);
       applyDetail(rec);
-      if (window.innerWidth <= 1040) {
+      if (window.innerWidth <= 620) {
         document
           .querySelector(".selftest-detail")
           ?.scrollIntoView?.({ block: "start", behavior: "smooth" });
       }
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      setLoadingDetail(false);
     }
   };
 
@@ -527,16 +534,23 @@ export function SelfTestPage({
 
   const handleSwapDiff = async () => {
     if (!detail || !compareId || compareId === detail.id) return;
+    if (metaDirty) {
+      setPendingSwitch(compareId);
+      return;
+    }
     const prevTarget = detail.id;
     const nextTarget = compareId;
     setCompareId(prevTarget);
     setSelectedId(nextTarget);
+    setLoadingDetail(true);
     try {
       const rec = await selfTestGet(nextTarget);
       applyDetail(rec);
       setCompareId(prevTarget);
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      setLoadingDetail(false);
     }
   };
 
@@ -692,7 +706,11 @@ export function SelfTestPage({
 
   const compareSelected = async () => {
     if (selectedIds.length !== 2) return;
-    await handleSelectRecord(selectedIds[0]);
+    if (detail && selectedIds[0] !== detail.id && metaDirty) {
+      setPendingSwitch(selectedIds[0]);
+      return;
+    }
+    await openRecord(selectedIds[0]);
     setCompareId(selectedIds[1]);
     selectDetailTab("diff");
   };
@@ -1033,6 +1051,12 @@ export function SelfTestPage({
         </div>
       ) : (
         <>
+          {loadingDetail ? (
+            <p className="quiet selftest-detail-loading" role="status">
+              <Spinner aria-hidden="true" />
+              {t("selftest.loadingDetail")}
+            </p>
+          ) : null}
           <RecordDetailHeader
             detail={detail}
             detailPlan={detailPlan}
@@ -1106,7 +1130,7 @@ export function SelfTestPage({
                 const highlighted =
                   fieldTarget?.key === key &&
                   fieldTarget.recordId === detail.id;
-                const value = detail.fields[key] ?? "(not set)";
+                const value = detail.fields[key] ?? t("selftest.notSet");
                 const countdown =
                   key === "patch"
                     ? patchCountdown(
@@ -1218,10 +1242,29 @@ export function SelfTestPage({
               </p>
             ) : null}
 
-            {error || (collection.error && !collection.open) ? (
-              <p role="alert" className="cal-region-error">
-                {error || collection.error}
-              </p>
+            {error ||
+            (collection.error &&
+              !collection.open &&
+              collection.error !== dismissedCollectionError) ? (
+              <div
+                role="alert"
+                className="cal-region-error selftest-error-banner"
+              >
+                <span>{error || collection.error}</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("selftest.dismissError")}
+                  onClick={() => {
+                    if (error) setError("");
+                    else if (collection.error)
+                      setDismissedCollectionError(collection.error);
+                  }}
+                >
+                  <X aria-hidden="true" />
+                </Button>
+              </div>
             ) : null}
           </>
         }

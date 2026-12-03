@@ -56,7 +56,8 @@ describe("useCopyWithToast", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
-    expect(await screen.findByText("复制失败")).toBeTruthy();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("复制失败");
   });
 
   it("morphs KeyValueList copy button into copied state", async () => {

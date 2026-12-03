@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Accordion } from "@base-ui/react/accordion";
 import { Toggle } from "@base-ui/react/toggle";
 import { ToggleGroup } from "@base-ui/react/toggle-group";
@@ -49,6 +49,39 @@ function stateTone(item: ReviewItem): string {
   return "selftest-tone-pass";
 }
 
+function levelLabel(level: string): string {
+  if (level === "error" || level === "warn" || level === "pass") {
+    return t(`selftest.checkStatus.${level}`);
+  }
+  return t("selftest.review.levelInfo");
+}
+
+function reviewSnapshot(
+  decisions: Record<string, LocalReviewDecision>,
+  artifact: ArtifactRef,
+): string {
+  const ordered = Object.keys(decisions)
+    .sort()
+    .map((key) => [
+      key,
+      decisions[key]?.state ?? "",
+      decisions[key]?.note ?? "",
+    ]);
+  return JSON.stringify({
+    decisions: ordered,
+    artifact: {
+      path: artifact.path,
+      sha256: artifact.sha256,
+      note: artifact.note,
+    },
+  });
+}
+
+type InvalidTarget =
+  | { type: "artifact" }
+  | { type: "item"; id: string }
+  | { type: "waive"; id: string };
+
 export function ReviewDialog({
   open,
   record,
@@ -72,15 +105,28 @@ export function ReviewDialog({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [initialSnapshot, setInitialSnapshot] = useState("");
+  const [pendingDiscard, setPendingDiscard] = useState<
+    "close" | "refresh" | null
+  >(null);
+  const [invalidTarget, setInvalidTarget] = useState<InvalidTarget | null>(
+    null,
+  );
+  const artifactPathRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
+    setInvalidTarget(null);
     try {
       const next = await selfTestReviewPlan(record.id, baselineId);
+      const nextDecisions = localDecisions(next);
+      const nextArtifact = next.artifacts.vendor_boot_debug ?? emptyArtifact();
       setPlan(next);
-      setDecisions(localDecisions(next));
-      setArtifact(next.artifacts.vendor_boot_debug ?? emptyArtifact());
+      setDecisions(nextDecisions);
+      setArtifact(nextArtifact);
+      setInitialSnapshot(reviewSnapshot(nextDecisions, nextArtifact));
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -96,9 +142,13 @@ export function ReviewDialog({
     if (!open) {
       setConfirmOpen(false);
       setSaving(false);
+      setPendingDiscard(null);
+      setInvalidTarget(null);
     }
   }, [open]);
 
+  const dirty =
+    Boolean(plan) && reviewSnapshot(decisions, artifact) !== initialSnapshot;
   const progress = reviewProgress(plan, decisions);
   const groups = plan ? groupReviewItems(plan.items) : [];
   const backupCheck = plan
@@ -110,6 +160,9 @@ export function ReviewDialog({
       ...prev,
       [id]: { state, note: prev[id]?.note ?? "" },
     }));
+    setInvalidTarget((prev) =>
+      prev && prev.type !== "artifact" && prev.id === id ? null : prev,
+    );
   };
 
   const setNote = (id: string, note: string) => {
@@ -117,6 +170,9 @@ export function ReviewDialog({
       ...prev,
       [id]: { state: prev[id]?.state ?? "", note },
     }));
+    setInvalidTarget((prev) =>
+      prev?.type === "waive" && prev.id === id ? null : prev,
+    );
   };
 
   const resetArtifactDecision = () => {
@@ -142,35 +198,98 @@ export function ReviewDialog({
       }
       return next;
     });
+    setInvalidTarget(null);
   };
 
-  const validate = (): string => {
-    if (!plan) return t("selftest.review.notLoaded");
+  const validate = (): { message: string; target: InvalidTarget | null } => {
+    if (!plan) return { message: t("selftest.review.notLoaded"), target: null };
     if (plan.vendor_boot_required && !artifact.path.trim()) {
-      return t("selftest.review.artifactRequired");
+      return {
+        message: t("selftest.review.artifactRequired"),
+        target: { type: "artifact" },
+      };
     }
     for (const item of plan.items) {
       const decision = decisions[item.id];
       if (!decision?.state) {
         if (item.required) {
-          return t("selftest.review.incomplete", { count: progress.pending });
+          return {
+            message: t("selftest.review.incomplete", {
+              count: progress.pending,
+            }),
+            target: { type: "item", id: item.id },
+          };
         }
         continue;
       }
       if (decision.state === "waived" && !decision.note.trim()) {
-        return t("selftest.review.waiveNoteRequired");
+        return {
+          message: t("selftest.review.waiveNoteRequired"),
+          target: { type: "waive", id: item.id },
+        };
       }
     }
-    return "";
+    return { message: "", target: null };
+  };
+
+  const focusInvalid = (target: InvalidTarget | null) => {
+    if (!target) return;
+    if (target.type === "artifact") {
+      artifactPathRef.current?.scrollIntoView?.({ block: "center" });
+      artifactPathRef.current?.focus();
+      return;
+    }
+    const selector =
+      target.type === "waive"
+        ? `[data-review-waive="${CSS.escape(target.id)}"]`
+        : `[data-review-item="${CSS.escape(target.id)}"]`;
+    const node = scrollRef.current?.querySelector<HTMLElement>(selector);
+    node?.scrollIntoView?.({ block: "center" });
+    if (target.type === "waive") {
+      node?.focus();
+    } else {
+      node?.querySelector<HTMLElement>("button")?.focus();
+    }
   };
 
   const requestSave = () => {
-    const message = validate();
+    const { message, target } = validate();
     if (message) {
+      setInvalidTarget(target);
       toast.error(message);
+      window.setTimeout(() => focusInvalid(target), 0);
       return;
     }
+    setInvalidTarget(null);
     setConfirmOpen(true);
+  };
+
+  const requestClose = () => {
+    if (saving) return;
+    if (dirty) {
+      setPendingDiscard("close");
+      return;
+    }
+    onOpenChange(false);
+  };
+
+  const requestRefresh = () => {
+    if (!plan || loading || saving) return;
+    if (dirty) {
+      setPendingDiscard("refresh");
+      return;
+    }
+    void load();
+  };
+
+  const confirmDiscard = () => {
+    const action = pendingDiscard;
+    setPendingDiscard(null);
+    if (action === "close") {
+      onOpenChange(false);
+    } else if (action === "refresh") {
+      void load();
+    }
   };
 
   const save = async () => {
@@ -207,7 +326,6 @@ export function ReviewDialog({
     } catch (e) {
       setConfirmOpen(false);
       toast.error(errorText(e));
-      await load();
     } finally {
       setSaving(false);
     }
@@ -215,7 +333,16 @@ export function ReviewDialog({
 
   return (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
+      <Dialog
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (nextOpen) {
+            onOpenChange(true);
+          } else {
+            requestClose();
+          }
+        }}
+      >
         <DialogContent
           className="review-dialog"
           showCloseButton={false}
@@ -312,13 +439,20 @@ export function ReviewDialog({
                       {t("selftest.review.artifactPath")}
                     </span>
                     <Input
+                      ref={artifactPathRef}
                       value={artifact.path}
+                      aria-invalid={
+                        invalidTarget?.type === "artifact" || undefined
+                      }
                       placeholder={t("selftest.review.artifactPathPlaceholder")}
                       onChange={(event) => {
                         setArtifact((prev) => ({
                           ...prev,
                           path: event.target.value,
                         }));
+                        setInvalidTarget((prev) =>
+                          prev?.type === "artifact" ? null : prev,
+                        );
                         resetArtifactDecision();
                       }}
                     />
@@ -361,7 +495,7 @@ export function ReviewDialog({
                 ) : null}
               </section>
 
-              <div className="review-scroll">
+              <div className="review-scroll" ref={scrollRef}>
                 <Accordion.Root
                   multiple
                   defaultValue={groups.map((group) => group.group)}
@@ -412,12 +546,15 @@ export function ReviewDialog({
                             const isDone =
                               decision.state === "confirmed" ||
                               decision.state === "waived";
+                            const isInvalid =
+                              invalidTarget?.type !== "artifact" &&
+                              invalidTarget?.id === item.id;
                             return (
                               <div
                                 key={item.id}
-                                className={
-                                  isDone ? "review-item is-done" : "review-item"
-                                }
+                                data-review-item={item.id}
+                                aria-invalid={isInvalid || undefined}
+                                className={`review-item${isDone ? " is-done" : ""}${isInvalid ? " is-invalid" : ""}`}
                               >
                                 <div className="review-item-text">
                                   <div className="review-item-title">
@@ -425,7 +562,7 @@ export function ReviewDialog({
                                       variant="outline"
                                       className={stateTone(item)}
                                     >
-                                      {item.level.toUpperCase()}
+                                      {levelLabel(item.level)}
                                     </Badge>
                                     <span>
                                       {item.group === "artifact" && backupCheck
@@ -475,6 +612,12 @@ export function ReviewDialog({
                                   {decision.state === "waived" ? (
                                     <Input
                                       className="review-waive-note"
+                                      data-review-waive={item.id}
+                                      aria-invalid={
+                                        (invalidTarget?.type === "waive" &&
+                                          invalidTarget.id === item.id) ||
+                                        undefined
+                                      }
                                       value={decision.note}
                                       placeholder={t(
                                         "selftest.review.waiveReason",
@@ -501,19 +644,49 @@ export function ReviewDialog({
           ) : null}
 
           <DialogFooter className="review-footer">
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" onClick={requestClose}>
               {t("selftest.review.close")}
             </Button>
             <Button
               variant="outline"
               disabled={!plan || loading}
-              onClick={() => void load()}
+              onClick={requestRefresh}
             >
               {t("selftest.review.refresh")}
             </Button>
             <Button disabled={!plan || loading || saving} onClick={requestSave}>
               <ShieldCheck aria-hidden="true" />
               {t("selftest.review.save")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={pendingDiscard !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setPendingDiscard(null);
+        }}
+      >
+        <DialogContent className="settings-dialog selftest-confirm-dialog">
+          <DialogHeader>
+            <DialogTitle className="workspace-dialog-title">
+              {t("selftest.review.unsavedTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {t(
+                pendingDiscard === "refresh"
+                  ? "selftest.review.unsavedRefreshBody"
+                  : "selftest.review.unsavedCloseBody",
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingDiscard(null)}>
+              {t("selftest.review.cancel")}
+            </Button>
+            <Button variant="destructive" onClick={confirmDiscard}>
+              {t("selftest.review.discardAndContinue")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -542,7 +715,7 @@ export function ReviewDialog({
             </div>
             {artifact.path ? (
               <div className="elevated-summary-wide">
-                <span>Vendor boot debug</span>
+                <span>{t("selftest.review.artifactTitle")}</span>
                 <strong>{artifact.path}</strong>
               </div>
             ) : null}

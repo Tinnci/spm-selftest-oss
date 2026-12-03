@@ -52,6 +52,7 @@ export function FirmwareCachePanel({
   const [overview, setOverview] = useState<FirmwareCacheOverview | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
   const formatErr = useCallback(
     (error: unknown) => localizeFlashText(formatErrorMessage(error)),
     [],
@@ -75,6 +76,12 @@ export function FirmwareCachePanel({
     const timer = window.setTimeout(() => setConfirmDeleteKey(null), 4000);
     return () => window.clearTimeout(timer);
   }, [confirmDeleteKey]);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const timer = window.setTimeout(() => setConfirmClear(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
 
   if (!overview) {
     return (
@@ -224,15 +231,29 @@ export function FirmwareCachePanel({
             {t("flashCache.openLog")}
           </Button>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={effectiveBusy || overview.entryCount === 0}
-          onClick={() => void runAction(() => clearFirmwareCache(false))}
-        >
-          <Trash2 aria-hidden="true" size={13} />
-          {t("flashCache.clear")}
-        </Button>
+        {confirmClear ? (
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={effectiveBusy}
+            onClick={() => {
+              setConfirmClear(false);
+              void runAction(() => clearFirmwareCache(false));
+            }}
+          >
+            {t("flashCache.confirmClear", { defaultValue: "Confirm clear?" })}
+          </Button>
+        ) : (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={effectiveBusy || overview.entryCount === 0}
+            onClick={() => setConfirmClear(true)}
+          >
+            <Trash2 aria-hidden="true" size={13} />
+            {t("flashCache.clear")}
+          </Button>
+        )}
       </div>
 
       {overview.entries.length === 0 ? (
@@ -277,6 +298,7 @@ export function FirmwareCachePanel({
                       variant="ghost"
                       size="sm"
                       disabled={effectiveBusy}
+                      aria-label={t("flashCache.useCached")}
                       title={t("flashCache.useCached")}
                       onClick={() => onUsePath(entry.payloadPath)}
                     >
@@ -288,6 +310,7 @@ export function FirmwareCachePanel({
                       variant="ghost"
                       size="sm"
                       disabled={effectiveBusy}
+                      aria-label={t("flashCache.openFolder")}
                       title={t("flashCache.openFolder")}
                       onClick={() =>
                         void revealPath(entry.payloadPath).catch(() => {})
@@ -300,6 +323,9 @@ export function FirmwareCachePanel({
                     variant="ghost"
                     size="sm"
                     disabled={effectiveBusy}
+                    aria-label={
+                      entry.pinned ? t("flashCache.unpin") : t("flashCache.pin")
+                    }
                     title={
                       entry.pinned ? t("flashCache.unpin") : t("flashCache.pin")
                     }
@@ -335,6 +361,7 @@ export function FirmwareCachePanel({
                         variant="ghost"
                         size="sm"
                         disabled={effectiveBusy}
+                        aria-label={t("flashCache.delete")}
                         title={t("flashCache.delete")}
                         onClick={() => setConfirmDeleteKey(entry.key)}
                       >

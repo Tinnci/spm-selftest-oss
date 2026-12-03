@@ -26,7 +26,12 @@ import { BrandMark } from "@/components/brand-mark";
 import { WindowControls } from "@/components/window-controls";
 import { ContextMenuProvider } from "@/components/context-menu";
 import { ToastProvider, useToast } from "@/components/ui/toast";
-import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { SelfTestPage } from "./SelfTestPage";
 import { SettingsDialog } from "./SettingsDialog";
 import { DirectFlashDialog } from "./components/direct-flash-dialog";
@@ -426,62 +431,100 @@ function AppShell() {
               {t("directFlash.navLabel")}
             </Button>
           ) : null}
-          <Button
-            variant={view === "guide" ? "secondary" : "ghost"}
-            size="icon-sm"
-            aria-label={t("nav.guide")}
-            aria-pressed={view === "guide"}
-            title={t("nav.guide")}
-            onClick={() =>
-              setView((current) => (current === "guide" ? "selftest" : "guide"))
-            }
-          >
-            <BookOpen aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("selftest.shortcuts.title")}
-            title={t("selftest.shortcuts.title")}
-            onClick={() => setShortcutsOpen(true)}
-          >
-            <Keyboard aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("language.switch")}
-            title={t("language.switch")}
-            onClick={() => chooseLanguage(otherLanguage)}
-          >
-            <Languages aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={
-              currentTheme === "dark" ? t("theme.light") : t("theme.dark")
-            }
-            title={currentTheme === "dark" ? t("theme.light") : t("theme.dark")}
-            onClick={() =>
-              chooseTheme(currentTheme === "dark" ? "light" : "dark")
-            }
-          >
-            {currentTheme === "dark" ? (
-              <Sun aria-hidden="true" />
-            ) : (
-              <Moon aria-hidden="true" />
-            )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={t("nav.settings")}
-            title={t("nav.settings")}
-            onClick={() => setSettings(true)}
-          >
-            <Settings aria-hidden="true" />
-          </Button>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant={view === "guide" ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  aria-label={t("nav.guide")}
+                  aria-pressed={view === "guide"}
+                  onClick={() =>
+                    setView((current) =>
+                      current === "guide" ? "selftest" : "guide",
+                    )
+                  }
+                >
+                  <BookOpen aria-hidden="true" />
+                </Button>
+              }
+            />
+            <TooltipContent>{t("nav.guide")}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("selftest.shortcuts.title")}
+                  aria-haspopup="dialog"
+                  aria-expanded={shortcutsOpen}
+                  onClick={() => setShortcutsOpen(true)}
+                >
+                  <Keyboard aria-hidden="true" />
+                </Button>
+              }
+            />
+            <TooltipContent>{t("selftest.shortcuts.title")}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("language.switch")}
+                  onClick={() => chooseLanguage(otherLanguage)}
+                >
+                  <Languages aria-hidden="true" />
+                </Button>
+              }
+            />
+            <TooltipContent>{t("language.switch")}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={
+                    currentTheme === "dark" ? t("theme.light") : t("theme.dark")
+                  }
+                  onClick={() =>
+                    chooseTheme(currentTheme === "dark" ? "light" : "dark")
+                  }
+                >
+                  {currentTheme === "dark" ? (
+                    <Sun aria-hidden="true" />
+                  ) : (
+                    <Moon aria-hidden="true" />
+                  )}
+                </Button>
+              }
+            />
+            <TooltipContent>
+              {currentTheme === "dark" ? t("theme.light") : t("theme.dark")}
+            </TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("nav.settings")}
+                  aria-haspopup="dialog"
+                  aria-expanded={settings}
+                  onClick={() => setSettings(true)}
+                >
+                  <Settings aria-hidden="true" />
+                </Button>
+              }
+            />
+            <TooltipContent>{t("nav.settings")}</TooltipContent>
+          </Tooltip>
         </div>
         {desktop() ? <WindowControls /> : null}
       </header>
@@ -553,6 +596,7 @@ function AppShell() {
               setView("selftest");
               setPendingCapture({ serial, note, id: Date.now() });
             }}
+            onOpenSettings={() => setSettings(true)}
           />
         ) : null}
         <div

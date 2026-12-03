@@ -56,7 +56,7 @@ function DialogContent({
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-[color-mix(in_srgb,var(--foreground)_12%,var(--line))] bg-popover p-4 text-sm text-popover-foreground shadow-[var(--popup-shadow)] outline-none sm:max-w-sm",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-[color-mix(in_srgb,var(--foreground)_12%,var(--line))] bg-popover [--dialog-pad:1rem] p-[var(--dialog-pad)] text-sm text-popover-foreground shadow-[var(--popup-shadow)] outline-none sm:max-w-sm",
           className,
         )}
         {...props}
@@ -104,7 +104,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        "-mx-[var(--dialog-pad,1rem)] -mb-[var(--dialog-pad,1rem)] flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-[var(--dialog-pad,1rem)] sm:flex-row sm:justify-end",
         className,
       )}
       {...props}
@@ -112,7 +112,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close render={<Button variant="outline" />}>
-          Close
+          {t("settings.close")}
         </DialogPrimitive.Close>
       )}
     </div>

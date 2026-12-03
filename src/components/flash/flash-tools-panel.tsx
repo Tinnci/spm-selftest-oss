@@ -189,6 +189,7 @@ export function FlashToolsPanel({
                       variant="ghost"
                       size="sm"
                       disabled={effectiveBusy}
+                      aria-label={t("flashTools.openPath")}
                       title={t("flashTools.openPath")}
                       onClick={() =>
                         void revealPath(item.path!).catch(() => {})

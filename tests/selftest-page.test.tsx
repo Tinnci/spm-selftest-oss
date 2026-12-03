@@ -421,9 +421,9 @@ describe("SelfTestPage", () => {
     expect(
       await within(dialog).findByText("安全补丁在有效期内（至 2027-01-30）"),
     ).toBeTruthy();
-    expect(within(dialog).getByText("ERROR")).toBeTruthy();
-    expect(within(dialog).getByText("WARN")).toBeTruthy();
-    expect(within(dialog).getByText("PASS")).toBeTruthy();
+    expect(within(dialog).getByText("阻断")).toBeTruthy();
+    expect(within(dialog).getByText("警告")).toBeTruthy();
+    expect(within(dialog).getByText("通过")).toBeTruthy();
     for (const confirm of within(dialog).getAllByRole("button", {
       name: "确认",
     })) {
@@ -675,5 +675,36 @@ describe("SelfTestPage", () => {
         expect.objectContaining({ name: "SAVED_BY_SHORTCUT" }),
       ),
     );
+  });
+
+  it("keeps review decisions intact when saving fails", async () => {
+    selfTestReviewPlan.mockResolvedValue({
+      ...reviewPlan,
+      ready: false,
+      counts: { ...reviewPlan.counts, confirmed: 0, required: 1, pending: 1 },
+      items: [{ ...reviewPlan.items[0], state: "pending" }],
+    });
+    selfTestReviewSave.mockRejectedValueOnce(new Error("save failed"));
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+    await user.click(screen.getByRole("button", { name: /SPM 核对/ }));
+    const dialog = await screen.findByRole("dialog");
+    const loadsBeforeSave = selfTestReviewPlan.mock.calls.length;
+    const confirmBtn = within(dialog).getByRole("button", { name: "确认" });
+    await user.click(confirmBtn);
+    expect(confirmBtn.getAttribute("aria-pressed")).toBe("true");
+    await user.click(within(dialog).getByRole("button", { name: "保存核对" }));
+    await user.click(
+      screen.getByText("我已逐项手动核对以上内容，并确认结果真实有效。"),
+    );
+    await user.click(screen.getByRole("button", { name: "确认并保存核对" }));
+    await waitFor(() => expect(selfTestReviewSave).toHaveBeenCalled());
+    expect(selfTestReviewPlan.mock.calls.length).toBe(loadsBeforeSave);
+    expect(
+      within(dialog)
+        .getByRole("button", { name: "确认" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 });

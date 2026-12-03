@@ -4,6 +4,7 @@ import { call } from "@/api/transport";
 import { t, type Language } from "@/i18n";
 import { formatExitCode } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 
 type Vendor = "mtk_v5" | "mtk_v6" | "unisoc";
@@ -51,9 +52,27 @@ export function VendorFlashPanel({
   const [running, setRunning] = useState(false);
   const [lines, setLines] = useState<string[]>([]);
   const [status, setStatus] = useState("");
-  const portNumber = Number(port);
+  const normalizedPort = port.trim().replace(/^com/i, "").trim();
+  const portNumber = Number(normalizedPort);
   const validPort =
-    /^\d{1,5}$/.test(port) && portNumber > 0 && portNumber <= 65535;
+    /^\d{1,5}$/.test(normalizedPort) && portNumber > 0 && portNumber <= 65535;
+  const extensionMismatch = Boolean(
+    firmwareName && !firmwareName.toLowerCase().endsWith(extensions[vendor]),
+  );
+  const disabledReason =
+    running || blocked
+      ? ""
+      : extensionMismatch
+        ? t("vendorFlash.disabledExtension", {
+            ext: extensions[vendor],
+            defaultValue:
+              "Selected file must end with {{ext}} for this engine.",
+          })
+        : !validPort
+          ? t("vendorFlash.disabledPort", {
+              defaultValue: "Enter a valid COM port number (e.g. 5 or COM5).",
+            })
+          : "";
 
   async function run() {
     setRunning(true);
@@ -136,46 +155,43 @@ export function VendorFlashPanel({
       </p>
       {vendor === "mtk_v5" && (
         <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
+          <Checkbox
             checked={useAuth}
             disabled={running || blocked}
-            onChange={(event) => setUseAuth(event.target.checked)}
+            onCheckedChange={(checked) => setUseAuth(checked === true)}
           />
-          {t("vendorFlash.useAuth")}
+          <span>{t("vendorFlash.useAuth")}</span>
         </label>
       )}
       <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
+        <Checkbox
           checked={reset}
           disabled={running || blocked}
-          onChange={(event) => setReset(event.target.checked)}
+          onCheckedChange={(checked) => setReset(checked === true)}
         />
-        {t("vendorFlash.reset")}
+        <span>{t("vendorFlash.reset")}</span>
       </label>
-      <Button
-        variant="outline"
-        className="justify-self-start"
-        disabled={
-          !validPort ||
-          running ||
-          blocked ||
-          Boolean(
-            firmwareName &&
-            !firmwareName.toLowerCase().endsWith(extensions[vendor]),
-          )
-        }
-        onClick={() => void run()}
-      >
-        {t(
-          firmwareName
-            ? "vendorFlash.stageAndFlash"
-            : "vendorFlash.pickAndFlash",
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          variant="outline"
+          className="justify-self-start"
+          disabled={!validPort || running || blocked || extensionMismatch}
+          onClick={() => void run()}
+        >
+          {t(
+            firmwareName
+              ? "vendorFlash.stageAndFlash"
+              : "vendorFlash.pickAndFlash",
+          )}
+        </Button>
+        {disabledReason && (
+          <span className="text-xs text-muted-foreground">
+            {disabledReason}
+          </span>
         )}
-      </Button>
+      </div>
       {status && (
-        <p role="status" className="break-all text-sm">
+        <p role="status" className="break-words text-sm">
           {status}
         </p>
       )}

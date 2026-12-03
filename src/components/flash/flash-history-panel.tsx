@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { FileText, History, Trash2 } from "lucide-react";
 import type { FlashHistoryEntry, FlashOutcomeKind } from "@/api/flash";
 import { revealPath } from "@/api/shell";
@@ -53,6 +53,13 @@ export function FlashHistoryPanel({
   busy: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    const timer = window.setTimeout(() => setConfirmClear(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear]);
 
   if (entries.length === 0) {
     return (
@@ -87,10 +94,31 @@ export function FlashHistoryPanel({
                 : t("directFlash.historyShowAll", { count: entries.length })}
             </Button>
           )}
-          <Button variant="ghost" size="sm" disabled={busy} onClick={onClear}>
-            <Trash2 aria-hidden="true" size={13} />
-            {t("directFlash.historyClear")}
-          </Button>
+          {confirmClear ? (
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setConfirmClear(false);
+                onClear();
+              }}
+            >
+              {t("directFlash.historyConfirmClear", {
+                defaultValue: "Confirm clear?",
+              })}
+            </Button>
+          ) : (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => setConfirmClear(true)}
+            >
+              <Trash2 aria-hidden="true" size={13} />
+              {t("directFlash.historyClear")}
+            </Button>
+          )}
         </div>
       </div>
       <div className="divide-y overflow-hidden rounded-md border">

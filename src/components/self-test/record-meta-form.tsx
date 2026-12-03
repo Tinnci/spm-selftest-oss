@@ -95,7 +95,7 @@ export function RecordMetaForm({
         <span className="quiet">
           {detail.test_type || "-"} · {t(`selftest.verdict.${detail.verdict}`)}
         </span>
-        {metaDirty ? (
+        {metaDirty && !metaOpen ? (
           <span className="selftest-unsaved">{t("selftest.unsaved")}</span>
         ) : null}
       </div>

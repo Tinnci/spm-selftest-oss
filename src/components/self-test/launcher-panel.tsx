@@ -122,7 +122,7 @@ export function LauncherLayoutPanel({
       if (item.container === "hotseat") {
         return {
           ok: true,
-          screen: "Hotseat",
+          screen: t("selftest.launcher.hotseat"),
           screenIndex: null as number | null,
         };
       }
@@ -143,7 +143,7 @@ export function LauncherLayoutPanel({
               parent.screen === 1,
             screen:
               parent.container === "hotseat"
-                ? "Hotseat"
+                ? t("selftest.launcher.hotseat")
                 : String(parent.screen + 1),
             screenIndex:
               parent.container === "workspace" ? parent.screen : null,
@@ -152,7 +152,7 @@ export function LauncherLayoutPanel({
       }
     }
     return { ok: false, screen: null, screenIndex: null as number | null };
-  }, [layout]);
+  }, [layout, t]);
 
   const selectedItem = useMemo(() => {
     if (!layout || !selectedKey) return null;
@@ -297,7 +297,11 @@ export function LauncherLayoutPanel({
           <div className="selftest-launcher-split">
             <div className="selftest-launcher-stage">
               {screens.length > 1 ? (
-                <div className="selftest-launcher-tabs" role="tablist">
+                <div
+                  className="selftest-launcher-tabs"
+                  role="group"
+                  aria-label={t("selftest.launcher.screensLabel")}
+                >
                   {screens.map(([screen]) => {
                     const isCurrent =
                       activeScreen === screen ||
@@ -309,8 +313,7 @@ export function LauncherLayoutPanel({
                       <button
                         key={`switch-${screen}`}
                         type="button"
-                        role="tab"
-                        aria-selected={isCurrent}
+                        aria-pressed={isCurrent}
                         className={`selftest-launcher-pill${isCurrent ? " is-active" : ""}`}
                         onClick={() => setActiveScreen(screen)}
                       >
@@ -326,8 +329,7 @@ export function LauncherLayoutPanel({
                   })}
                   <button
                     type="button"
-                    role="tab"
-                    aria-selected={activeScreen === "all"}
+                    aria-pressed={activeScreen === "all"}
                     className={`selftest-launcher-pill${activeScreen === "all" ? " is-active" : ""}`}
                     onClick={() => setActiveScreen("all")}
                   >
@@ -493,7 +495,14 @@ export function LauncherLayoutPanel({
                     <div>
                       <strong>{itemLabel(selectedItem)}</strong>
                       <div className="selftest-launcher-chip">
-                        {selectedItem.item_type} · {selectedItem.container}
+                        {t(`selftest.launcher.type.${selectedItem.item_type}`, {
+                          defaultValue: selectedItem.item_type,
+                        })}{" "}
+                        ·{" "}
+                        {t(
+                          `selftest.launcher.container.${selectedItem.container}`,
+                          { defaultValue: selectedItem.container },
+                        )}
                       </div>
                     </div>
                     {selectedItem.component ? (
@@ -613,40 +622,52 @@ export function LauncherLayoutPanel({
                   placeholder={t("selftest.launcher.filterPlaceholder")}
                   ariaLabel={t("selftest.launcher.filterPlaceholder")}
                 />
-                <ul className="selftest-launcher-list">
-                  {filteredItems.map((item) => {
-                    const key = itemKey(item);
-                    return (
-                      <li key={key}>
-                        <button
-                          type="button"
-                          className={`selftest-launcher-row${selectedKey === key ? " is-selected" : ""}`}
-                          onClick={() => selectItem(item)}
-                        >
-                          <span className="selftest-launcher-item-pos">
-                            {item.container === "workspace"
-                              ? `S${item.screen + 1} (${item.cell_x},${item.cell_y})`
-                              : item.container === "hotseat"
-                                ? `Dock #${item.cell_x + 1}`
-                                : `Folder #${item.folder_id ?? "-"}`}
-                          </span>
-                          <strong>
-                            <HighlightText
-                              text={itemLabel(item)}
-                              query={filter}
-                            />
-                          </strong>
-                          <span className="selftest-launcher-item-comp">
-                            <HighlightText
-                              text={item.package || item.component}
-                              query={filter}
-                            />
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
+                {filteredItems.length === 0 ? (
+                  <p className="quiet">{t("selftest.launcher.noMatches")}</p>
+                ) : (
+                  <ul className="selftest-launcher-list">
+                    {filteredItems.map((item) => {
+                      const key = itemKey(item);
+                      return (
+                        <li key={key}>
+                          <button
+                            type="button"
+                            className={`selftest-launcher-row${selectedKey === key ? " is-selected" : ""}`}
+                            onClick={() => selectItem(item)}
+                          >
+                            <span className="selftest-launcher-item-pos">
+                              {item.container === "workspace"
+                                ? t("selftest.launcher.posScreen", {
+                                    index: item.screen + 1,
+                                    x: item.cell_x,
+                                    y: item.cell_y,
+                                  })
+                                : item.container === "hotseat"
+                                  ? t("selftest.launcher.posDock", {
+                                      index: item.cell_x + 1,
+                                    })
+                                  : t("selftest.launcher.posFolder", {
+                                      id: item.folder_id ?? "-",
+                                    })}
+                            </span>
+                            <strong>
+                              <HighlightText
+                                text={itemLabel(item)}
+                                query={filter}
+                              />
+                            </strong>
+                            <span className="selftest-launcher-item-comp">
+                              <HighlightText
+                                text={item.package || item.component}
+                                query={filter}
+                              />
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
             </div>
           </div>

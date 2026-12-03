@@ -4,6 +4,8 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  ChevronRight,
+  CircleDashed,
   FileText,
   RefreshCw,
   RotateCcw,
@@ -78,6 +80,18 @@ function BatchLookaheadStrip({
 }: {
   lookahead: FlashBatchLookahead;
 }) {
+  const passedCount = lookahead.items.filter(
+    (item) => item.state === "passed",
+  ).length;
+  const failedCount = lookahead.items.filter(
+    (item) => item.state === "failed",
+  ).length;
+  const skippedCount = lookahead.items.filter(
+    (item) => item.state === "skipped",
+  ).length;
+  const pendingCount = lookahead.items.filter(
+    (item) => item.state === "pending" || item.state === "active",
+  ).length;
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-2.5 py-1.5 text-xs">
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -102,11 +116,22 @@ function BatchLookaheadStrip({
           </>
         )}
       </div>
+      <span className="sr-only">
+        {t("directFlash.batch.summarySr", {
+          passed: passedCount,
+          failed: failedCount,
+          skipped: skippedCount,
+          pending: pendingCount,
+          defaultValue:
+            "{{passed}} passed, {{failed}} failed, {{skipped}} skipped, {{pending}} remaining",
+        })}
+      </span>
       <div className="flex shrink-0 items-center gap-1" aria-hidden="true">
         {lookahead.items.map((item) => (
           <span
             key={item.id}
             title={item.label}
+            data-state={item.state}
             className={
               item.state === "passed"
                 ? "size-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
@@ -114,7 +139,9 @@ function BatchLookaheadStrip({
                   ? "size-2 rounded-full bg-destructive"
                   : item.state === "active"
                     ? "size-2.5 rounded-full bg-primary"
-                    : "size-2 rounded-full bg-border"
+                    : item.state === "skipped"
+                      ? "size-2 rounded-full border border-dashed border-amber-500/70 bg-transparent"
+                      : "size-2 rounded-full bg-border"
             }
           />
         ))}
@@ -370,8 +397,13 @@ export function CurrentAttemptCard({
 
   const technicalDetailsBlock =
     attempt.errorCode || effectiveLogPath || logs.length > 0 || lastResult ? (
-      <details className="rounded-md border bg-muted/20 px-3 py-2 text-xs">
-        <summary className="cursor-pointer select-none font-medium">
+      <details className="group rounded-md border bg-muted/20 px-3 py-2 text-xs">
+        <summary className="flex cursor-pointer list-none select-none items-center gap-1.5 font-medium">
+          <ChevronRight
+            aria-hidden="true"
+            size={14}
+            className="shrink-0 text-muted-foreground transition-transform group-open:rotate-90"
+          />
           {t("directFlash.technicalDetails")}
         </summary>
         <div className="mt-2.5 grid gap-2">
@@ -387,8 +419,11 @@ export function CurrentAttemptCard({
           )}
           {lastResult && (
             <div className="text-muted-foreground">
-              {lastResult.resolvedFile} · Exit{" "}
-              {formatExitCode(lastResult.processExitCode ?? 0)}
+              {lastResult.resolvedFile} ·{" "}
+              {t("directFlash.exitCodeLabel", {
+                code: formatExitCode(lastResult.processExitCode ?? 0),
+                defaultValue: "Exit {{code}}",
+              })}
             </div>
           )}
           {effectiveLogPath && (
@@ -527,14 +562,25 @@ export function CurrentAttemptCard({
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
           )}
-          <p className="text-sm text-muted-foreground" role="status">
-            {attempt.waitSeconds && attempt.portLabel
-              ? t("directFlash.outcome.portNotDetectedDetail", {
-                  seconds: attempt.waitSeconds,
-                  port: attempt.portLabel,
-                })
-              : t("directFlash.outcome.portNotDetectedGeneric")}
-          </p>
+          <div
+            className="grid gap-1 text-sm text-muted-foreground"
+            role="status"
+          >
+            <p>
+              {attempt.waitSeconds && attempt.portLabel
+                ? t("directFlash.outcome.portNotDetectedDetail", {
+                    seconds: attempt.waitSeconds,
+                    port: attempt.portLabel,
+                  })
+                : t("directFlash.outcome.portNotDetectedGeneric")}
+            </p>
+            <p className="text-xs">
+              {t("directFlash.recovery.portNotDetected", {
+                defaultValue:
+                  "Power off the device, hold the download key if needed, reconnect USB, or check Device Manager drivers.",
+              })}
+            </p>
+          </div>
           <FailureActions
             busy={busy}
             canFlash={canFlash}
@@ -555,8 +601,11 @@ export function CurrentAttemptCard({
                 })
               : t("directFlash.outcome.handshakeFailed")}
           </h2>
+          {anticipation && stageEvent && (
+            <PipelineStepper steps={anticipation.steps} />
+          )}
           <div
-            className="grid gap-0.5 text-sm text-muted-foreground"
+            className="grid gap-1 text-sm text-muted-foreground"
             role="status"
           >
             {(attempt.isPreloader || attempt.portLabel) && (
@@ -570,6 +619,12 @@ export function CurrentAttemptCard({
               </p>
             )}
             <p>{t("directFlash.outcome.noPartitionsWritten")}</p>
+            <p className="text-xs">
+              {t("directFlash.recovery.handshakeFailed", {
+                defaultValue:
+                  "Reconnect with a direct USB port/cable, verify the DA/Auth file, and close other tools using this COM port.",
+              })}
+            </p>
           </div>
           <FailureActions
             busy={busy}
@@ -614,6 +669,9 @@ export function CurrentAttemptCard({
             <AlertTriangle aria-hidden="true" size={16} />
             {t("directFlash.outcome.prewriteBlocked")}
           </h2>
+          {anticipation && stageEvent && (
+            <PipelineStepper steps={anticipation.steps} />
+          )}
           <div
             className="grid gap-0.5 text-sm text-muted-foreground"
             role="status"
@@ -626,7 +684,7 @@ export function CurrentAttemptCard({
           <FailureActions
             busy={busy}
             canFlash={canFlash}
-            logPath={null}
+            logPath={effectiveLogPath}
             onRefreshTargets={onRefreshTargets}
             onRetry={onRetry}
           />
@@ -639,6 +697,9 @@ export function CurrentAttemptCard({
             <AlertTriangle aria-hidden="true" size={16} />
             {t("directFlash.outcome.writeUnknown")}
           </h2>
+          {anticipation && stageEvent && (
+            <PipelineStepper steps={anticipation.steps} />
+          )}
           <div
             className="grid gap-0.5 text-sm text-muted-foreground"
             role="status"
@@ -828,7 +889,7 @@ export function CurrentAttemptCard({
 
       {attempt.kind === "idle" && !lastBatchResult && status && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p role="status" className="whitespace-pre-wrap break-all text-sm">
+          <p role="status" className="whitespace-pre-wrap break-words text-sm">
             {status}
           </p>
           <OpenLogButton logPath={effectiveLogPath} />
@@ -839,15 +900,22 @@ export function CurrentAttemptCard({
         <div className="grid gap-2">
           <h2 className="flex items-center gap-2 text-sm font-medium">
             {canFlash && anticipation ? (
-              <Zap aria-hidden="true" size={14} className="text-primary" />
+              <>
+                <Zap aria-hidden="true" size={14} className="text-primary" />
+                {t("directFlash.attemptIdleHeadline")}
+              </>
             ) : (
-              <AlertTriangle
-                aria-hidden="true"
-                size={14}
-                className="text-muted-foreground"
-              />
+              <>
+                <CircleDashed
+                  aria-hidden="true"
+                  size={14}
+                  className="text-muted-foreground"
+                />
+                {t("directFlash.attemptNotReadyHeadline", {
+                  defaultValue: "Not ready to flash",
+                })}
+              </>
             )}
-            {t("directFlash.attemptIdleHeadline")}
           </h2>
           {canFlash && anticipation ? (
             <>

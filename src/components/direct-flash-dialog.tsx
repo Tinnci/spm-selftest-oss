@@ -103,6 +103,7 @@ export function DirectFlashDialog({
   onBackgroundNotice,
   onFlashed,
   onCaptureDevice,
+  onOpenSettings,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -121,6 +122,7 @@ export function DirectFlashDialog({
   onBackgroundNotice?: (ok: boolean, message: string) => void;
   onFlashed?: () => void;
   onCaptureDevice?: (serial: string, note?: string) => void;
+  onOpenSettings?: () => void;
 }) {
   const [path, setPath] = useState("");
   const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
@@ -165,6 +167,18 @@ export function DirectFlashDialog({
   const [approvingRoot, setApprovingRoot] = useState(false);
   const [approvedRootBanner, setApprovedRootBanner] = useState(false);
   const [approveRootError, setApproveRootError] = useState("");
+  const [sourceNotice, setSourceNotice] = useState<{
+    tone: "info" | "error";
+    text: string;
+  } | null>(null);
+  const [toolNotice, setToolNotice] = useState<{
+    tone: "info" | "error";
+    text: string;
+  } | null>(null);
+  const [targetNotice, setTargetNotice] = useState<{
+    tone: "info" | "error";
+    text: string;
+  } | null>(null);
   const [status, setStatus] = useState("");
   const [lastResult, setLastResult] = useState<DirectFlashResult | null>(null);
   const [lastBatchResult, setLastBatchResult] =
@@ -277,6 +291,8 @@ export function DirectFlashDialog({
       setApprovedRootBanner(false);
       setApproveRootError("");
       setInspectError("");
+      setSourceNotice(null);
+      setToolNotice(null);
       setCachedMatch(null);
       setStatus("");
       setCapturedSerial(null);
@@ -393,6 +409,7 @@ export function DirectFlashDialog({
     setApprovedRootBanner(false);
     setApproveRootError("");
     setInspectError("");
+    setSourceNotice(null);
     setStatus("");
     setDownloadProgress({ bytes: 0, total: 0, phase: "checking_source" });
     try {
@@ -402,7 +419,10 @@ export function DirectFlashDialog({
       );
       if (!downloaded) {
         if (downloadCancelledRef.current) {
-          setStatus(t("directFlash.downloadCancelled"));
+          setSourceNotice({
+            tone: "info",
+            text: t("directFlash.downloadCancelled"),
+          });
         }
         return;
       }
@@ -417,11 +437,12 @@ export function DirectFlashDialog({
       await inspect(downloaded.path, undefined, initialPathSeq);
       void loadCachedEntries();
       if (downloaded.cached) {
-        setStatus(
-          t("directFlash.cacheHit", {
+        setSourceNotice({
+          tone: "info",
+          text: t("directFlash.cacheHit", {
             file: downloaded.path.split(/[\\/]/).pop() ?? downloaded.path,
           }),
-        );
+        });
       }
       if (!openRef.current) {
         onBackgroundNotice?.(true, t("directFlash.backgroundDownloadDone"));
@@ -430,7 +451,7 @@ export function DirectFlashDialog({
       const msg = localizeFlashText(
         error instanceof Error ? error.message : String(error),
       );
-      setStatus(msg);
+      setSourceNotice({ tone: "error", text: msg });
       if (!openRef.current) {
         onBackgroundNotice?.(
           false,
@@ -460,18 +481,18 @@ export function DirectFlashDialog({
 
   async function runToolUpdate(action: () => Promise<string>) {
     setScanningTools(true);
-    setStatus("");
+    setToolNotice(null);
     try {
-      setStatus(await action());
+      const msg = await action();
+      setToolNotice({ tone: "info", text: msg });
       if (path.trim()) {
         await inspect(path, candidate || undefined);
       }
     } catch (error) {
-      setStatus(
-        localizeFlashText(
-          error instanceof Error ? error.message : String(error),
-        ),
+      const msg = localizeFlashText(
+        error instanceof Error ? error.message : String(error),
       );
+      setToolNotice({ tone: "error", text: msg });
     } finally {
       setScanningTools(false);
     }
@@ -534,7 +555,7 @@ export function DirectFlashDialog({
   }
 
   async function handleEnterDownloadMode(serial: string, vendor: string) {
-    setStatus("");
+    setTargetNotice(null);
     try {
       const mode = vendor === "MediaTek" ? mtkRebootMode : undefined;
       const sent = await enterDownloadMode(
@@ -544,19 +565,26 @@ export function DirectFlashDialog({
         language === "zh-CN",
       );
       if (sent) {
-        setStatus(t("directFlash.enterDownloadSent", { serial }));
+        setTargetNotice({
+          tone: "info",
+          text: t("directFlash.enterDownloadSent", { serial }),
+        });
         window.setTimeout(() => {
           void refreshTargets(path, candidate);
         }, 1500);
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error));
+      setTargetNotice({
+        tone: "error",
+        text: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
   async function handleFlash() {
     if (!resolved?.engine) return;
     setFlashing(true);
+    setTargetNotice(null);
     setStatus("");
     setLastResult(null);
     setLastBatchResult(null);
@@ -912,6 +940,7 @@ export function DirectFlashDialog({
         path={path}
         busy={busy}
         inspectError={inspectError}
+        sourceNotice={sourceNotice}
         remoteRoute={remoteRoute}
         approvedRootBanner={approvedRootBanner}
         approveRootError={approveRootError}
@@ -934,6 +963,8 @@ export function DirectFlashDialog({
           setCachedHit(false);
           setCachedMatch(null);
           setInspectError("");
+          setSourceNotice(null);
+          setToolNotice(null);
           setStatus("");
         }}
         onInspect={(targetPath) => void inspect(targetPath)}
@@ -951,6 +982,7 @@ export function DirectFlashDialog({
           void inspect(recent);
         }}
         onUseCachedEntry={handleUseCachedEntry}
+        onOpenSettings={onOpenSettings}
       />
 
       {resolved ? (
@@ -976,6 +1008,7 @@ export function DirectFlashDialog({
             onBrowseToolFile={() => void handleBrowseTool("tool")}
             onBrowseToolFolder={() => void handleBrowseTool("folder")}
             scanningTools={scanningTools}
+            toolNotice={toolNotice}
             cachedHit={cachedHit}
             busy={busy}
           />
@@ -983,7 +1016,10 @@ export function DirectFlashDialog({
           <TargetSelector
             discovery={discovery}
             selectedTargetId={selectedTargetId}
-            onSelectTargetId={setSelectedTargetId}
+            onSelectTargetId={(id) => {
+              setSelectedTargetId(id);
+              setManualPort("");
+            }}
             batchMode={batchMode}
             onBatchModeChange={(next) => {
               setBatchMode(next);
@@ -996,10 +1032,19 @@ export function DirectFlashDialog({
             batchOutcomes={batchOutcomes}
             activeTargetId={flashing ? (stageEvent?.targetId ?? null) : null}
             manualPort={manualPort}
-            onManualPortChange={setManualPort}
+            onManualPortChange={(val) => {
+              setManualPort(val);
+              if (val.trim()) {
+                setSelectedTargetId("");
+              }
+            }}
             showMtkRebootMode={
               resolved.engine === "mtk_v5" || resolved.engine === "mtk_v6"
             }
+            showAutoPort={
+              resolved.engine !== "fastboot" && !discovery?.multipleMatches
+            }
+            targetNotice={targetNotice}
             mtkRebootMode={mtkRebootMode}
             onMtkRebootModeChange={setMtkRebootMode}
             onEnterDownloadMode={(serial, vendor) =>
@@ -1208,18 +1253,22 @@ export function DirectFlashDialog({
           ) : (
             <>
               {setupContent}
-              {activityContent}
+              <div ref={attemptCardRef}>{activityContent}</div>
             </>
           )}
         </div>
 
         <DialogFooter className="shrink-0 flex flex-wrap items-center justify-between gap-2 sm:justify-between">
-          <span
-            className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-            title={footerHint}
-          >
-            {footerHint}
-          </span>
+          {historyOpen ? (
+            <span className="min-w-0 flex-1" />
+          ) : (
+            <span
+              className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
+              title={footerHint}
+            >
+              {footerHint}
+            </span>
+          )}
           <div className="flex shrink-0 items-center gap-2">
             <Button
               variant="outline"
@@ -1228,7 +1277,15 @@ export function DirectFlashDialog({
             >
               {t("settings.close")}
             </Button>
-            {flashButton}
+            {historyOpen ? (
+              <Button onClick={() => setHistoryOpen(false)}>
+                {t("directFlash.backToSetup", {
+                  defaultValue: "Back to setup",
+                })}
+              </Button>
+            ) : (
+              flashButton
+            )}
           </div>
         </DialogFooter>
       </DialogContent>

@@ -124,6 +124,17 @@ export function DiffPanel({
       ? diff.key_fields.filter((f) => f.left !== f.right)
       : diff.key_fields
     : [];
+  const showFields = diffScope === "all" || diffScope === "fields";
+  const showDrm = diffScope === "all" || diffScope === "drm";
+  const showPackages = diffScope === "all" || diffScope === "packages";
+  const showFeatures = diffScope === "all" || diffScope === "features";
+  const hasScopeChanges =
+    (showFields && shownFieldChanges.length > 0) ||
+    (showDrm && (shownDrmAdded.length > 0 || shownDrmRemoved.length > 0)) ||
+    (showPackages &&
+      (shownPkgsAdded.length > 0 || shownPkgsRemoved.length > 0)) ||
+    (showFeatures &&
+      (shownFeatsAdded.length > 0 || shownFeatsRemoved.length > 0));
   return (
     <div
       className="selftest-diff-pane"
@@ -269,13 +280,7 @@ export function DiffPanel({
             ) : null}
           </div>
 
-          {!shownFieldChanges.length &&
-          !shownDrmAdded.length &&
-          !shownDrmRemoved.length &&
-          !shownPkgsAdded.length &&
-          !shownPkgsRemoved.length &&
-          !shownFeatsAdded.length &&
-          !shownFeatsRemoved.length ? (
+          {!hasScopeChanges ? (
             <p className="quiet">
               {diffTotal === 0
                 ? t("selftest.diffEmpty")
@@ -283,7 +288,7 @@ export function DiffPanel({
             </p>
           ) : (
             <div className="selftest-diff-sections">
-              {visibleKeyFields.length ? (
+              {showFields && visibleKeyFields.length ? (
                 <div>
                   <h4>{t("selftest.diffKeyFields")}</h4>
                   <div className="selftest-table-scroll">

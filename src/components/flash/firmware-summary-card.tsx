@@ -46,6 +46,7 @@ export function FirmwareSummaryCard({
   onBrowseToolFile,
   onBrowseToolFolder,
   scanningTools = false,
+  toolNotice = null,
   cachedHit = false,
   busy,
 }: {
@@ -66,6 +67,7 @@ export function FirmwareSummaryCard({
   onBrowseToolFile?: () => void;
   onBrowseToolFolder?: () => void;
   scanningTools?: boolean;
+  toolNotice?: { tone: "info" | "error"; text: string } | null;
   cachedHit?: boolean;
   busy: boolean;
 }) {
@@ -174,6 +176,18 @@ export function FirmwareSummaryCard({
           </p>
         </div>
       )}
+      {toolNotice && (
+        <p
+          role={toolNotice.tone === "error" ? "alert" : "status"}
+          className={
+            toolNotice.tone === "error"
+              ? "rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-1.5 text-xs text-destructive break-words"
+              : "rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground break-words"
+          }
+        >
+          {toolNotice.text}
+        </p>
+      )}
       {resolved.candidates.length > 1 && (
         <label className="grid gap-1">
           {t("directFlash.candidateLabel")}
@@ -206,6 +220,12 @@ export function FirmwareSummaryCard({
                 variant="outline"
                 size="sm"
                 disabled={busy}
+                aria-label={t("directFlash.browseDa", {
+                  defaultValue: "Browse Download Agent file",
+                })}
+                title={t("directFlash.browseDa", {
+                  defaultValue: "Browse Download Agent file",
+                })}
                 onClick={onBrowseDa}
               >
                 …
@@ -224,6 +244,12 @@ export function FirmwareSummaryCard({
                 variant="outline"
                 size="sm"
                 disabled={busy}
+                aria-label={t("directFlash.browseAuth", {
+                  defaultValue: "Browse OEM Auth file",
+                })}
+                title={t("directFlash.browseAuth", {
+                  defaultValue: "Browse OEM Auth file",
+                })}
                 onClick={onBrowseAuth}
               >
                 …

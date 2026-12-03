@@ -303,7 +303,7 @@ describe("UX polish helpers and components", () => {
       </ToastProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "BUILD-XYZ" }));
+    fireEvent.click(screen.getByRole("button", { name: /Build ID/ }));
     expect(copyText).toHaveBeenCalledWith("BUILD-XYZ");
 
     fireEvent.click(screen.getByRole("button", { name: "securityLevel=L1" }));

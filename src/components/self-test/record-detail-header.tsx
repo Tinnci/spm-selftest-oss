@@ -6,6 +6,7 @@ import {
   Copy,
   FileSpreadsheet,
   MoreHorizontal,
+  Pencil,
   ShieldCheck,
   Trash2,
   XCircle,
@@ -173,7 +174,12 @@ export function RecordDetailHeader({
               : null}
           </Button>
           {hasErrors ? (
-            <Button size="sm" onClick={onFocusIssues}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="selftest-tone-error"
+              onClick={onFocusIssues}
+            >
               <AlertTriangle aria-hidden="true" />
               {t("selftest.reviewIssues")}
             </Button>
@@ -251,6 +257,11 @@ export function RecordDetailHeader({
               }
             />
             <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={onStartRename}>
+                <Pencil aria-hidden="true" />
+                {t("selftest.rename")}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"
                 onClick={() =>

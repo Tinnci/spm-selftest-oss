@@ -1,6 +1,9 @@
 :root {
   color-scheme: light;
   accent-color: var(--primary);
+  --mono:
+    "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo,
+    Consolas, monospace;
   --scrollbar-thumb: #6c768e;
   --scrollbar-track: transparent;
   --background: #f2f4f9;

@@ -69,6 +69,18 @@ export function CollectionDialog({
     return t(`selftest.deviceState.${known}`, { state: selected.state });
   })();
 
+  const formatDeviceState = (state: string) => {
+    if (state === "device") return t("selftest.deviceState.device");
+    if (
+      state === "unauthorized" ||
+      state === "offline" ||
+      state === "recovery"
+    ) {
+      return t(`selftest.deviceStateLabel.${state}`);
+    }
+    return state;
+  };
+
   const readyDevices = env?.devices.filter((d) => d.state === "device") ?? [];
   const selectedDevice = env?.devices.find((d) => d.serial === serial);
   const headerBadge = (() => {
@@ -91,7 +103,9 @@ export function CollectionDialog({
       return {
         tone: "outline" as const,
         status: "warn" as const,
-        label: env.devices[0]?.state ?? t("selftest.noDevices"),
+        label: env.devices[0]?.state
+          ? formatDeviceState(env.devices[0].state)
+          : t("selftest.noDevices"),
       };
     }
     const label =
@@ -183,7 +197,7 @@ export function CollectionDialog({
                       {env.devices.map((d) => (
                         <option key={d.serial} value={d.serial}>
                           {d.model ? `${d.model} (${d.serial})` : d.serial} ·{" "}
-                          {d.state}
+                          {formatDeviceState(d.state)}
                         </option>
                       ))}
                     </>

@@ -1,5 +1,7 @@
 import * as React from "react";
+import { useTranslation } from "react-i18next";
 import { Toast as ToastPrimitive } from "@base-ui/react/toast";
+import { t } from "@/i18n";
 
 type ToastType = "info" | "success" | "warning" | "error";
 
@@ -37,6 +39,7 @@ export function useToast() {
 }
 
 function ToastList() {
+  useTranslation();
   const { toasts } = ToastPrimitive.useToastManager();
   return (
     <>
@@ -55,7 +58,7 @@ function ToastList() {
             <ToastPrimitive.Action className="ui-toast-action" />
             <ToastPrimitive.Close
               className="ui-toast-close"
-              aria-label="Dismiss"
+              aria-label={t("controls.dismiss")}
             >
               ×
             </ToastPrimitive.Close>
@@ -89,8 +92,15 @@ function ToastBridge({ children }: { children: React.ReactNode }) {
     return {
       show: add,
       success: (title, options) => add(title, { ...options, type: "success" }),
-      warning: (title, options) => add(title, { ...options, type: "warning" }),
-      error: (title, options) => add(title, { ...options, type: "error" }),
+      warning: (title, options) =>
+        add(title, { timeout: 4500, ...options, type: "warning" }),
+      error: (title, options) =>
+        add(title, {
+          timeout: 6000,
+          priority: "high",
+          ...options,
+          type: "error",
+        }),
       info: (title, options) => add(title, { ...options, type: "info" }),
     };
   }, [manager]);

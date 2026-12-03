@@ -29,6 +29,7 @@ export function FirmwareSourcePicker({
   path,
   busy,
   inspectError,
+  sourceNotice = null,
   remoteRoute,
   approvedRootBanner,
   approveRootError,
@@ -50,10 +51,12 @@ export function FirmwareSourcePicker({
   onCancelDownload,
   onSelectRecent,
   onUseCachedEntry,
+  onOpenSettings,
 }: {
   path: string;
   busy: boolean;
   inspectError: string;
+  sourceNotice?: { tone: "info" | "error"; text: string } | null;
   remoteRoute: FirmwarePathRoute | null;
   approvedRootBanner: boolean;
   approveRootError: string;
@@ -75,6 +78,7 @@ export function FirmwareSourcePicker({
   onCancelDownload: () => void;
   onSelectRecent: (recent: string) => void;
   onUseCachedEntry?: (entry: CacheEntry) => void;
+  onOpenSettings?: () => void;
 }) {
   const trimmedPath = path.trim();
   const matchedExtracted =
@@ -170,6 +174,18 @@ export function FirmwareSourcePicker({
           {inspectError}
         </p>
       )}
+      {sourceNotice && (
+        <p
+          role={sourceNotice.tone === "error" ? "alert" : "status"}
+          className={
+            sourceNotice.tone === "error"
+              ? "rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
+              : "rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground break-words"
+          }
+        >
+          {sourceNotice.text}
+        </p>
+      )}
       {remoteRoute?.action === "remote_download" && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
           <div className="grid min-w-0 flex-1 gap-1">
@@ -185,7 +201,7 @@ export function FirmwareSourcePicker({
             </span>
           </div>
           <Button
-            variant="default"
+            variant={primaryMatch ? "outline" : "default"}
             size="sm"
             disabled={busy}
             onClick={onDownloadAndInspect}
@@ -259,18 +275,33 @@ export function FirmwareSourcePicker({
             remoteRoute.reason === "unapproved_root") &&
           remoteRoute.suggestedRoot
         ) && (
-          <p
+          <div
             role="alert"
-            className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive break-words"
           >
-            {remoteRoute.reason === "missing_python"
-              ? t("directFlash.route.missingPython", {
-                  root: remoteRoute.matchedRoot ?? "",
-                })
-              : remoteRoute.reason === "no_roots_configured"
-                ? t("directFlash.route.noRootsConfigured")
-                : t("directFlash.route.unapprovedRoot")}
-          </p>
+            <span className="min-w-0 flex-1 break-words">
+              {remoteRoute.reason === "missing_python"
+                ? t("directFlash.route.missingPython", {
+                    root: remoteRoute.matchedRoot ?? "",
+                  })
+                : remoteRoute.reason === "no_roots_configured"
+                  ? t("directFlash.route.noRootsConfigured")
+                  : t("directFlash.route.unapprovedRoot")}
+            </span>
+            {onOpenSettings && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="shrink-0"
+                disabled={busy}
+                onClick={onOpenSettings}
+              >
+                {t("directFlash.openSettings", {
+                  defaultValue: "Open Settings",
+                })}
+              </Button>
+            )}
+          </div>
         )}
       {!remoteRoute && showDownload && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
@@ -369,6 +400,7 @@ export function FirmwareSourcePicker({
                     size="sm"
                     className="px-2"
                     disabled={busy}
+                    aria-label={t("directFlash.openFolder")}
                     title={t("directFlash.openFolder")}
                     onClick={() =>
                       void revealPath(matchedExtracted.payloadPath).catch(
@@ -397,6 +429,7 @@ export function FirmwareSourcePicker({
                     size="sm"
                     className="px-2"
                     disabled={busy}
+                    aria-label={t("directFlash.openFolder")}
                     title={t("directFlash.openFolder")}
                     onClick={() =>
                       void revealPath(matchedDownload.payloadPath).catch(
@@ -468,6 +501,7 @@ export function FirmwareSourcePicker({
                   size="sm"
                   className="h-6 w-6 px-0"
                   disabled={busy}
+                  aria-label={t("directFlash.openFolder")}
                   title={t("directFlash.openFolder")}
                   onClick={() =>
                     void revealPath(entry.payloadPath).catch(() => {})

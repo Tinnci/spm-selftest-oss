@@ -34,12 +34,7 @@ import {
   importSelfTestBackup,
   selfTestStorage,
 } from "./api/self_test";
-import {
-  getAppLogPath,
-  openRepository,
-  revealPath,
-  SOURCE_REPOSITORY,
-} from "./api/shell";
+import { openRepository, revealPath, SOURCE_REPOSITORY } from "./api/shell";
 import { desktop, formatErrorMessage } from "./api/transport";
 import { t, type Language, type LanguagePreference } from "./i18n";
 import { compactPath } from "./selftest/flash-i18n";
@@ -192,17 +187,24 @@ export function SettingsDialog({
           <DialogDescription>{t("settings.description")}</DialogDescription>
         </DialogHeader>
 
-        {open ? (
-          <div className="settings-groups">
-            {update.enabled ||
-            update.availableVersion ||
-            update.status === "restartRequired" ? (
-              <UpdateSettings
-                update={update}
-                collecting={collecting}
-                version={version}
-              />
-            ) : null}
+        <div className="settings-groups">
+          {update.enabled ||
+          update.availableVersion ||
+          update.status === "restartRequired" ? (
+            <UpdateSettings
+              update={update}
+              collecting={collecting}
+              version={version}
+            />
+          ) : null}
+
+          <section
+            className="settings-category"
+            aria-labelledby="settings-cat-general"
+          >
+            <h3 id="settings-cat-general" className="settings-category-heading">
+              {t("settings.category.general")}
+            </h3>
             <SettingsGroup title={t("settings.appearance")}>
               <div className="settings-row">
                 <span>
@@ -253,35 +255,6 @@ export function SettingsDialog({
               </div>
             </SettingsGroup>
 
-            <SettingsGroup title={t("settings.recordTags")}>
-              <div className="settings-record-tags">
-                {RECORD_TAGS.map((key) => (
-                  <label className="settings-check" key={key}>
-                    <input
-                      type="checkbox"
-                      checked={recordTags[key]}
-                      onChange={(event) =>
-                        onPreferencesChange({
-                          recordTags: {
-                            ...recordTags,
-                            [key]: event.target.checked,
-                          },
-                        })
-                      }
-                    />
-                    {t(`settings.recordTags.${key}`)}
-                  </label>
-                ))}
-              </div>
-            </SettingsGroup>
-
-            <SettingsGroup title={t("settings.xlsx")}>
-              <XlsxSettings
-                value={xlsx}
-                onSave={(value) => onPreferencesChange({ xlsx: value })}
-              />
-            </SettingsGroup>
-
             <SettingsGroup title={t("settings.data")}>
               <div className="settings-row settings-storage-row">
                 <span>{t("settings.storage")}</span>
@@ -305,21 +278,6 @@ export function SettingsDialog({
                       <FolderOpen aria-hidden="true" />
                     )}
                     {t("settings.reveal")}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!desktop()}
-                    onClick={() =>
-                      void getAppLogPath()
-                        .then((logPath) =>
-                          logPath ? revealPath(logPath) : undefined,
-                        )
-                        .catch(() => {})
-                    }
-                  >
-                    <FolderOpen aria-hidden="true" />
-                    {t("settings.openAppLog")}
                   </Button>
                 </div>
               </div>
@@ -370,43 +328,113 @@ export function SettingsDialog({
                   </label>
                 </div>
               </div>
-              {backupStatus ? (
-                <p className="quiet settings-note break-all">{backupStatus}</p>
-              ) : null}
+              <p
+                className={
+                  backupStatus
+                    ? "quiet settings-note break-all"
+                    : "visually-hidden"
+                }
+                role="status"
+                aria-live="polite"
+              >
+                {backupStatus}
+              </p>
               <p className="quiet settings-note">{t("settings.shared")}</p>
             </SettingsGroup>
+          </section>
 
-            {desktop() && (
-              <>
-                <SettingsGroup title={t("flashTools.title")}>
-                  <FlashToolsPanel
-                    toolsRevision={toolsRevision}
-                    disabled={collecting}
-                  />
-                </SettingsGroup>
-                <SettingsGroup title={t("flashDownloader.title")}>
-                  <DownloaderSettingsPanel disabled={collecting} />
-                </SettingsGroup>
-                <SettingsGroup title={t("flashCache.title")}>
-                  <FirmwareCachePanel
-                    disabled={collecting}
-                    onUsePath={
-                      onOpenDirectFlash
-                        ? (cachedPath) => onOpenDirectFlash(cachedPath)
-                        : undefined
-                    }
-                  />
-                </SettingsGroup>
-                <SettingsGroup title={t("logSettings.title")}>
-                  <LogSettingsPanel disabled={collecting} />
-                </SettingsGroup>
-                <FlashSettings
-                  language={language}
-                  collecting={collecting}
-                  onOpenDirectFlash={onOpenDirectFlash}
+          <section
+            className="settings-category"
+            aria-labelledby="settings-cat-selftest"
+          >
+            <h3
+              id="settings-cat-selftest"
+              className="settings-category-heading"
+            >
+              {t("settings.category.selfTest")}
+            </h3>
+            <SettingsGroup title={t("settings.recordTags")}>
+              <div className="settings-record-tags">
+                {RECORD_TAGS.map((key) => (
+                  <label className="settings-check" key={key}>
+                    <Checkbox
+                      checked={recordTags[key]}
+                      onCheckedChange={(checked) =>
+                        onPreferencesChange({
+                          recordTags: {
+                            ...recordTags,
+                            [key]: checked === true,
+                          },
+                        })
+                      }
+                    />
+                    <span>{t(`settings.recordTags.${key}`)}</span>
+                  </label>
+                ))}
+              </div>
+            </SettingsGroup>
+
+            <SettingsGroup title={t("settings.xlsx")}>
+              <XlsxSettings
+                value={xlsx}
+                onSave={(value) => onPreferencesChange({ xlsx: value })}
+              />
+            </SettingsGroup>
+          </section>
+
+          {desktop() ? (
+            <section
+              className="settings-category"
+              aria-labelledby="settings-cat-flashing"
+            >
+              <h3
+                id="settings-cat-flashing"
+                className="settings-category-heading"
+              >
+                {t("settings.category.flashing")}
+              </h3>
+              <SettingsGroup title={t("flashTools.title")}>
+                <FlashToolsPanel
+                  toolsRevision={toolsRevision}
+                  disabled={collecting}
                 />
-              </>
-            )}
+              </SettingsGroup>
+              <SettingsGroup title={t("flashDownloader.title")}>
+                <DownloaderSettingsPanel disabled={collecting} />
+              </SettingsGroup>
+              <SettingsGroup title={t("flashCache.title")}>
+                <FirmwareCachePanel
+                  disabled={collecting}
+                  onUsePath={
+                    onOpenDirectFlash
+                      ? (cachedPath) => onOpenDirectFlash(cachedPath)
+                      : undefined
+                  }
+                />
+              </SettingsGroup>
+              <FlashSettings
+                language={language}
+                collecting={collecting}
+                onOpenDirectFlash={onOpenDirectFlash}
+              />
+            </section>
+          ) : null}
+
+          <section
+            className="settings-category"
+            aria-labelledby="settings-cat-diagnostics"
+          >
+            <h3
+              id="settings-cat-diagnostics"
+              className="settings-category-heading"
+            >
+              {t("settings.category.diagnostics")}
+            </h3>
+            {desktop() ? (
+              <SettingsGroup title={t("logSettings.title")}>
+                <LogSettingsPanel disabled={collecting} />
+              </SettingsGroup>
+            ) : null}
 
             <SettingsGroup title={t("settings.about")}>
               <div className="settings-row">
@@ -440,8 +468,8 @@ export function SettingsDialog({
                 {t("settings.madeWithLove")}
               </p>
             </SettingsGroup>
-          </div>
-        ) : null}
+          </section>
+        </div>
 
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>

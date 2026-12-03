@@ -65,23 +65,12 @@ export function KeyValueList({
           >
             <dt>{item.label}</dt>
             <dd>
-              {copyable ? (
-                <button
-                  type="button"
-                  className={`selftest-kv-value${item.value === "(not set)" ? " is-unset" : ""}`}
-                  title={item.title ?? t("selftest.ctxCopyValue")}
-                  onClick={() => void handleCopy(item.key, item.value)}
-                >
-                  {item.value}
-                </button>
-              ) : (
-                <span
-                  className={item.value === "(not set)" ? "quiet" : undefined}
-                  title={item.title}
-                >
-                  {item.value}
-                </span>
-              )}
+              <span
+                className={`selftest-kv-value${item.value === "(not set)" || item.value === t("selftest.notSet") ? " is-unset" : ""}`}
+                title={item.title}
+              >
+                {item.value}
+              </span>
               {item.badge}
               {copyable ? (
                 <button

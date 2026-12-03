@@ -11,6 +11,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { DirectFlashDialog } from "../src/components/direct-flash-dialog";
+import { VendorFlashPanel } from "../src/components/vendor-flash-panel";
 import { call } from "../src/api/transport";
 import { setLanguage } from "../src/i18n";
 import { formatTransferStats } from "../src/selftest/flash-i18n";
@@ -2118,5 +2119,241 @@ describe("Direct version flashing", () => {
     await screen.findByRole("heading", {
       name: "Batch finished · 2 written, 0 failed",
     });
+  });
+
+  it("shows Not ready headline when idle without target, swaps Dialog footer in history view, and confirms Clear history", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") {
+        return [
+          {
+            id: "hist-1",
+            timestamp: "2026-12-01T10:00:00Z",
+            inputPath: "D:\\Firmware\\V1.pac",
+            resolvedFile: "V1.pac",
+            engine: "unisoc",
+            targetLabel: "COM5",
+            serial: null,
+            port: 5,
+            status: "passed",
+            verified: true,
+            error: null,
+            logPath: null,
+          },
+        ] as T;
+      }
+      if (command === "flash_history_clear") return undefined as T;
+      if (command === "flash_discover_targets") {
+        return {
+          targets: [],
+          recommendedId: null,
+          multipleMatches: false,
+          defaultModeGuidance: "Inspect a firmware path first.",
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="dialog"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("heading", { name: "Not ready to flash" }),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Flash history" }));
+    expect(screen.queryByRole("button", { name: "Flash version" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Back to setup" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Clear history" }));
+    expect(invoke).not.toHaveBeenCalledWith("flash_history_clear");
+    await user.click(screen.getByRole("button", { name: "Confirm clear?" }));
+    expect(invoke).toHaveBeenCalledWith("flash_history_clear");
+
+    await user.click(screen.getByRole("button", { name: "Back to setup" }));
+    expect(screen.getByRole("button", { name: "Flash version" })).toBeTruthy();
+  });
+
+  it("keeps manual COM port mutually exclusive with target rows, hides auto-port on multiple matches, and wires Open Settings on remote_unconfigured", async () => {
+    mockIPC(() => undefined);
+    const onOpenSettings = vi.fn();
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_route_path") {
+          const p = String(args?.path ?? "");
+          if (p.startsWith("\\\\nas\\")) {
+            return {
+              action: "remote_unconfigured",
+              reason: "missing_python",
+              matchedRoot: "\\\\nas\\fw",
+              suggestedRoot: null,
+            } as T;
+          }
+          return { action: "local", reason: null } as T;
+        }
+        if (command === "flash_resolve_version") {
+          return {
+            inputPath: "D:\\Firmware\\V1.pac",
+            normalizedPath: "D:\\Firmware\\V1.pac",
+            isRemote: false,
+            isArchive: false,
+            engine: "unisoc",
+            selectedFile: "V1.pac",
+            summary: "V1.pac",
+            packageProduct: null,
+            packageChip: null,
+            candidates: [],
+            daPath: null,
+            authPath: null,
+            partitions: [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [
+              {
+                id: "adb:U1",
+                transport: "adb",
+                label: "ADB · U1",
+                serial: "U1",
+                port: null,
+                model: "P1",
+                product: "P1",
+                socVendor: "Unisoc",
+                socModel: "T606",
+                unlocked: null,
+                userspace: null,
+                compatibility: "recommended",
+                score: 90,
+                reasons: [],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: "unisoc_download",
+                  transition: "automatic",
+                  commandHint: null,
+                  instruction: "Auto reboot.",
+                },
+              },
+              {
+                id: "adb:U2",
+                transport: "adb",
+                label: "ADB · U2",
+                serial: "U2",
+                port: null,
+                model: "P2",
+                product: "P2",
+                socVendor: "Unisoc",
+                socModel: "T606",
+                unlocked: null,
+                userspace: null,
+                compatibility: "recommended",
+                score: 90,
+                reasons: [],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: "unisoc_download",
+                  transition: "automatic",
+                  commandHint: null,
+                  instruction: "Auto reboot.",
+                },
+              },
+            ],
+            recommendedId: "adb:U1",
+            multipleMatches: true,
+            defaultModeGuidance: "UNISOC",
+          } as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+
+    const pathInput = screen.getByLabelText("Firmware version path");
+    await user.type(pathInput, "\\\\nas\\fw\\V1.pac");
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await user.click(
+      await screen.findByRole("button", { name: "Open Settings" }),
+    );
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+
+    await user.clear(pathInput);
+    await user.type(pathInput, "D:\\Firmware\\V1.pac");
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC · PAC");
+
+    expect(
+      screen.queryByRole("radio", { name: /Auto-detect download COM port/ }),
+    ).toBeNull();
+
+    const targetRadio = screen.getByRole("radio", { name: /ADB · U1/ });
+    await user.click(targetRadio);
+    expect(targetRadio.getAttribute("aria-checked")).toBe("true");
+
+    const manualPortInput = screen.getByLabelText("COM override");
+    await user.type(manualPortInput, "9");
+    expect(targetRadio.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("COM9")).toBeTruthy();
+
+    await user.click(targetRadio);
+    expect(targetRadio.getAttribute("aria-checked")).toBe("true");
+    expect(manualPortInput).toHaveProperty("value", "");
+  });
+
+  it("strips leading COM prefix in VendorFlashPanel and shows inline disabled reasons", async () => {
+    const user = userEvent.setup();
+    render(
+      <VendorFlashPanel
+        engines={{ mtk_v5: true, mtk_v6: false, unisoc: true }}
+        sourceFolder=""
+        firmwareName="demo.pac"
+        language="en"
+        blocked={false}
+        onBusy={() => {}}
+      />,
+    );
+
+    const flashBtn = screen.getByRole("button", {
+      name: "Stage package and confirm flash",
+    });
+    expect(flashBtn).toHaveProperty("disabled", true);
+    expect(
+      screen.getByText("Selected file must end with .txt for this engine."),
+    ).toBeTruthy();
+
+    await user.selectOptions(
+      screen.getByLabelText("Vendor package engine"),
+      "unisoc",
+    );
+    expect(
+      screen.getByText("Enter a valid COM port number (e.g. 5 or COM5)."),
+    ).toBeTruthy();
+
+    await user.type(screen.getByLabelText("COM port number"), "COM12");
+    expect(flashBtn).toHaveProperty("disabled", false);
   });
 });

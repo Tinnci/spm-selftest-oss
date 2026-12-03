@@ -109,19 +109,22 @@ export function UpdateSettings({
             {t("settings.update.openInstaller")}
           </Button>
         ) : null}
-        {message ? (
-          status === "idle" && availableVersion ? (
-            <Badge variant="secondary" role="status">
-              {message}
-            </Badge>
-          ) : (
-            <span className="quiet settings-update-status" role="status">
-              {message}
-            </span>
-          )
-        ) : null}
+        <span className="settings-update-live" role="status" aria-live="polite">
+          {message ? (
+            status === "idle" && availableVersion ? (
+              <Badge variant="secondary">{message}</Badge>
+            ) : (
+              <span className="quiet settings-update-status">{message}</span>
+            )
+          ) : null}
+        </span>
       </div>
-      {status === "installing" ? <Progress value={progressValue} /> : null}
+      {status === "installing" ? (
+        <Progress
+          value={progressValue}
+          aria-label={progressText || t("settings.update.installing")}
+        />
+      ) : null}
       {portable && !portableReplace && availableVersion ? (
         <p className="quiet settings-note text-xs">
           {t("settings.update.portableHint")}
