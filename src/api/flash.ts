@@ -219,6 +219,8 @@ export type FlashStage =
   | "waiting_adb"
   | "done";
 
+export type FlashUserAction = "enter_download_mode" | "approve_usb_debugging";
+
 export type FlashProgressEvent = {
   stage: FlashStage;
   message: string;
@@ -229,6 +231,8 @@ export type FlashProgressEvent = {
   targetTotal?: number | null;
   bytesPerSec?: number | null;
   etaSeconds?: number | null;
+  substage?: string | null;
+  actionRequired?: FlashUserAction | null;
 };
 
 export type BatchTargetSpec = {

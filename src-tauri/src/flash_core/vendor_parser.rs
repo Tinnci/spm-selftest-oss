@@ -54,12 +54,14 @@ pub struct VendorParsedUpdate {
     pub stage: FlashStage,
     pub message: String,
     pub percent: Option<u8>,
+    pub substage: Option<String>,
 }
 
 pub struct VendorStreamParser {
     engine: FlashEngine,
     current_stage: FlashStage,
     current_message: String,
+    current_substage: Option<String>,
     last_percent: Option<u8>,
     detected_port: Option<String>,
     port_enumerated: bool,
@@ -149,6 +151,7 @@ impl VendorStreamParser {
             engine,
             current_stage: FlashStage::Flashing,
             current_message: "Running vendor flash tool…".into(),
+            current_substage: None,
             last_percent: None,
             detected_port: None,
             port_enumerated: false,
@@ -168,12 +171,20 @@ impl VendorStreamParser {
         }
     }
 
-    pub fn current_event(&self) -> (FlashStage, String, Option<u8>) {
+    pub fn current_event(&self) -> (FlashStage, String, Option<u8>, Option<String>) {
         (
             self.current_stage,
             self.current_message.clone(),
             self.last_percent,
+            self.current_substage.clone(),
         )
+    }
+
+    pub fn sync_stage(&mut self, stage: FlashStage, message: String, substage: Option<&str>) {
+        self.current_stage = stage;
+        self.current_message = message;
+        self.last_percent = None;
+        self.current_substage = substage.map(str::to_owned);
     }
 
     pub fn reset_reported(&self) -> bool {
@@ -196,14 +207,18 @@ impl VendorStreamParser {
         stage: FlashStage,
         message: String,
         percent: Option<u8>,
+        substage: Option<&str>,
     ) -> VendorParsedUpdate {
+        let substage_owned = substage.map(str::to_owned);
         self.current_stage = stage;
         self.current_message = message.clone();
         self.last_percent = percent;
+        self.current_substage = substage_owned.clone();
         VendorParsedUpdate {
             stage,
             message,
             percent,
+            substage: substage_owned,
         }
     }
 
@@ -241,7 +256,7 @@ impl VendorStreamParser {
                 Some(port) => format!("Waiting for {port}"),
                 None => "Waiting for MediaTek download port".into(),
             };
-            return Some(self.apply_update(FlashStage::WaitingPort, msg, None));
+            return Some(self.apply_update(FlashStage::WaitingPort, msg, None, None));
         }
 
         if lower.contains("searchusbportpool failed")
@@ -264,7 +279,12 @@ impl VendorStreamParser {
                 Some(port) => format!("{port} detected · Connecting…"),
                 None => "Port detected · Connecting…".into(),
             };
-            return Some(self.apply_update(FlashStage::Flashing, msg, None));
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                msg,
+                None,
+                Some("brom_handshake"),
+            ));
         }
 
         if lower.contains("0xc0010001")
@@ -286,6 +306,7 @@ impl VendorStreamParser {
                 FlashStage::Flashing,
                 "BROM connected · Loading Download Agent…".into(),
                 None,
+                Some("da_load"),
             ));
         }
 
@@ -296,6 +317,7 @@ impl VendorStreamParser {
                 FlashStage::Flashing,
                 "Device connected · Preparing to write".into(),
                 None,
+                Some("da_load"),
             ));
         }
 
@@ -311,7 +333,12 @@ impl VendorStreamParser {
                 Some(name) => format!("Writing {name}…"),
                 None => "Writing firmware…".into(),
             };
-            return Some(self.apply_update(FlashStage::Flashing, msg, None));
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                msg,
+                None,
+                Some("partition_write"),
+            ));
         }
 
         if lower.contains("download succeeded") {
@@ -320,6 +347,7 @@ impl VendorStreamParser {
                 FlashStage::Verifying,
                 "Firmware written".into(),
                 Some(100),
+                None,
             ));
         }
 
@@ -339,7 +367,12 @@ impl VendorStreamParser {
             }
             self.writes_started = true;
             let msg = self.format_write_progress(pct);
-            return Some(self.apply_update(FlashStage::Flashing, msg, Some(pct)));
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                msg,
+                Some(pct),
+                Some("partition_write"),
+            ));
         }
 
         None
@@ -357,6 +390,7 @@ impl VendorStreamParser {
                 FlashStage::Verifying,
                 "Firmware written".into(),
                 Some(100),
+                None,
             ));
         }
         if lower.starts_with("download result = failed;") {
@@ -369,6 +403,7 @@ impl VendorStreamParser {
                 FlashStage::WaitingPort,
                 "Waiting for UNISOC download port…".into(),
                 None,
+                None,
             ));
         }
 
@@ -378,7 +413,12 @@ impl VendorStreamParser {
                 return None;
             }
             self.last_step_label = Some("PAC loading".into());
-            return Some(self.apply_update(FlashStage::Staging, "Loading PAC image…".into(), pct));
+            return Some(self.apply_update(
+                FlashStage::Staging,
+                "Loading PAC image…".into(),
+                pct,
+                Some("vendor_load_pac"),
+            ));
         }
 
         if lower.contains("fdl2") {
@@ -388,6 +428,7 @@ impl VendorStreamParser {
                 FlashStage::Flashing,
                 "Connecting (FDL2)…".into(),
                 None,
+                Some("brom_handshake"),
             ));
         }
         if lower.contains("fdl1") {
@@ -397,13 +438,19 @@ impl VendorStreamParser {
                 FlashStage::Flashing,
                 "Connecting (FDL1)…".into(),
                 None,
+                Some("brom_handshake"),
             ));
         }
 
         if lower.contains("backup nv") || lower.contains("readnv") || lower.contains("nv backup") {
             self.port_enumerated = true;
             self.last_step_label = Some("NV backup".into());
-            return Some(self.apply_update(FlashStage::Flashing, "Backing up NV…".into(), None));
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                "Backing up NV…".into(),
+                None,
+                Some("nv_backup"),
+            ));
         }
 
         if lower.contains("reset") && (lower.contains("succeed") || lower.contains("pass")) {
@@ -421,11 +468,19 @@ impl VendorStreamParser {
             ) && !lower.contains("download")
                 && !lower.contains("flash")
                 && !lower.contains("write");
-            if !in_prep {
+            let substage = if in_prep {
+                self.current_substage.clone()
+            } else {
                 self.writes_started = true;
-            }
+                Some("partition_write".into())
+            };
             let msg = self.format_write_progress(pct);
-            return Some(self.apply_update(FlashStage::Flashing, msg, Some(pct)));
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                msg,
+                Some(pct),
+                substage.as_deref(),
+            ));
         }
 
         None
@@ -698,5 +753,91 @@ mod tests {
         assert_eq!(parser.detected_port(), None);
         parser.observe("Searching user specified com port COM3");
         assert_eq!(parser.detected_port(), Some("COM3"));
+    }
+
+    #[test]
+    fn emits_substages_and_preserves_synced_reboot_stage_across_unparsed_lines() {
+        let mut mtk = VendorStreamParser::new(FlashEngine::MtkV5);
+        assert_eq!(mtk.observe("Searching USB port...").unwrap().substage, None);
+        mtk.sync_stage(
+            FlashStage::Rebooting,
+            "Rebooting SER1 to trigger MediaTek PreLoader VCOM mode…".into(),
+            Some("adb_reboot"),
+        );
+        assert!(mtk.observe("still polling usb pool").is_none());
+        let (stage, msg, pct, substage) = mtk.current_event();
+        assert_eq!(stage, FlashStage::Rebooting);
+        assert!(msg.contains("SER1"));
+        assert_eq!(pct, None);
+        assert_eq!(substage.as_deref(), Some("adb_reboot"));
+
+        assert_eq!(
+            mtk.observe("USB port is obtained")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("brom_handshake")
+        );
+        assert_eq!(
+            mtk.observe("BROM connected").unwrap().substage.as_deref(),
+            Some("da_load")
+        );
+        assert_eq!(
+            mtk.observe("DA Connected").unwrap().substage.as_deref(),
+            Some("da_load")
+        );
+        assert_eq!(
+            mtk.observe("WRITE TO PARTITION [ super ]")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("partition_write")
+        );
+        assert_eq!(
+            mtk.observe("Download Flash 50%")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("partition_write")
+        );
+        assert_eq!(mtk.observe("Download Succeeded.").unwrap().substage, None);
+
+        let mut unisoc = VendorStreamParser::new(FlashEngine::Unisoc);
+        assert_eq!(
+            unisoc
+                .observe("Loading PAC 20%")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("vendor_load_pac")
+        );
+        assert_eq!(
+            unisoc
+                .observe("Downloading FDL1")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("brom_handshake")
+        );
+        assert_eq!(
+            unisoc
+                .observe("Downloading FDL2")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("brom_handshake")
+        );
+        assert_eq!(
+            unisoc.observe("Backup NV...").unwrap().substage.as_deref(),
+            Some("nv_backup")
+        );
+        assert_eq!(
+            unisoc
+                .observe("Download Flash 40%")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("partition_write")
+        );
     }
 }

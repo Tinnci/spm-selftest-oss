@@ -22,7 +22,7 @@ use super::staging::{StagingDir, prepare_local_payload};
 use super::types::{
     AdbReconnectStatus, BatchTargetOutcome, BatchTargetSpec, DirectFlashBatchOptions,
     DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FlashEngine, FlashProgressEvent,
-    FlashStage, ResolvedFirmware, WriteConfirmation,
+    FlashStage, FlashUserAction, ResolvedFirmware, WriteConfirmation,
 };
 use super::vendor_runner::{run_vendor_streaming, run_vendor_streaming_with_trigger};
 
@@ -34,19 +34,22 @@ fn emit_event(
     stage: FlashStage,
     message: String,
     percent: Option<u8>,
-    log_line: Option<String>,
+    substage: Option<&str>,
+    action_required: Option<FlashUserAction>,
     ctx: Option<(&str, usize, usize)>,
 ) {
     on_progress(FlashProgressEvent {
         stage,
         message,
         percent,
-        log_line,
+        log_line: None,
         target_id: ctx.map(|(id, _, _)| id.to_owned()),
         target_index: ctx.map(|(_, idx, _)| idx),
         target_total: ctx.map(|(_, _, total)| total),
         bytes_per_sec: None,
         eta_seconds: None,
+        substage: substage.map(str::to_owned),
+        action_required,
     });
 }
 
@@ -112,6 +115,7 @@ fn trigger_adb_download_reboot(
                 FlashStage::Rebooting,
                 format!("Rebooting {adb_serial} to UNISOC download mode…"),
                 None,
+                Some("adb_reboot"),
                 None,
                 ctx,
             );
@@ -138,6 +142,7 @@ fn trigger_adb_download_reboot(
                     format!("Rebooting {adb_serial} to trigger MediaTek PreLoader VCOM mode…")
                 },
                 None,
+                Some("adb_reboot"),
                 None,
                 ctx,
             );
@@ -219,12 +224,14 @@ fn wait_for_download_port(
         FlashEngine::Unisoc => "Waiting for UNISOC download COM port…",
         _ => "Waiting for MediaTek VCOM / PreLoader COM port…",
     };
+    let action_required = (!prefer_new).then_some(FlashUserAction::EnterDownloadMode);
     emit_event(
         on_progress,
         FlashStage::WaitingPort,
         wait_msg.into(),
         None,
         None,
+        action_required,
         params.ctx,
     );
     let timeout = Duration::from_secs(params.port_timeout_secs.unwrap_or(60));
@@ -264,6 +271,7 @@ where
             FlashStage::Flashing,
             format!("Starting {label} on {port_label}…"),
             None,
+            Some("prelaunch_tool"),
             None,
             params.ctx,
         );
@@ -296,6 +304,7 @@ where
         on_progress,
         FlashStage::Flashing,
         format!("Flashing {label} on COM{port}…"),
+        None,
         None,
         None,
         params.ctx,
@@ -333,6 +342,7 @@ fn execute_unisoc_target(
         FlashStage::Verifying,
         "Verifying PAC checksums…".into(),
         None,
+        Some("pac_verify"),
         None,
         params.ctx,
     );
@@ -535,6 +545,7 @@ fn execute_fastboot_target(
                     FlashStage::Rebooting,
                     format!("Rebooting {adb_serial} to {target_mode}…"),
                     None,
+                    Some("adb_reboot"),
                     None,
                     params.ctx,
                 );
@@ -577,6 +588,7 @@ fn execute_fastboot_target(
             FlashStage::Rebooting,
             format!("Switching {fb_serial} to Fastbootd…"),
             None,
+            Some("fastbootd_switch"),
             None,
             params.ctx,
         );
@@ -604,12 +616,13 @@ fn execute_fastboot_target(
         } else {
             local_root.join(&img.relative_path)
         };
-        let percent = (((idx + 1) * 100) / total_images) as u8;
+        let (start_percent, end_percent) = fastboot_partition_percents(idx, total_images);
         emit_event(
             on_progress,
             FlashStage::Flashing,
             format!("Flashing {} ({}/{})…", img.partition, idx + 1, total_images),
-            Some(percent),
+            Some(start_percent),
+            Some("partition_write"),
             None,
             params.ctx,
         );
@@ -623,11 +636,29 @@ fn execute_fastboot_target(
                 image_path.as_os_str(),
             ],
         )?;
+        emit_event(
+            on_progress,
+            FlashStage::Flashing,
+            format!("Flashed {} ({}/{})", img.partition, idx + 1, total_images),
+            Some(end_percent),
+            Some("partition_write"),
+            None,
+            params.ctx,
+        );
         if !res.is_empty() {
             outputs.push(res);
         }
     }
     if params.reset {
+        emit_event(
+            on_progress,
+            FlashStage::Rebooting,
+            "Rebooting device…".into(),
+            None,
+            Some("post_flash_reboot"),
+            None,
+            params.ctx,
+        );
         let reboot_res = run_capture(
             &fastboot,
             &[
@@ -813,6 +844,7 @@ fn execute_target_with_payload(
                     "Waiting for ADB device to come online…".into(),
                     None,
                     None,
+                    None,
                     params.ctx,
                 );
                 match wait_for_adb_device(
@@ -906,6 +938,7 @@ fn execute_target_with_payload(
         "Firmware flashing completed.".into(),
         Some(batch_done_percent(params.ctx)),
         None,
+        None,
         params.ctx,
     );
 
@@ -938,6 +971,7 @@ fn resolve_and_stage_for_execution(
         on_progress,
         FlashStage::Resolving,
         resolving_msg.to_owned(),
+        None,
         None,
         None,
         None,
@@ -1037,6 +1071,7 @@ pub fn execute_batch(
             FlashStage::Flashing,
             format!("Starting target {}/{total}: {label}", idx + 1),
             Some(((idx * 100) / total) as u8),
+            Some("batch_target_start"),
             None,
             ctx,
         );
@@ -1081,6 +1116,7 @@ pub fn execute_batch(
                     FlashStage::Done,
                     format!("Target {}/{total} failed: {label}", idx + 1),
                     Some(batch_done_percent(ctx)),
+                    Some("target_failed"),
                     None,
                     ctx,
                 );
@@ -1107,6 +1143,15 @@ pub fn execute_batch(
     })
 }
 
+fn fastboot_partition_percents(idx: usize, total_images: usize) -> (u8, u8) {
+    if total_images == 0 {
+        return (0, 100);
+    }
+    let start = ((idx * 100) / total_images).min(100) as u8;
+    let end = (((idx + 1) * 100) / total_images).min(100) as u8;
+    (start, end)
+}
+
 fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
     match ctx {
         Some((_, index, total)) if total > 0 => ((index * 100) / total).min(100) as u8,
@@ -1116,7 +1161,10 @@ fn batch_done_percent(ctx: Option<(&str, usize, usize)>) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::batch_done_percent;
+    use super::{
+        FlashProgressEvent, FlashStage, FlashUserAction, batch_done_percent,
+        fastboot_partition_percents,
+    };
 
     #[test]
     fn computes_monotonic_batch_completion_percent() {
@@ -1126,5 +1174,50 @@ mod tests {
         assert_eq!(batch_done_percent(Some(("d1", 1, 3))), 33);
         assert_eq!(batch_done_percent(Some(("d2", 2, 3))), 66);
         assert_eq!(batch_done_percent(Some(("d3", 3, 3))), 100);
+    }
+
+    #[test]
+    fn computes_fastboot_partition_start_and_end_percents() {
+        assert_eq!(fastboot_partition_percents(0, 1), (0, 100));
+        assert_eq!(fastboot_partition_percents(0, 4), (0, 25));
+        assert_eq!(fastboot_partition_percents(1, 4), (25, 50));
+        assert_eq!(fastboot_partition_percents(3, 4), (75, 100));
+    }
+
+    #[test]
+    fn serializes_progress_event_substage_and_action_required_in_camel_case() {
+        let event = FlashProgressEvent {
+            stage: FlashStage::WaitingPort,
+            message: "Waiting for MediaTek VCOM / PreLoader COM port…".into(),
+            percent: None,
+            log_line: None,
+            target_id: None,
+            target_index: None,
+            target_total: None,
+            bytes_per_sec: None,
+            eta_seconds: None,
+            substage: Some("adb_unauthorized".into()),
+            action_required: Some(FlashUserAction::EnterDownloadMode),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json["substage"], "adb_unauthorized");
+        assert_eq!(json["actionRequired"], "enter_download_mode");
+
+        let plain = FlashProgressEvent {
+            stage: FlashStage::Flashing,
+            message: "Flashing".into(),
+            percent: Some(50),
+            log_line: None,
+            target_id: None,
+            target_index: None,
+            target_total: None,
+            bytes_per_sec: None,
+            eta_seconds: None,
+            substage: None,
+            action_required: None,
+        };
+        let plain_json = serde_json::to_value(&plain).unwrap();
+        assert!(plain_json.get("substage").is_none());
+        assert!(plain_json.get("actionRequired").is_none());
     }
 }

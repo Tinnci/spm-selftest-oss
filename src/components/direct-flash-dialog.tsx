@@ -43,6 +43,10 @@ import {
   localizeFlashText,
 } from "@/selftest/flash-i18n";
 import { extractLogPathFromError } from "@/selftest/flash-outcome";
+import {
+  buildFlashRunPlan,
+  type FlashRunPlan,
+} from "@/selftest/flash-pipeline";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -151,6 +155,7 @@ export function DirectFlashDialog({
   const [waitAdb, setWaitAdb] = useState(false);
   const [autoCapture, setAutoCapture] = useState(false);
   const [flashing, setFlashing] = useState(false);
+  const [activeRunPlan, setActiveRunPlan] = useState<FlashRunPlan | null>(null);
   const [stageEvent, setStageEvent] = useState<FlashProgressEvent | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [inspectError, setInspectError] = useState("");
@@ -561,8 +566,27 @@ export function DirectFlashDialog({
     setStageEvent(null);
     setBatchOutcomes([]);
     setCapturedSerial(null);
-    const selectedTarget = discovery?.targets.find(
-      (item) => item.id === selectedTargetId,
+    const selectedTarget =
+      discovery?.targets.find((item) => item.id === selectedTargetId) ?? null;
+    const selectedBatchTargets = (discovery?.targets ?? [])
+      .filter((item) => batchIds.includes(item.id))
+      .map((item) => ({ id: item.id, label: item.label }));
+    setActiveRunPlan(
+      buildFlashRunPlan({
+        resolved,
+        cachedHit,
+        selectedTarget,
+        selectedTargetId,
+        manualPort,
+        autoEnterMode,
+        mtkRebootMode,
+        reset,
+        waitAdb,
+        autoCapture,
+        batchMode,
+        batchTargets: selectedBatchTargets,
+        continueOnError,
+      }),
     );
     const parsedPortSnapshot = manualPort.trim()
       ? Number(manualPort.trim())
@@ -1018,12 +1042,39 @@ export function DirectFlashDialog({
     </>
   );
 
+  const selectedTargetForPreview =
+    discovery?.targets.find((item) => item.id === selectedTargetId) ?? null;
+  const batchTargetsForPreview = (discovery?.targets ?? [])
+    .filter((item) => batchIds.includes(item.id))
+    .map((item) => ({ id: item.id, label: item.label }));
+  const previewPlan =
+    resolved?.engine && canFlash
+      ? buildFlashRunPlan({
+          resolved,
+          cachedHit,
+          selectedTarget: selectedTargetForPreview,
+          selectedTargetId,
+          manualPort,
+          autoEnterMode,
+          mtkRebootMode,
+          reset,
+          waitAdb,
+          autoCapture,
+          batchMode,
+          batchTargets: batchTargetsForPreview,
+          continueOnError,
+        })
+      : null;
+
   const activityContent = (
     <CurrentAttemptCard
       flashing={flashing}
       busy={busy}
       canFlash={canFlash}
       stageEvent={stageEvent}
+      runPlan={flashing || lastError ? activeRunPlan : previewPlan}
+      batchOutcomes={batchOutcomes}
+      continueOnError={continueOnError}
       lastResult={lastResult}
       lastBatchResult={lastBatchResult}
       lastError={lastError}

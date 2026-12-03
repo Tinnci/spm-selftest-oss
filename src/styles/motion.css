@@ -246,7 +246,28 @@
   }
 }
 
+@keyframes flash-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+[data-slot="progress-indicator"][data-indeterminate="true"] {
+  width: 34%;
+  animation: flash-progress-indeterminate 1.4s ease-in-out infinite;
+  transition: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  [data-slot="progress-indicator"][data-indeterminate="true"] {
+    width: 40%;
+    transform: translateX(75%);
+    opacity: 0.65;
+  }
+
   *,
   *::before,
   *::after {

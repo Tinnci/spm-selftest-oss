@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::logs::append_flash_log_lines;
-use super::types::{FlashEngine, FlashProgressEvent, FlashStage};
+use super::types::{FlashEngine, FlashProgressEvent};
 use super::vendor_parser::{VendorParsedUpdate, VendorStreamParser, is_vendor_port_search_line};
 
 pub fn vendor_exit_warning(exit_code: i32) -> Option<String> {
@@ -33,7 +33,10 @@ fn run_vendor_process_inner<F>(
     mut on_tick: F,
 ) -> Result<VendorProcessResult, String>
 where
-    F: FnMut(Option<(&str, Option<VendorParsedUpdate>, &VendorStreamParser)>) -> Result<(), String>,
+    F: FnMut(
+        Option<(&str, Option<VendorParsedUpdate>)>,
+        &mut VendorStreamParser,
+    ) -> Result<(), String>,
 {
     let log = OpenOptions::new()
         .create(true)
@@ -74,7 +77,7 @@ where
             let text = String::from_utf8_lossy(&complete).trim().to_owned();
             if !text.is_empty() {
                 let parsed = parser.observe(&text);
-                if let Err(err) = on_tick(Some((&text, parsed, &parser))) {
+                if let Err(err) = on_tick(Some((&text, parsed)), &mut parser) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(err);
@@ -90,7 +93,7 @@ where
                 detected_port: parser.detected_port().map(str::to_owned),
             });
         }
-        if let Err(err) = on_tick(None) {
+        if let Err(err) = on_tick(None, &mut parser) {
             let _ = child.kill();
             let _ = child.wait();
             return Err(err);
@@ -110,8 +113,8 @@ pub fn run_vendor_process<F>(
 where
     F: FnMut(&str, Option<VendorParsedUpdate>, &VendorStreamParser),
 {
-    run_vendor_process_inner(exe, args, engine, log_path, start_offset, |tick| {
-        if let Some((text, parsed, parser)) = tick {
+    run_vendor_process_inner(exe, args, engine, log_path, start_offset, |tick, parser| {
+        if let Some((text, parsed)) = tick {
             on_line(text, parsed, parser);
         }
         Ok(())
@@ -152,52 +155,75 @@ pub fn run_vendor_streaming_with_trigger(
         FlashEngine::Unisoc => Duration::from_secs(20),
         _ => Duration::from_secs(5),
     };
-    let result = run_vendor_process_inner(exe, args, engine, log_path, start_offset, |tick| {
-        match tick {
-            Some((text, parsed, parser)) => {
-                if tail.len() >= 40 {
-                    tail.remove(0);
+    let result =
+        run_vendor_process_inner(exe, args, engine, log_path, start_offset, |tick, parser| {
+            match tick {
+                Some((text, parsed)) => {
+                    if tail.len() >= 40 {
+                        tail.remove(0);
+                    }
+                    tail.push(text.to_owned());
+                    let (stage, message, percent, substage) = match parsed {
+                        Some(update) => (
+                            update.stage,
+                            update.message,
+                            update.percent,
+                            update.substage,
+                        ),
+                        None => parser.current_event(),
+                    };
+                    on_progress(FlashProgressEvent {
+                        stage,
+                        message,
+                        percent,
+                        log_line: Some(text.to_owned()),
+                        target_id: ctx.map(|(id, _, _)| id.to_owned()),
+                        target_index: ctx.map(|(_, idx, _)| idx),
+                        target_total: ctx.map(|(_, _, total)| total),
+                        bytes_per_sec: None,
+                        eta_seconds: None,
+                        substage,
+                        action_required: None,
+                    });
+                    if !triggered
+                        && is_vendor_port_search_line(engine, text)
+                        && let Some(trigger) = on_ready.as_deref_mut()
+                    {
+                        triggered = true;
+                        let mut synced = |event: FlashProgressEvent| {
+                            parser.sync_stage(
+                                event.stage,
+                                event.message.clone(),
+                                event.substage.as_deref(),
+                            );
+                            on_progress(event);
+                        };
+                        trigger(&mut synced)?;
+                    }
                 }
-                tail.push(text.to_owned());
-                let (stage, message, percent) = match parsed {
-                    Some(update) => (update.stage, update.message, update.percent),
-                    None => parser.current_event(),
-                };
-                on_progress(FlashProgressEvent {
-                    stage,
-                    message,
-                    percent,
-                    log_line: Some(text.to_owned()),
-                    target_id: ctx.map(|(id, _, _)| id.to_owned()),
-                    target_index: ctx.map(|(_, idx, _)| idx),
-                    target_total: ctx.map(|(_, _, total)| total),
-                    bytes_per_sec: None,
-                    eta_seconds: None,
-                });
-                if !triggered
-                    && is_vendor_port_search_line(engine, text)
-                    && let Some(trigger) = on_ready.as_deref_mut()
-                {
-                    triggered = true;
-                    trigger(on_progress)?;
+                None => {
+                    if !triggered
+                        && started.elapsed() >= fallback_delay
+                        && let Some(trigger) = on_ready.as_deref_mut()
+                    {
+                        triggered = true;
+                        let mut synced = |event: FlashProgressEvent| {
+                            parser.sync_stage(
+                                event.stage,
+                                event.message.clone(),
+                                event.substage.as_deref(),
+                            );
+                            on_progress(event);
+                        };
+                        trigger(&mut synced)?;
+                    }
                 }
             }
-            None => {
-                if !triggered
-                    && started.elapsed() >= fallback_delay
-                    && let Some(trigger) = on_ready.as_deref_mut()
-                {
-                    triggered = true;
-                    trigger(on_progress)?;
-                }
-            }
-        }
-        Ok(())
-    })?;
+            Ok(())
+        })?;
     if let Some(warning) = vendor_exit_warning(result.exit_code) {
         tail.push(warning);
     }
-    let _ = FlashStage::Flashing;
     Ok((
         result.exit_code,
         result.verified,

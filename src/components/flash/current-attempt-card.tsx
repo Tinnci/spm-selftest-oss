@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRight,
+  Check,
   CheckCircle2,
   FileText,
   RefreshCw,
@@ -12,6 +14,7 @@ import {
 } from "lucide-react";
 import {
   cancelFlashPrepare,
+  type BatchTargetOutcome,
   type DirectFlashBatchResult,
   type DirectFlashResult,
   type FlashProgressEvent,
@@ -29,9 +32,96 @@ import {
   extractLogPathFromError,
   stripLogPathSuffix,
 } from "@/selftest/flash-outcome";
+import {
+  buildFlashAnticipation,
+  type FlashBatchLookahead,
+  type FlashPipelineStep,
+  type FlashRunPlan,
+} from "@/selftest/flash-pipeline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+
+function PipelineStepper({ steps }: { steps: FlashPipelineStep[] }) {
+  if (steps.length === 0) return null;
+  return (
+    <ol className="flash-stepper" aria-label={t("directFlash.pipelineAria")}>
+      {steps.map((step, idx) => (
+        <li key={step.id} className="flash-stepper-item">
+          <span
+            className="flash-stepper-pill"
+            data-state={step.state}
+            aria-current={step.state === "active" ? "step" : undefined}
+          >
+            {step.state === "done" && <Check aria-hidden="true" size={11} />}
+            {step.state === "error" && <XCircle aria-hidden="true" size={11} />}
+            {step.state === "cancelled" && (
+              <AlertTriangle aria-hidden="true" size={11} />
+            )}
+            <span>{step.label}</span>
+          </span>
+          {idx < steps.length - 1 && (
+            <span
+              className="flash-stepper-connector"
+              data-done={step.state === "done" ? "true" : undefined}
+              aria-hidden="true"
+            />
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function BatchLookaheadStrip({
+  lookahead,
+}: {
+  lookahead: FlashBatchLookahead;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-2.5 py-1.5 text-xs">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span className="font-medium text-foreground">
+          {t("directFlash.batch.progress", {
+            current: lookahead.currentIndex,
+            total: lookahead.total,
+          })}
+        </span>
+        <span className="text-muted-foreground">·</span>
+        <span className="truncate text-muted-foreground">
+          {lookahead.nextLabel
+            ? t("directFlash.batch.nextDevice", { target: lookahead.nextLabel })
+            : t("directFlash.batch.lastDevice")}
+        </span>
+        {!lookahead.continueOnError && (
+          <>
+            <span className="text-muted-foreground">·</span>
+            <span className="text-muted-foreground">
+              {t("directFlash.batch.stopOnError")}
+            </span>
+          </>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-1" aria-hidden="true">
+        {lookahead.items.map((item) => (
+          <span
+            key={item.id}
+            title={item.label}
+            className={
+              item.state === "passed"
+                ? "size-2 rounded-full bg-emerald-600 dark:bg-emerald-400"
+                : item.state === "failed"
+                  ? "size-2 rounded-full bg-destructive"
+                  : item.state === "active"
+                    ? "size-2.5 rounded-full bg-primary"
+                    : "size-2 rounded-full bg-border"
+            }
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function OpenLogButton({ logPath }: { logPath: string | null }) {
   if (!logPath || !desktop()) return null;
@@ -87,6 +177,9 @@ export function CurrentAttemptCard({
   busy,
   canFlash,
   stageEvent,
+  runPlan = null,
+  batchOutcomes = [],
+  continueOnError = true,
   lastResult,
   lastBatchResult,
   lastError,
@@ -105,6 +198,9 @@ export function CurrentAttemptCard({
   busy: boolean;
   canFlash: boolean;
   stageEvent: FlashProgressEvent | null;
+  runPlan?: FlashRunPlan | null;
+  batchOutcomes?: BatchTargetOutcome[];
+  continueOnError?: boolean;
   lastResult: DirectFlashResult | null;
   lastBatchResult: DirectFlashBatchResult | null;
   lastError: string | null;
@@ -120,6 +216,10 @@ export function CurrentAttemptCard({
   onCaptureDevice?: (serial: string, note?: string) => void;
 }) {
   const [showAllLogs, setShowAllLogs] = useState(false);
+  const [stepTracker, setStepTracker] = useState<{
+    targetKey: string;
+    maxStep: number;
+  }>({ targetKey: "", maxStep: 0 });
 
   useEffect(() => {
     if (logs.length === 0) {
@@ -138,35 +238,111 @@ export function CurrentAttemptCard({
   });
   const effectiveLogPath = lastLogPath ?? attempt.logPath;
 
-  const runningPhaseHeadline = (() => {
-    switch (attempt.activePhaseIndex) {
-      case 0:
-        if (
-          stageEvent?.stage === "waiting_port" ||
-          stageEvent?.stage === "rebooting"
-        ) {
-          return attempt.portLabel
-            ? t("directFlash.phase.waitingPort", { port: attempt.portLabel })
-            : t("directFlash.phase.waitingPortGeneric");
-        }
-        return t("directFlash.phase.preparing");
-      case 1:
-        return t("directFlash.phase.connecting");
-      case 2:
-        return t("directFlash.phase.writing");
-      default:
-        return t("directFlash.phase.checkingAndroid");
-    }
-  })();
+  const effectiveRunPlan = runPlan ? { ...runPlan, continueOnError } : null;
+  const currentTargetKey = flashing
+    ? `${stageEvent?.targetIndex ?? 0}:${stageEvent?.targetId ?? ""}`
+    : "";
+  const effectivePrevMaxStep =
+    flashing && stepTracker.targetKey === currentTargetKey
+      ? stepTracker.maxStep
+      : 0;
+  const terminalState =
+    attempt.kind === "cancelled"
+      ? "cancelled"
+      : attempt.kind === "port_not_detected" ||
+          attempt.kind === "handshake_failed" ||
+          attempt.kind === "prewrite_blocked" ||
+          attempt.kind === "write_unknown" ||
+          attempt.kind === "failed"
+        ? "error"
+        : null;
 
-  const phaseLabels = [
-    attempt.portLabel
-      ? t("directFlash.phase.waitingPort", { port: attempt.portLabel })
-      : t("directFlash.phase.waitingPortGeneric"),
-    t("directFlash.phase.connecting"),
-    t("directFlash.phase.writing"),
-    t("directFlash.phase.checkingAndroid"),
+  const anticipation = buildFlashAnticipation(
+    effectiveRunPlan,
+    attempt.kind === "idle" ? null : stageEvent,
+    effectivePrevMaxStep,
+    {
+      batchOutcomes,
+      portLabel: attempt.portLabel,
+      terminalState,
+    },
+  );
+
+  useEffect(() => {
+    if (!flashing) {
+      setStepTracker((prev) =>
+        prev.maxStep === 0 && prev.targetKey === ""
+          ? prev
+          : { targetKey: "", maxStep: 0 },
+      );
+      return;
+    }
+    const nextMax = anticipation?.maxStepReached ?? 0;
+    setStepTracker((prev) =>
+      prev.targetKey === currentTargetKey && prev.maxStep === nextMax
+        ? prev
+        : { targetKey: currentTargetKey, maxStep: nextMax },
+    );
+  }, [flashing, currentTargetKey, anticipation?.maxStepReached]);
+
+  const runningPhaseHeadline =
+    anticipation?.headline ??
+    (() => {
+      switch (attempt.activePhaseIndex) {
+        case 0:
+          if (
+            stageEvent?.stage === "waiting_port" ||
+            stageEvent?.stage === "rebooting"
+          ) {
+            return attempt.portLabel
+              ? t("directFlash.phase.waitingPort", { port: attempt.portLabel })
+              : t("directFlash.phase.waitingPortGeneric");
+          }
+          return t("directFlash.phase.preparing");
+        case 1:
+          return t("directFlash.phase.connecting");
+        case 2:
+          return t("directFlash.phase.writing");
+        default:
+          return t("directFlash.phase.checkingAndroid");
+      }
+    })();
+
+  const fallbackSteps: FlashPipelineStep[] = [
+    {
+      id: "enter_mode",
+      label: attempt.portLabel
+        ? t("directFlash.phase.waitingPort", { port: attempt.portLabel })
+        : t("directFlash.step.waitPort"),
+      state:
+        attempt.activePhaseIndex > 0
+          ? "done"
+          : attempt.activePhaseIndex === 0
+            ? "active"
+            : "upcoming",
+    },
+    {
+      id: "connect",
+      label: t("directFlash.step.connect"),
+      state:
+        attempt.activePhaseIndex > 1
+          ? "done"
+          : attempt.activePhaseIndex === 1
+            ? "active"
+            : "upcoming",
+    },
+    {
+      id: "write",
+      label: t("directFlash.step.write"),
+      state:
+        attempt.activePhaseIndex > 2
+          ? "done"
+          : attempt.activePhaseIndex === 2
+            ? "active"
+            : "upcoming",
+    },
   ];
+  const activeSteps = anticipation?.steps ?? fallbackSteps;
 
   const writeConfirmation = lastResult
     ? (lastResult.writeConfirmation ??
@@ -256,63 +432,77 @@ export function CurrentAttemptCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-base font-semibold">
               <Zap aria-hidden="true" size={16} className="text-primary" />
-              {runningPhaseHeadline}
+              <span>{runningPhaseHeadline}</span>
             </h2>
             {(() => {
               const stats = formatTransferStats(
                 stageEvent?.bytesPerSec,
                 stageEvent?.etaSeconds,
               );
-              return stats ? (
+              const pct =
+                stageEvent?.percent !== null &&
+                stageEvent?.percent !== undefined
+                  ? `${Math.round(stageEvent.percent)}%`
+                  : null;
+              const rightText = [pct, stats].filter(Boolean).join(" · ");
+              return rightText ? (
                 <span className="font-mono text-xs text-muted-foreground">
-                  {stats}
+                  {rightText}
                 </span>
               ) : null;
             })()}
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            {phaseLabels.map((label, idx) => (
-              <Badge
-                key={label}
-                variant={
-                  idx === attempt.activePhaseIndex
-                    ? "default"
-                    : idx < attempt.activePhaseIndex
-                      ? "secondary"
-                      : "outline"
-                }
-              >
-                {label}
-              </Badge>
-            ))}
-          </div>
+          <PipelineStepper steps={activeSteps} />
+          <Progress value={stageEvent?.percent ?? null} />
           {stageEvent && (
-            <div className="flex flex-wrap items-center gap-2">
-              {(stageEvent.stage === "staging" ||
-                stageEvent.stage === "extracting") && (
-                <Badge variant="outline" className="shrink-0 text-[11px]">
-                  {t(
-                    stageEvent.stage === "staging"
-                      ? "directFlash.prepStep.staging"
-                      : "directFlash.prepStep.extracting",
-                  )}
-                </Badge>
+            <p
+              className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
+              role="status"
+            >
+              {stageEvent.targetIndex && stageEvent.targetTotal
+                ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
+                : ""}
+              {localizeFlashText(stageEvent.message)}
+            </p>
+          )}
+          {(anticipation?.upNext ||
+            anticipation?.actionRequired ||
+            anticipation?.expectation) && (
+            <div className="flash-anticipation">
+              {anticipation.upNext && (
+                <div className="flex items-start gap-1.5 text-foreground">
+                  <ArrowRight
+                    aria-hidden="true"
+                    size={13}
+                    className="mt-0.5 shrink-0 text-primary"
+                  />
+                  <span>
+                    <span className="font-medium">
+                      {t("directFlash.upNextLabel")}
+                    </span>{" "}
+                    {anticipation.upNext}
+                  </span>
+                </div>
               )}
-              <p
-                className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-                role="status"
-              >
-                {stageEvent.targetIndex && stageEvent.targetTotal
-                  ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
-                  : ""}
-                {localizeFlashText(stageEvent.message)}
-              </p>
+              {anticipation.actionRequired ? (
+                <div className="flash-anticipation-warning" role="alert">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    size={13}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <span>{anticipation.actionRequired}</span>
+                </div>
+              ) : anticipation.expectation ? (
+                <p className="text-muted-foreground">
+                  {anticipation.expectation}
+                </p>
+              ) : null}
             </div>
           )}
-          {stageEvent?.percent !== null &&
-            stageEvent?.percent !== undefined && (
-              <Progress value={stageEvent.percent} />
-            )}
+          {anticipation?.batchLookahead && (
+            <BatchLookaheadStrip lookahead={anticipation.batchLookahead} />
+          )}
           {(stageEvent?.stage === "staging" ||
             stageEvent?.stage === "extracting") && (
             <div className="flex flex-wrap gap-2">
@@ -334,6 +524,9 @@ export function CurrentAttemptCard({
             <Usb aria-hidden="true" size={16} />
             {t("directFlash.outcome.portNotDetected")}
           </h2>
+          {anticipation && stageEvent && (
+            <PipelineStepper steps={anticipation.steps} />
+          )}
           <p className="text-sm text-muted-foreground" role="status">
             {attempt.waitSeconds && attempt.portLabel
               ? t("directFlash.outcome.portNotDetectedDetail", {
@@ -398,6 +591,9 @@ export function CurrentAttemptCard({
             />
             {t("directFlash.outcome.cancelled")}
           </h2>
+          {anticipation && stageEvent && (
+            <PipelineStepper steps={anticipation.steps} />
+          )}
           <p className="text-sm text-muted-foreground" role="status">
             {t("directFlash.outcome.noPartitionsWritten")}
           </p>
@@ -468,6 +664,9 @@ export function CurrentAttemptCard({
             <XCircle aria-hidden="true" size={16} />
             {t("directFlash.outcome.flashFailed")}
           </h2>
+          {anticipation && stageEvent && (
+            <PipelineStepper steps={anticipation.steps} />
+          )}
           <p
             className="whitespace-pre-wrap break-words text-sm text-muted-foreground"
             role="status"
@@ -637,18 +836,36 @@ export function CurrentAttemptCard({
       )}
 
       {attempt.kind === "idle" && !lastBatchResult && !status && (
-        <div className="grid gap-1">
+        <div className="grid gap-2">
           <h2 className="flex items-center gap-2 text-sm font-medium">
-            <AlertTriangle
-              aria-hidden="true"
-              size={14}
-              className="text-muted-foreground"
-            />
+            {canFlash && anticipation ? (
+              <Zap aria-hidden="true" size={14} className="text-primary" />
+            ) : (
+              <AlertTriangle
+                aria-hidden="true"
+                size={14}
+                className="text-muted-foreground"
+              />
+            )}
             {t("directFlash.attemptIdleHeadline")}
           </h2>
-          <p className="text-xs text-muted-foreground">
-            {t("directFlash.attemptIdleDetail")}
-          </p>
+          {canFlash && anticipation ? (
+            <>
+              <PipelineStepper steps={anticipation.steps} />
+              {anticipation.previewSummary.length > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {anticipation.previewSummary.join(" · ")}
+                </p>
+              )}
+              {anticipation.batchLookahead && (
+                <BatchLookaheadStrip lookahead={anticipation.batchLookahead} />
+              )}
+            </>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              {t("directFlash.attemptIdleDetail")}
+            </p>
+          )}
         </div>
       )}
 

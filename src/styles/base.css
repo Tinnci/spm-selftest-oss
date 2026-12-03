@@ -688,6 +688,86 @@ h1 {
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   }
 }
+.flash-stepper {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 4px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.flash-stepper-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+.flash-stepper-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9999px;
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  color: var(--muted-foreground);
+  background: transparent;
+  white-space: nowrap;
+}
+.flash-stepper-pill[data-state="done"] {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--foreground);
+}
+.flash-stepper-pill[data-state="active"] {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 500;
+}
+.flash-stepper-pill[data-state="error"] {
+  border-color: var(--danger-border);
+  background: var(--danger-surface);
+  color: var(--danger-strong);
+  font-weight: 500;
+}
+.flash-stepper-pill[data-state="cancelled"] {
+  border-color: var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+.flash-stepper-connector {
+  width: 12px;
+  height: 1px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+.flash-stepper-connector[data-done="true"] {
+  background: color-mix(in srgb, var(--primary) 65%, var(--border));
+}
+.flash-anticipation {
+  display: grid;
+  gap: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.flash-anticipation-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  border-radius: 5px;
+  border: 1px solid var(--warning-border);
+  background: var(--warning-surface);
+  color: var(--warning-strong);
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
 .workspace-dialog-title {
   padding-right: 32px;
   font-size: 22px;

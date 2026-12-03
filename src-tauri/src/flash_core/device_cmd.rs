@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crate::{self_test, soc};
 
 use super::resolve::is_token;
-use super::types::{FlashProgressEvent, FlashStage};
+use super::types::{FlashProgressEvent, FlashStage, FlashUserAction};
 
 #[derive(Debug, Clone)]
 pub struct BootloaderState {
@@ -194,6 +194,8 @@ pub fn wait_for_adb_device(
                         target_total: ctx.map(|(_, _, total)| total),
                         bytes_per_sec: None,
                         eta_seconds: None,
+                        substage: Some("adb_unauthorized".into()),
+                        action_required: Some(FlashUserAction::ApproveUsbDebugging),
                     });
                     notified_unauthorized = true;
                 }

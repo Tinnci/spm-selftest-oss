@@ -81,13 +81,28 @@ const EXACT_MAP: Record<string, string> = {
     "flashCore.reason.wrongComUnisoc",
   "COM port does not match MediaTek VCOM": "flashCore.reason.wrongComMtk",
 
+  "Resolving firmware version…": "flashCore.stage.resolving",
+  "Resolving firmware version for batch queue…":
+    "flashCore.stage.resolvingBatch",
   "Staging firmware locally…": "flashCore.stage.stagingLocal",
   "Extracting firmware archive…": "flashCore.stage.extracting",
   "Using cached extracted firmware…": "flashCore.stage.cachedExtracted",
   "Verifying PAC checksums…": "flashCore.stage.verifyingPac",
+  "Loading PAC image…": "flashCore.stage.loadingPac",
   "Waiting for UNISOC download COM port…": "flashCore.stage.waitingUnisocPort",
+  "Waiting for UNISOC download port…": "flashCore.stage.waitingUnisocDownload",
   "Waiting for MediaTek VCOM / PreLoader COM port…":
     "flashCore.stage.waitingMtkPort",
+  "Waiting for MediaTek download port": "flashCore.stage.waitingMtkDownload",
+  "BROM connected · Loading Download Agent…": "flashCore.stage.bromLoadingDa",
+  "Device connected · Preparing to write":
+    "flashCore.stage.connectedPreparingWrite",
+  "Connecting (FDL1)…": "flashCore.stage.connectingFdl1",
+  "Connecting (FDL2)…": "flashCore.stage.connectingFdl2",
+  "Backing up NV…": "flashCore.stage.backingUpNv",
+  "Firmware written": "flashCore.stage.firmwareWritten",
+  "Rebooting device…": "flashCore.stage.rebootingDevice",
+  "Waiting for ADB device after reboot…": "flashCore.stage.waitingAdb",
   "This cache entry is currently in use and cannot be deleted.":
     "flashCache.errorInUse",
   "This configured SMB firmware must be downloaded locally before inspection. Click Download and inspect locally.":
@@ -197,6 +212,115 @@ export function localizeFlashText(raw: string): string {
   const flashMtkV6 = raw.match(/^Flashing MTK V6 on (COM\d+)…$/);
   if (flashMtkV6) {
     return t("flashCore.stage.flashingMtkV6", { port: flashMtkV6[1] });
+  }
+
+  const startingUnisoc = raw.match(/^Starting UNISOC PAC on (.+)…$/);
+  if (startingUnisoc) {
+    return t("flashCore.stage.startingUnisoc", { target: startingUnisoc[1] });
+  }
+
+  const startingMtkV5 = raw.match(/^Starting MTK V5 \((.+)\) on (.+)…$/);
+  if (startingMtkV5) {
+    return t("flashCore.stage.startingMtkV5", {
+      chip: startingMtkV5[1],
+      target: startingMtkV5[2],
+    });
+  }
+
+  const startingMtkV6 = raw.match(/^Starting MTK V6 on (.+)…$/);
+  if (startingMtkV6) {
+    return t("flashCore.stage.startingMtkV6", { target: startingMtkV6[1] });
+  }
+
+  const waitingNamedPort = raw.match(/^Waiting for (COM\d+)$/);
+  if (waitingNamedPort) {
+    return t("flashCore.stage.waitingPortNamed", { port: waitingNamedPort[1] });
+  }
+
+  const portConnecting = raw.match(/^(COM\d+) detected · Connecting…$/);
+  if (portConnecting) {
+    return t("flashCore.stage.portDetectedConnecting", {
+      port: portConnecting[1],
+    });
+  }
+
+  const writingFirmwarePct = raw.match(/^Writing firmware · (\d+)%$/);
+  if (writingFirmwarePct) {
+    return t("flashCore.stage.writingFirmwarePct", {
+      percent: writingFirmwarePct[1],
+    });
+  }
+
+  const writingPartitionPct = raw.match(
+    /^Writing (.+) · (\d+)% of this image$/,
+  );
+  if (writingPartitionPct) {
+    return t("flashCore.stage.writingPartitionPct", {
+      partition: writingPartitionPct[1],
+      percent: writingPartitionPct[2],
+    });
+  }
+
+  const writingPartition = raw.match(/^Writing (.+)…$/);
+  if (writingPartition) {
+    return t("flashCore.stage.writingPartition", {
+      partition: writingPartition[1],
+    });
+  }
+
+  const flashingPartition = raw.match(/^Flashing (.+) \((\d+)\/(\d+)\)…$/);
+  if (flashingPartition) {
+    return t("flashCore.stage.flashingPartition", {
+      partition: flashingPartition[1],
+      current: flashingPartition[2],
+      total: flashingPartition[3],
+    });
+  }
+
+  const flashedPartition = raw.match(/^Flashed (.+) \((\d+)\/(\d+)\)$/);
+  if (flashedPartition) {
+    return t("flashCore.stage.flashedPartition", {
+      partition: flashedPartition[1],
+      current: flashedPartition[2],
+      total: flashedPartition[3],
+    });
+  }
+
+  const rebootMtk = raw.match(/^Rebooting (.+) (?:to|into) MediaTek .*…$/);
+  if (rebootMtk) {
+    return t("flashCore.stage.rebootingMtk", { serial: rebootMtk[1] });
+  }
+
+  const switchingFastbootd = raw.match(/^Switching (.+) to Fastbootd…$/i);
+  if (switchingFastbootd) {
+    return t("flashCore.stage.switchingFastbootd", {
+      serial: switchingFastbootd[1],
+    });
+  }
+
+  const adbUnauthorized = raw.match(
+    /^ADB device (.+) detected \(unauthorized/i,
+  );
+  if (adbUnauthorized) {
+    return t("flashCore.stage.adbUnauthorized", { serial: adbUnauthorized[1] });
+  }
+
+  const startingBatchTarget = raw.match(/^Starting target (\d+)\/(\d+): (.+)$/);
+  if (startingBatchTarget) {
+    return t("flashCore.stage.startingBatchTarget", {
+      current: startingBatchTarget[1],
+      total: startingBatchTarget[2],
+      label: startingBatchTarget[3],
+    });
+  }
+
+  const batchTargetFailed = raw.match(/^Target (\d+)\/(\d+) failed: (.+)$/);
+  if (batchTargetFailed) {
+    return t("flashCore.stage.batchTargetFailed", {
+      current: batchTargetFailed[1],
+      total: batchTargetFailed[2],
+      label: batchTargetFailed[3],
+    });
   }
 
   return raw;

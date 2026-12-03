@@ -87,6 +87,8 @@ pub fn emit_transfer_event(
         target_total: None,
         bytes_per_sec,
         eta_seconds,
+        substage: None,
+        action_required: None,
     });
 }
 

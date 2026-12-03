@@ -1903,4 +1903,220 @@ describe("Direct version flashing", () => {
     });
     expect(screen.getAllByRole("button", { name: "Open log" }).length).toBe(2);
   });
+
+  it("shows idle preview, adaptive stepper, anticipation strip, action-required cue, and batch lookahead", async () => {
+    mockIPC(() => undefined);
+    const pacPath = String.raw`D:\Firmware\sample_build.pac`;
+    let emitProgress: ((event: Record<string, unknown>) => void) | null = null;
+    let resolveFlash: ((value: unknown) => void) | null = null;
+    let emitBatchProgress: ((event: Record<string, unknown>) => void) | null =
+      null;
+    let resolveBatch: ((value: unknown) => void) | null = null;
+
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_history_list") return [] as T;
+        if (command === "flash_cache_overview") return { entries: [] } as T;
+        if (command === "flash_route_path") {
+          return { action: "local", normalizedPath: pacPath } as T;
+        }
+        if (command === "flash_resolve_version") {
+          return {
+            inputPath: pacPath,
+            normalizedPath: pacPath,
+            isRemote: false,
+            isArchive: false,
+            engine: "unisoc",
+            selectedFile: "sample_build.pac",
+            summary: "UNISOC PAC",
+            packageProduct: "Demo",
+            packageChip: null,
+            candidates: [],
+            daPath: null,
+            authPath: null,
+            partitions: [],
+            engineAvailable: true,
+            engineHint: null,
+            needsStaging: false,
+          } as T;
+        }
+        if (command === "flash_discover_targets") {
+          return {
+            targets: [
+              {
+                id: "adb:UNI001",
+                transport: "adb",
+                label: "ADB · UNI001",
+                serial: "UNI001",
+                port: null,
+                model: "Demo",
+                product: "Demo",
+                socVendor: "Unisoc",
+                socModel: "T606",
+                unlocked: null,
+                userspace: null,
+                compatibility: "recommended",
+                score: 100,
+                reasons: [],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: "unisoc_download",
+                  transition: "automatic",
+                  commandHint: "adb reboot autodloader",
+                  instruction: "Auto reboot",
+                },
+              },
+              {
+                id: "adb:UNI002",
+                transport: "adb",
+                label: "ADB · UNI002",
+                serial: "UNI002",
+                port: null,
+                model: "Demo",
+                product: "Demo",
+                socVendor: "Unisoc",
+                socModel: "T606",
+                unlocked: null,
+                userspace: null,
+                compatibility: "compatible",
+                score: 90,
+                reasons: [],
+                modePlan: {
+                  currentMode: "android_adb",
+                  requiredMode: "unisoc_download",
+                  transition: "automatic",
+                  commandHint: "adb reboot autodloader",
+                  instruction: "Auto reboot",
+                },
+              },
+            ],
+            recommendedId: null,
+            multipleMatches: true,
+            defaultModeGuidance: "Connect a UNISOC device.",
+          } as T;
+        }
+        if (command === "flash_execute_version") {
+          const channel = args?.progress as
+            | { onmessage?: (event: Record<string, unknown>) => void }
+            | undefined;
+          emitProgress = (event) => channel?.onmessage?.(event);
+          return (await new Promise<unknown>((resolve) => {
+            resolveFlash = resolve;
+          })) as T;
+        }
+        if (command === "flash_execute_batch") {
+          const channel = args?.progress as
+            | { onmessage?: (event: Record<string, unknown>) => void }
+            | undefined;
+          emitBatchProgress = (event) => channel?.onmessage?.(event);
+          return (await new Promise<unknown>((resolve) => {
+            resolveBatch = resolve;
+          })) as T;
+        }
+        return undefined as T;
+      },
+    );
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("Firmware version path"), pacPath);
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("UNISOC PAC");
+
+    await user.click(screen.getByRole("radio", { name: /ADB · UNI001/ }));
+
+    const previewStepper = await screen.findByRole("list", {
+      name: "Flashing steps",
+    });
+    expect(within(previewStepper).getByText("Enter mode")).toBeTruthy();
+    expect(within(previewStepper).getByText("Connect")).toBeTruthy();
+    expect(within(previewStepper).getByText("Write")).toBeTruthy();
+    expect(within(previewStepper).queryByText("Check ADB")).toBeNull();
+    expect(
+      screen.getByText("Auto-reboot into flash mode · Reboot after write"),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Flash version" }));
+
+    await waitFor(() => expect(emitProgress).not.toBeNull());
+    emitProgress!({
+      stage: "waiting_port",
+      substage: null,
+      actionRequired: "enter_download_mode",
+      message: "Waiting for UNISOC download COM port…",
+      percent: null,
+      logLine: null,
+    });
+
+    const alertCue = await screen.findByRole("alert");
+    expect(alertCue.textContent).toContain("Power off the device");
+    expect(screen.getByText("Connect and write firmware")).toBeTruthy();
+
+    emitProgress!({
+      stage: "flashing",
+      substage: "partition_write",
+      message: "Writing firmware · 45%",
+      percent: 45,
+      logLine: null,
+    });
+
+    await screen.findByText("Reboot device automatically");
+    expect(screen.getByText(/Keep USB connected/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    resolveFlash!({
+      engine: "unisoc",
+      verified: true,
+      processExitCode: 0,
+      writeConfirmation: "confirmed",
+      adbReconnect: "skipped",
+      logPath: null,
+      output: "",
+      resolvedFile: "sample_build.pac",
+      port: 5,
+      adbSerial: null,
+    });
+    await screen.findByRole("heading", { name: "Firmware written" });
+
+    await user.click(screen.getByRole("checkbox", { name: "Batch queue" }));
+    await user.click(screen.getByRole("checkbox", { name: /ADB · UNI001/ }));
+    await user.click(screen.getByRole("checkbox", { name: /ADB · UNI002/ }));
+    await user.click(screen.getByRole("button", { name: "Flash queue (2)" }));
+
+    await waitFor(() => expect(emitBatchProgress).not.toBeNull());
+    emitBatchProgress!({
+      stage: "flashing",
+      substage: "batch_target_start",
+      targetId: "adb:UNI001",
+      targetIndex: 1,
+      targetTotal: 2,
+      percent: 0,
+      message: "Starting target 1/2: ADB · UNI001",
+      logLine: null,
+    });
+
+    await screen.findByText("Device 1/2");
+    expect(screen.getByText("Next in queue: ADB · UNI002")).toBeTruthy();
+
+    resolveBatch!({
+      engine: "unisoc",
+      resolvedFile: "sample_build.pac",
+      passed: 2,
+      failed: 0,
+      outcomes: [],
+    });
+    await screen.findByRole("heading", {
+      name: "Batch finished · 2 written, 0 failed",
+    });
+  });
 });

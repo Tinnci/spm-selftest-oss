@@ -75,6 +75,13 @@ pub enum FlashStage {
     Done,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlashUserAction {
+    EnterDownloadMode,
+    ApproveUsbDebugging,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlashProgressEvent {
@@ -89,6 +96,10 @@ pub struct FlashProgressEvent {
     pub bytes_per_sec: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eta_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_required: Option<FlashUserAction>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
