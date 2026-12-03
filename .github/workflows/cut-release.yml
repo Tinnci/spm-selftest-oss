@@ -54,7 +54,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           HEAD_SHA="$(git rev-parse HEAD)"
-          for attempt in $(seq 1 30); do
+          for attempt in $(seq 1 60); do
             read -r status conclusion url < <(
               gh run list --workflow ci.yml --commit "$HEAD_SHA" --limit 1 --json status,conclusion,url \
                 | node -e 'const r = JSON.parse(require("fs").readFileSync(0, "utf8"))[0]; console.log(r ? `${r.status ?? ""} ${r.conclusion ?? ""} ${r.url ?? ""}` : "missing none -")'
@@ -73,7 +73,7 @@ jobs:
                 exit 1
               fi
             fi
-            echo "Waiting for CI on $HEAD_SHA (status=$status, attempt=$attempt/30)..."
+            echo "Waiting for CI on $HEAD_SHA (status=$status, attempt=$attempt/60)..."
             sleep 10
           done
           echo "::error::Timed out waiting for CI on $HEAD_SHA ($url)"

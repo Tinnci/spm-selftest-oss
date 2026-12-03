@@ -47,7 +47,8 @@ pub fn classify_history_outcome_err(err: &str) -> String {
 }
 
 fn attempt_id_from_log_path(log_path: Option<&Path>) -> Option<String> {
-    let name = log_path?.file_name()?.to_str()?;
+    let raw = log_path?.to_str()?;
+    let name = raw.rsplit(['/', '\\']).next()?;
     name.strip_prefix("flash-")?
         .strip_suffix(".log")
         .filter(|s| !s.is_empty())
