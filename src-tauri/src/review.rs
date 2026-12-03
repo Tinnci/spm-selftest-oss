@@ -532,6 +532,7 @@ mod tests {
                 left: "A".to_owned(),
                 right: "B".to_owned(),
             }],
+            newly_tracked_fields: Vec::new(),
             key_fields: Vec::new(),
             drm_facts_added: Vec::new(),
             drm_facts_removed: Vec::new(),

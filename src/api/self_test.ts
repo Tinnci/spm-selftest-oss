@@ -218,6 +218,7 @@ export type SelfTestDiff = {
   left_id: string;
   right_id: string;
   field_changes: { key: string; left: string; right: string }[];
+  newly_tracked_fields?: { key: string; left: string; right: string }[];
   key_fields: { key: string; left: string; right: string }[];
   launcher_overlay_diffs?: { key: string; left: string; right: string }[];
   drm_facts_added: string[];

@@ -16,6 +16,7 @@ import { DiffPanel } from "@/components/self-test/diff-panel";
 import { DrmPanel } from "@/components/self-test/drm-panel";
 import { KeyValueList } from "@/components/self-test/key-value-list";
 import { LauncherLayoutPanel } from "@/components/self-test/launcher-panel";
+import { RecordDetailHeader } from "@/components/self-test/record-detail-header";
 import { RecordSidebar } from "@/components/self-test/record-sidebar";
 import { CopyPre } from "@/components/ui/copy-pre";
 import { SearchInput } from "@/components/ui/search-input";
@@ -405,5 +406,262 @@ describe("UX polish helpers and components", () => {
       }),
     );
     expect(install).toHaveBeenCalledOnce();
+  });
+
+  it("allows selecting, auto-matching, and clearing compliance baseline from RecordDetailHeader", () => {
+    const onSelectComplianceBaseline = vi.fn();
+    const detail = {
+      id: "r-curr",
+      collected_at: "2026-12-03T10:00:00Z",
+      name: "Current Run",
+      serial: "SER1",
+      adb_path: "adb",
+      adb_version: "1.0.41",
+      note: "",
+      test_type: "IR" as const,
+      tags: [],
+      model_code: "M1",
+      ota_version: "V1",
+      verdict: "pending" as const,
+      baseline_id: "",
+      patch_reference: "2026-12-03",
+      patch_valid_days: 90,
+      checks: [],
+      fields: { model: "Demo", build: "B2", android: "16", gms: "15_r1" },
+      drm_facts: [],
+      drm_sections: [],
+      packages: [],
+      features: [],
+      raw_dumps: {},
+    };
+    const candidate = {
+      id: "r-base",
+      collected_at: "2026-12-01T10:00:00Z",
+      name: "Golden Baseline",
+      serial: "SER1",
+      note: "",
+      test_type: "IR" as const,
+      tags: [],
+      model_code: "M1",
+      ota_version: "V0",
+      verdict: "pass" as const,
+      check_status: "pass" as const,
+      check_errors: 0,
+      check_warnings: 0,
+      baseline_id: "",
+      locked_baseline: true,
+      patch_reference: "2026-12-01",
+      patch_valid_days: 90,
+      model: "Demo",
+      build: "B1",
+      android: "16",
+      gms: "15_r1",
+      patch: "2026-11-01",
+      package_count: 10,
+      feature_count: 5,
+    };
+
+    const { rerender } = render(
+      <RecordDetailHeader
+        detail={detail}
+        detailPlan={null}
+        baselineSummary={null}
+        baselineCandidates={[candidate]}
+        capturedId={null}
+        hasErrors={false}
+        exportedPath=""
+        recordTitleRef={createRef<HTMLHeadingElement>()}
+        onStartRename={vi.fn()}
+        onCopy={vi.fn()}
+        onQuickVerdict={vi.fn()}
+        onOpenReview={vi.fn()}
+        onFocusIssues={vi.fn()}
+        onCopyMarkdown={vi.fn()}
+        onExport={vi.fn()}
+        onRequestDelete={vi.fn()}
+        onSelectComplianceBaseline={onSelectComplianceBaseline}
+      />,
+    );
+
+    const trigger = screen.getByRole("button", {
+      name: /Change compliance baseline|调整对比基线/i,
+    });
+    expect(trigger.textContent).toMatch(/No baseline|无对比基线/);
+    fireEvent.click(trigger);
+
+    fireEvent.click(screen.getByText("Golden Baseline"));
+    expect(onSelectComplianceBaseline).toHaveBeenCalledWith(
+      "r-base",
+      "Golden Baseline",
+    );
+
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByText(/Auto-select baseline|自动匹配基线/i));
+    expect(onSelectComplianceBaseline).toHaveBeenCalledWith(
+      "__auto__",
+      expect.stringMatching(/Auto-select baseline|自动匹配基线/i),
+    );
+
+    fireEvent.click(trigger);
+    const noneItems = screen.getAllByText(/No baseline|无对比基线/i);
+    fireEvent.click(noneItems[noneItems.length - 1]);
+    expect(onSelectComplianceBaseline).toHaveBeenCalledWith(
+      null,
+      expect.stringMatching(/No baseline|无对比基线/i),
+    );
+
+    rerender(
+      <RecordDetailHeader
+        detail={detail}
+        detailPlan={null}
+        baselineSummary={candidate}
+        baselineCandidates={[candidate]}
+        lockedBaseline={true}
+        capturedId={null}
+        hasErrors={false}
+        exportedPath=""
+        recordTitleRef={createRef<HTMLHeadingElement>()}
+        onStartRename={vi.fn()}
+        onCopy={vi.fn()}
+        onQuickVerdict={vi.fn()}
+        onOpenReview={vi.fn()}
+        onFocusIssues={vi.fn()}
+        onCopyMarkdown={vi.fn()}
+        onExport={vi.fn()}
+        onRequestDelete={vi.fn()}
+        onSelectComplianceBaseline={onSelectComplianceBaseline}
+      />,
+    );
+    const lockedTrigger = screen.getByRole("button", {
+      name: /Change compliance baseline|调整对比基线/i,
+    }) as HTMLButtonElement;
+    expect(lockedTrigger.textContent).toContain("Golden Baseline");
+    expect(lockedTrigger.disabled).toBe(true);
+  });
+
+  it("renders newly tracked fields calmly in a collapsed section without raw i18n keys", () => {
+    const detail = {
+      id: "r2",
+      collected_at: "2026-12-03T10:00:00Z",
+      name: "Newer Run",
+      serial: "SER1",
+      adb_path: "adb",
+      adb_version: "1.0.41",
+      note: "",
+      test_type: "IR" as const,
+      tags: [],
+      model_code: "M1",
+      ota_version: "V1",
+      verdict: "pending" as const,
+      baseline_id: "r1",
+      patch_reference: "2026-12-03",
+      patch_valid_days: 90,
+      checks: [],
+      fields: {
+        model: "Demo",
+        build: "B1",
+        android: "16",
+        gms: "15_r1",
+        debuggable: "0",
+        adb_secure: "1",
+      },
+      drm_facts: [],
+      drm_sections: [],
+      packages: [],
+      features: [],
+      raw_dumps: {},
+    };
+    const base = {
+      id: "r1",
+      collected_at: "2026-12-01T10:00:00Z",
+      name: "Older Run",
+      serial: "SER1",
+      note: "",
+      test_type: "IR" as const,
+      tags: [],
+      model_code: "M1",
+      ota_version: "V1",
+      verdict: "pass" as const,
+      check_status: "pass" as const,
+      check_errors: 0,
+      check_warnings: 0,
+      baseline_id: "",
+      patch_reference: "2026-12-01",
+      patch_valid_days: 90,
+      model: "Demo",
+      build: "B1",
+      android: "16",
+      gms: "15_r1",
+      patch: "2026-11-01",
+      package_count: 10,
+      feature_count: 5,
+    };
+
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <DiffPanel
+            detail={detail}
+            baselineRecord={base}
+            compareId="r1"
+            setCompareId={vi.fn()}
+            compareCandidates={[base]}
+            diff={{
+              left_id: "r1",
+              right_id: "r2",
+              field_changes: [],
+              newly_tracked_fields: [
+                { key: "adb_secure", left: "", right: "1" },
+                { key: "debuggable", left: "", right: "0" },
+              ],
+              key_fields: [],
+              drm_facts_added: [],
+              drm_facts_removed: [],
+              packages_added: [],
+              packages_removed: [],
+              packages_unchanged: 0,
+              packages_same: [],
+              features_added: [],
+              features_removed: [],
+              features_unchanged: 0,
+              features_same: [],
+            }}
+            diffLoading={false}
+            diffTotal={0}
+            diffCounts={{ fields: 0, packages: 0, features: 0, drm: 0 }}
+            diffScope="all"
+            setDiffScope={vi.fn()}
+            diffFilter=""
+            setDiffFilter={vi.fn()}
+            changedOnly={false}
+            onToggleChangedOnly={vi.fn()}
+            shownFieldChanges={[]}
+            shownDrmAdded={[]}
+            shownDrmRemoved={[]}
+            shownPkgsAdded={[]}
+            shownPkgsRemoved={[]}
+            shownFeatsAdded={[]}
+            shownFeatsRemoved={[]}
+            shownPkgsSame={[]}
+            shownFeatsSame={[]}
+            handleSwapDiff={vi.fn()}
+            handleCopyDiffMarkdown={vi.fn()}
+          />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+
+    const summary = screen.getByText(
+      /Newly tracked fields \(2\)|新增采集字段（2）/i,
+    );
+    const details = summary.closest("details");
+    expect(details).toBeTruthy();
+    expect(details?.open).toBe(false);
+    expect(screen.queryByText(/selftest\.field\./i)).toBeNull();
+    expect(screen.getByText(/ADB Secure|ADB 安全认证/i)).toBeTruthy();
+    expect(screen.getByText(/Debuggable|可调试标志/i)).toBeTruthy();
+    expect(
+      screen.getAllByText(/Not captured|旧版未采集/i).length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });

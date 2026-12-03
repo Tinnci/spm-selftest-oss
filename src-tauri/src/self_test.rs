@@ -266,6 +266,8 @@ pub struct SelfTestDiff {
     pub left_id: String,
     pub right_id: String,
     pub field_changes: Vec<SelfTestFieldDiff>,
+    #[serde(default)]
+    pub newly_tracked_fields: Vec<SelfTestFieldDiff>,
     pub key_fields: Vec<SelfTestFieldDiff>,
     pub drm_facts_added: Vec<String>,
     pub drm_facts_removed: Vec<String>,
@@ -883,6 +885,9 @@ pub fn self_test_set_compliance_baseline(
         None | Some("__none__") => {
             rec.baseline_id = "__none__".to_owned();
         }
+        Some("__auto__") => {
+            rec.baseline_id.clear();
+        }
         Some(target) => {
             if target == rec.id {
                 return Err(SelfTestError::with_message(
@@ -1260,6 +1265,38 @@ mod tests {
     }
 
     #[test]
+    fn newly_tracked_fields_are_separated_from_field_changes_and_review() {
+        let left = sample_record();
+        let mut right = left.clone();
+        right.id = "2".into();
+        right.fields.insert("build".into(), "DEMO-R14-002".into());
+        right.fields.insert("debuggable".into(), "0".into());
+        right.fields.insert("adb_secure".into(), "1".into());
+
+        let diff = compute_diff(&left, &right);
+        assert_eq!(diff.field_changes.len(), 1);
+        assert_eq!(diff.field_changes[0].key, "build");
+
+        let newly_keys: Vec<&str> = diff
+            .newly_tracked_fields
+            .iter()
+            .map(|item| item.key.as_str())
+            .collect();
+        assert_eq!(newly_keys, vec!["adb_secure", "debuggable"]);
+        assert_eq!(diff.newly_tracked_fields[0].left, "");
+        assert_eq!(diff.newly_tracked_fields[0].right, "1");
+
+        let plan = review::build_plan(&right, Some(&left), Some(&diff));
+        let diff_field_names: Vec<&str> = plan
+            .items
+            .iter()
+            .filter(|item| item.group == "diff-field")
+            .filter_map(|item| item.values.get("name").map(String::as_str))
+            .collect();
+        assert_eq!(diff_field_names, vec!["build"]);
+    }
+
+    #[test]
     fn localizes_markdown_reports() {
         let rec = sample_record();
         let zh = render_markdown_report(&rec, true);
@@ -1484,6 +1521,9 @@ mod tests {
 
         current.baseline_id = "__none__".into();
         assert!(baseline_for(&current, &index).is_none());
+
+        current.baseline_id.clear();
+        assert_eq!(select_auto_baseline_id(&current, &index), Some("rec-older"));
 
         current.baseline_id = "missing-record-id".into();
         assert!(baseline_for(&current, &index).is_none());

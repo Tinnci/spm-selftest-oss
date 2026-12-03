@@ -73,7 +73,7 @@ export function useSelfTestDiffFilters({
         : !diffTerm
           ? diff.field_changes
           : diff.field_changes.filter((c) =>
-              `${t(`selftest.field.${c.key}`)} ${c.key} ${c.left} ${c.right}`
+              `${t(`selftest.field.${c.key}`, { defaultValue: c.key })} ${c.key} ${c.left} ${c.right}`
                 .toLowerCase()
                 .includes(diffTerm),
             ),

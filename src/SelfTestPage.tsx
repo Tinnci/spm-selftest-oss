@@ -1249,6 +1249,9 @@ export function SelfTestPage({
             detail={detail}
             detailPlan={detailPlan}
             baselineSummary={baselineSummary ?? null}
+            baselineCandidates={compareCandidates}
+            updatingBaseline={updatingBaseline}
+            onSelectComplianceBaseline={requestSetComplianceBaseline}
             capturedId={capturedId ?? null}
             hasErrors={checkGroups.error.length > 0}
             exportedPath={exportedPath}
@@ -1353,7 +1356,7 @@ export function SelfTestPage({
                     : null;
                 return {
                   key,
-                  label: t(`selftest.field.${key}`),
+                  label: t(`selftest.field.${key}`, { defaultValue: key }),
                   value,
                   badge: countdown ? (
                     <Badge

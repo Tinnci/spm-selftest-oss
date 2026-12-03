@@ -45,9 +45,7 @@ export const FIELD_ORDER = [
 export type FieldKey = (typeof FIELD_ORDER)[number];
 
 export function fieldLabel(key: string): string {
-  return FIELD_ORDER.includes(key as FieldKey)
-    ? t(`selftest.field.${key}`)
-    : key;
+  return t(`selftest.field.${key}`, { defaultValue: key });
 }
 
 function code(value: string): string {

@@ -134,6 +134,13 @@ export function DiffPanel({
       ? true
       : `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm),
   );
+  const shownNewlyTracked = (diff?.newly_tracked_fields ?? []).filter((c) =>
+    !diffTerm
+      ? true
+      : `${t(`selftest.field.${c.key}`, { defaultValue: c.key })} ${c.key} ${c.left} ${c.right}`
+          .toLowerCase()
+          .includes(diffTerm),
+  );
   const hasScopeChanges =
     (showFields &&
       (shownFieldChanges.length > 0 || shownOverlayDiffs.length > 0)) ||
@@ -316,7 +323,9 @@ export function DiffPanel({
                               className={changed ? "is-changed" : ""}
                             >
                               <th scope="row">
-                                {t(`selftest.field.${field.key}`)}
+                                {t(`selftest.field.${field.key}`, {
+                                  defaultValue: field.key,
+                                })}
                               </th>
                               <td>{field.left || "-"}</td>
                               <td className={changed ? "is-after" : ""}>
@@ -344,7 +353,9 @@ export function DiffPanel({
                       <div key={c.key} className="selftest-field-row">
                         <dt>
                           <HighlightText
-                            text={t(`selftest.field.${c.key}`)}
+                            text={t(`selftest.field.${c.key}`, {
+                              defaultValue: c.key,
+                            })}
                             query={diffFilter}
                           />
                         </dt>
@@ -544,6 +555,45 @@ export function DiffPanel({
               ) : null}
             </div>
           )}
+          {showFields && shownNewlyTracked.length ? (
+            <details className="selftest-newly-tracked">
+              <summary>
+                {t("selftest.diffNewlyTracked", {
+                  count: shownNewlyTracked.length,
+                })}
+              </summary>
+              <p className="quiet">{t("selftest.diffNewlyTrackedHint")}</p>
+              <dl className="selftest-fields">
+                {shownNewlyTracked.map((c) => (
+                  <div key={c.key} className="selftest-field-row">
+                    <dt>
+                      <HighlightText
+                        text={t(`selftest.field.${c.key}`, {
+                          defaultValue: c.key,
+                        })}
+                        query={diffFilter}
+                      />
+                    </dt>
+                    <dd>
+                      <span className="quiet">
+                        <HighlightText
+                          text={c.left || t("selftest.diffNotCaptured")}
+                          query={diffFilter}
+                        />
+                      </span>{" "}
+                      →{" "}
+                      <span className="quiet">
+                        <HighlightText
+                          text={c.right || t("selftest.diffNotCaptured")}
+                          query={diffFilter}
+                        />
+                      </span>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          ) : null}
         </>
       ) : null}
     </div>

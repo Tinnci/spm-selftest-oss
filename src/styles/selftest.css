@@ -1886,6 +1886,42 @@
   border-color: var(--danger-border);
 }
 
+.selftest-baseline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 280px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.selftest-baseline-pill:hover:not(:disabled) {
+  background: var(--muted);
+}
+.selftest-baseline-pill:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.selftest-baseline-pill.is-empty {
+  color: var(--muted-foreground);
+}
+.selftest-baseline-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.selftest-baseline-menu {
+  max-height: 280px;
+  max-width: 340px;
+  overflow-y: auto;
+}
+
 .selftest-submit-actions {
   display: flex;
   align-items: center;
@@ -2081,4 +2117,22 @@
 }
 .selftest-drm-fact-btn:hover [data-slot="badge"] {
   background: var(--muted);
+}
+
+.selftest-newly-tracked {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.selftest-newly-tracked > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+}
+.selftest-newly-tracked > .quiet {
+  margin: 8px 0;
+  font-size: 12px;
 }

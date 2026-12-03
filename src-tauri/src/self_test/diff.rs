@@ -75,15 +75,31 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
     keys.extend(right.fields.keys().cloned());
 
     let mut field_changes = Vec::new();
+    let mut newly_tracked_fields = Vec::new();
     for key in keys {
-        let l = left.fields.get(&key).cloned().unwrap_or_default();
-        let r = right.fields.get(&key).cloned().unwrap_or_default();
-        if l != r {
-            field_changes.push(SelfTestFieldDiff {
-                key,
-                left: l,
-                right: r,
-            });
+        match (left.fields.get(&key), right.fields.get(&key)) {
+            (Some(l), Some(r)) if l != r => {
+                field_changes.push(SelfTestFieldDiff {
+                    key,
+                    left: l.clone(),
+                    right: r.clone(),
+                });
+            }
+            (None, Some(r)) => {
+                newly_tracked_fields.push(SelfTestFieldDiff {
+                    key,
+                    left: String::new(),
+                    right: r.clone(),
+                });
+            }
+            (Some(l), None) => {
+                newly_tracked_fields.push(SelfTestFieldDiff {
+                    key,
+                    left: l.clone(),
+                    right: String::new(),
+                });
+            }
+            _ => {}
         }
     }
 
@@ -173,6 +189,7 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         left_id: left.id.clone(),
         right_id: right.id.clone(),
         field_changes,
+        newly_tracked_fields,
         key_fields,
         drm_facts_added,
         drm_facts_removed,
