@@ -58,7 +58,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { CurrentAttemptCard } from "@/components/flash/current-attempt-card";
+import {
+  CurrentAttemptCard,
+  type PostFlashPowerState,
+} from "@/components/flash/current-attempt-card";
 import { FirmwareSourcePicker } from "@/components/flash/firmware-source-picker";
 import { FirmwareSummaryCard } from "@/components/flash/firmware-summary-card";
 import { FlashHistoryPanel } from "@/components/flash/flash-history-panel";
@@ -195,6 +198,11 @@ export function DirectFlashDialog({
   >(null);
   const [lastLogPath, setLastLogPath] = useState<string | null>(null);
   const [capturedSerial, setCapturedSerial] = useState<string | null>(null);
+  const [postFlashState, setPostFlashState] =
+    useState<PostFlashPowerState | null>(null);
+  const [discoverySeq, setDiscoverySeq] = useState(0);
+  const postFlashSinceSeqRef = useRef(0);
+  const preFlashAdbSerialsRef = useRef<Set<string>>(new Set());
   const attemptCardRef = useRef<HTMLDivElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [history, setHistory] = useState<FlashHistoryEntry[]>([]);
@@ -254,6 +262,7 @@ export function DirectFlashDialog({
           selectedCandidate,
         );
         setDiscovery(result);
+        setDiscoverySeq((current) => current + 1);
         setSelectedTargetId((current) => {
           if (
             current &&
@@ -301,6 +310,7 @@ export function DirectFlashDialog({
       setCachedMatch(null);
       setStatus("");
       setCapturedSerial(null);
+      setPostFlashState(null);
       const lookupCachedMatch = async (source: string, reqToken: number) => {
         if (!desktop()) return;
         const matched = await findCachedFirmwareForSource(source).catch(
@@ -610,6 +620,12 @@ export function DirectFlashDialog({
     setStageEvent(null);
     setBatchOutcomes([]);
     setCapturedSerial(null);
+    setPostFlashState(null);
+    preFlashAdbSerialsRef.current = new Set(
+      (discovery?.targets ?? [])
+        .filter((item) => item.transport === "adb" && item.serial)
+        .map((item) => item.serial!),
+    );
     const selectedTarget =
       discovery?.targets.find((item) => item.id === selectedTargetId) ?? null;
     const selectedBatchTargets = (discovery?.targets ?? [])
@@ -780,11 +796,30 @@ export function DirectFlashDialog({
           }),
         );
         setLastLogPath(result.logPath ?? null);
+        const rebootExpected =
+          reset &&
+          !(
+            result.engine === "mtk_v6" && /\bDISCONNECT\b/i.test(result.output)
+          );
         if (result.adbSerial && adbReconnect === "connected") {
           setCapturedSerial(result.adbSerial);
+          setPostFlashState({ kind: "online", serial: result.adbSerial });
           if (autoCapture && onCaptureDevice) {
             onCaptureDevice(result.adbSerial, result.resolvedFile);
           }
+        } else if (adbReconnect === "unauthorized") {
+          setPostFlashState({
+            kind: "unauthorized",
+            serial: result.adbSerial ?? null,
+          });
+        } else if (rebootExpected) {
+          postFlashSinceSeqRef.current = discoverySeq;
+          setPostFlashState({
+            kind: "rebooting",
+            expectedSerial: adbSerial ?? result.adbSerial ?? null,
+          });
+        } else {
+          setPostFlashState({ kind: "powered_off" });
         }
         onFlashed?.();
         if (!openRef.current) {
@@ -859,6 +894,47 @@ export function DirectFlashDialog({
     paused: flashing || busy,
     onChange: () => void refreshTargets(path, candidate || undefined),
   });
+  useEffect(() => {
+    if (
+      !postFlashState ||
+      (postFlashState.kind !== "rebooting" &&
+        postFlashState.kind !== "unauthorized")
+    ) {
+      return;
+    }
+    if (discoverySeq <= postFlashSinceSeqRef.current) {
+      return;
+    }
+    const adbTargets = (discovery?.targets ?? []).filter(
+      (item) => item.transport === "adb" && item.serial,
+    );
+    if (adbTargets.length === 0) return;
+    const expected =
+      postFlashState.kind === "rebooting"
+        ? postFlashState.expectedSerial
+        : postFlashState.serial;
+    const matched = expected
+      ? adbTargets.find((item) => item.serial === expected)
+      : (adbTargets.find(
+          (item) => !preFlashAdbSerialsRef.current.has(item.serial!),
+        ) ?? (adbTargets.length === 1 ? adbTargets[0] : undefined));
+    if (!matched?.serial) return;
+    const unauthorized = [
+      matched.modePlan.instruction,
+      ...matched.reasons,
+    ].some((text) => /unauthorized/i.test(text));
+    if (unauthorized) {
+      if (
+        postFlashState.kind !== "unauthorized" ||
+        postFlashState.serial !== matched.serial
+      ) {
+        setPostFlashState({ kind: "unauthorized", serial: matched.serial });
+      }
+      return;
+    }
+    setPostFlashState({ kind: "online", serial: matched.serial });
+    setCapturedSerial(matched.serial);
+  }, [postFlashState, discovery, discoverySeq]);
   const partitionTable = resolved?.partitionTable ?? [];
   const selectablePartitions = partitionTable.filter((item) => item.selectable);
   const hasSelectablePartitions = selectablePartitions.length > 0;
@@ -1015,6 +1091,7 @@ export function DirectFlashDialog({
           setInspectError("");
           setSourceNotice(null);
           setToolNotice(null);
+          setPostFlashState(null);
           setStatus("");
         }}
         onInspect={(targetPath) => void inspect(targetPath)}
@@ -1190,6 +1267,7 @@ export function DirectFlashDialog({
       lastAttemptTargetLabel={lastAttemptTargetLabel}
       lastLogPath={lastLogPath}
       capturedSerial={capturedSerial}
+      postFlashState={postFlashState}
       resolvedFile={resolved?.selectedFile ?? path.trim()}
       onRefreshTargets={() => void refreshTargets(path, candidate)}
       onRetry={() => void handleFlash()}

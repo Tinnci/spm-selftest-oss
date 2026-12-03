@@ -24,6 +24,9 @@ const selfTestDiff = vi.fn();
 const selfTestExportFile = vi.fn();
 const selfTestReviewPlan = vi.fn();
 const selfTestReviewSave = vi.fn();
+const selfTestRecheck = vi.fn();
+const selfTestSetBaselineLock = vi.fn();
+const selfTestSetComplianceBaseline = vi.fn();
 
 vi.mock("../src/api/transport", () => ({
   desktop: () => true,
@@ -44,9 +47,13 @@ vi.mock("../src/api/self_test", () => ({
   selfTestExportFile: (...args: unknown[]) => selfTestExportFile(...args),
   selfTestReviewPlan: (...args: unknown[]) => selfTestReviewPlan(...args),
   selfTestReviewSave: (...args: unknown[]) => selfTestReviewSave(...args),
+  selfTestSetBaselineLock: (...args: unknown[]) =>
+    selfTestSetBaselineLock(...args),
+  selfTestSetComplianceBaseline: (...args: unknown[]) =>
+    selfTestSetComplianceBaseline(...args),
   selfTestStorage: vi.fn(),
   selfTestRename: vi.fn(),
-  selfTestRecheck: vi.fn(),
+  selfTestRecheck: (...args: unknown[]) => selfTestRecheck(...args),
   selfTestAdbRestart: vi.fn(),
   selfTestWaitDevice: vi.fn(),
 }));
@@ -182,6 +189,12 @@ beforeEach(async () => {
   selfTestGet.mockResolvedValue(detail);
   selfTestReviewPlan.mockResolvedValue(reviewPlan);
   selfTestReviewSave.mockResolvedValue(detail);
+  selfTestRecheck.mockResolvedValue(detail);
+  selfTestSetBaselineLock.mockResolvedValue({
+    ...detail,
+    locked_baseline: true,
+  });
+  selfTestSetComplianceBaseline.mockResolvedValue(detail);
   selfTestDiff.mockResolvedValue({
     left_id: "other",
     right_id: summary.id,
@@ -706,5 +719,146 @@ describe("SelfTestPage", () => {
         .getByRole("button", { name: "确认" })
         .getAttribute("aria-pressed"),
     ).toBe("true");
+  });
+
+  it("suggests build-date evaluation for expired patches and switches evaluation mode", async () => {
+    const expiredDetail = {
+      ...detail,
+      checks: [
+        {
+          level: "error" as const,
+          code: "patch_expired",
+          params: {
+            patch: "2025-01-01",
+            reference: "2026-11-19",
+            expiry: "2025-04-01",
+            days: "90",
+            remaining: "-597",
+          },
+        },
+      ],
+    };
+    const historicalDetail = {
+      ...expiredDetail,
+      evaluation_mode: "build_date",
+    };
+    selfTestGet
+      .mockResolvedValueOnce(expiredDetail)
+      .mockResolvedValue(historicalDetail);
+    selfTestUpdateMeta.mockResolvedValueOnce(historicalDetail);
+    selfTestList
+      .mockResolvedValueOnce([summary])
+      .mockResolvedValue([{ ...summary, evaluation_mode: "build_date" }]);
+
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+
+    const useBuildDate = await screen.findByRole("button", {
+      name: /按构建日期评估|selftest\.historical\.useBuildDate/,
+    });
+    await user.click(useBuildDate);
+    await waitFor(() =>
+      expect(selfTestUpdateMeta).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: detail.id,
+          evaluationMode: "build_date",
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getAllByRole("button", {
+          name: /切换为当前发布标准|selftest\.historical\.switchCurrent/,
+        }).length,
+      ).toBeGreaterThan(0),
+    );
+  });
+
+  it("renders locked baselines read-only and requires elevated confirm to unlock", async () => {
+    const lockedSummary = { ...summary, locked_baseline: true };
+    const dependentSummary = {
+      ...summary,
+      id: "20261120-120000-000",
+      name: "DEMO_MR_V15",
+      baseline_id: summary.id,
+    };
+    const lockedDetail = { ...detail, locked_baseline: true };
+    const unlockedDetail = { ...detail, locked_baseline: false };
+    selfTestList.mockResolvedValue([lockedSummary, dependentSummary]);
+    selfTestGet
+      .mockResolvedValueOnce(lockedDetail)
+      .mockResolvedValue(unlockedDetail);
+    selfTestSetBaselineLock.mockResolvedValueOnce(unlockedDetail);
+
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+
+    await user.click(screen.getByRole("button", { name: "记录信息" }));
+    const nameInput = screen.getByLabelText("记录名称") as HTMLInputElement;
+    expect(nameInput.matches(":disabled")).toBe(true);
+
+    await user.click(
+      screen.getByRole("button", {
+        name: /^解锁$|selftest\.baseline\.unlock$/,
+      }),
+    );
+    const ack = await screen.findByText(
+      /我了解解锁基线|selftest\.baseline\.unlockAck/,
+    );
+    await user.click(ack);
+    await user.click(
+      screen.getByRole("button", {
+        name: /确认解锁基线|selftest\.baseline\.unlockConfirm/,
+      }),
+    );
+    await waitFor(() =>
+      expect(selfTestSetBaselineLock).toHaveBeenCalledWith(summary.id, false),
+    );
+  });
+
+  it("keeps compliance baseline decoupled from ad-hoc diff compare during recheck and review", async () => {
+    const baseSummary = {
+      ...summary,
+      id: "base-001",
+      name: "BASE_IR",
+      build: "BASE-001",
+    };
+    const otherSummary = {
+      ...summary,
+      id: "other-002",
+      name: "OTHER_BUILD",
+      build: "OTHER-002",
+    };
+    const currentDetail = {
+      ...detail,
+      baseline_id: baseSummary.id,
+    };
+    selfTestList.mockResolvedValue([
+      { ...summary, baseline_id: baseSummary.id },
+      baseSummary,
+      otherSummary,
+    ]);
+    selfTestGet.mockResolvedValue(currentDetail);
+    selfTestRecheck.mockResolvedValue(currentDetail);
+
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+
+    await user.click(screen.getByRole("tab", { name: /对比/ }));
+    const select = screen.getByRole("combobox", { name: /对比/ });
+    await user.selectOptions(select, otherSummary.id);
+
+    selfTestReviewPlan.mockClear();
+    await user.click(screen.getByRole("button", { name: "重新校验" }));
+    await waitFor(() =>
+      expect(selfTestRecheck).toHaveBeenCalledWith(detail.id, baseSummary.id),
+    );
+    expect(selfTestReviewPlan).not.toHaveBeenCalledWith(
+      detail.id,
+      otherSummary.id,
+    );
   });
 });

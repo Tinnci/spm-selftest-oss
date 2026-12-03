@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Lock, Unlock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
   SelfTestRecord,
@@ -47,6 +47,8 @@ export function RecordMetaForm({
   setEditNote,
   onResetMeta,
   onSaveMeta,
+  lockedBaseline = false,
+  onRequestUnlock,
 }: {
   detail: SelfTestRecord;
   nameInputRef: RefObject<HTMLInputElement | null>;
@@ -74,6 +76,8 @@ export function RecordMetaForm({
   setEditNote: (value: string) => void;
   onResetMeta: () => void;
   onSaveMeta: () => void;
+  lockedBaseline?: boolean;
+  onRequestUnlock?: () => void;
 }) {
   const { t } = useTranslation();
 
@@ -95,154 +99,185 @@ export function RecordMetaForm({
         <span className="quiet">
           {detail.test_type || "-"} · {t(`selftest.verdict.${detail.verdict}`)}
         </span>
-        {metaDirty && !metaOpen ? (
+        {lockedBaseline ? (
+          <span className="selftest-locked-meta-chip">
+            <Lock size={11} aria-hidden="true" />
+            {t("selftest.baseline.lockedShort")}
+          </span>
+        ) : metaDirty && !metaOpen ? (
           <span className="selftest-unsaved">{t("selftest.unsaved")}</span>
         ) : null}
       </div>
 
       {metaOpen ? (
         <div className="selftest-meta-bar">
-          <div className="selftest-meta-row">
-            <Field className="selftest-field-name" label={t("selftest.name")}>
-              <Input
-                ref={nameInputRef}
-                aria-label={t("selftest.name")}
-                value={editName}
-                placeholder={t("selftest.namePlaceholder")}
-                onChange={(e) => setEditName(e.target.value)}
-              />
-            </Field>
-            <Field
-              className="selftest-field-type"
-              label={t("selftest.testType")}
-            >
-              <select
-                className="cal-model-select"
-                aria-label={t("selftest.testType")}
-                value={editTestType}
-                onChange={(e) => setEditTestType(e.target.value as TestType)}
-              >
-                <option value="">{t("selftest.type.NONE")}</option>
-                {TEST_TYPES.map((type) => (
-                  <option key={type} value={type}>
-                    {t(`selftest.type.${type}`)}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field
-              className="selftest-field-verdict"
-              label={t("selftest.verdictLabel")}
-            >
-              <select
-                className="cal-model-select"
-                aria-label={t("selftest.verdictLabel")}
-                value={editVerdict}
-                onChange={(e) =>
-                  setEditVerdict(e.target.value as SelfTestVerdict)
-                }
-              >
-                <option value="pending">{t("selftest.verdict.pending")}</option>
-                <option value="pass">{t("selftest.verdict.pass")}</option>
-                <option value="fail">{t("selftest.verdict.fail")}</option>
-              </select>
-            </Field>
-          </div>
-          <div className="selftest-meta-row">
-            <Field className="selftest-field-tags" label={t("selftest.tags")}>
-              <Input
-                aria-label={t("selftest.tags")}
-                value={editTags}
-                placeholder={t("selftest.tagsPlaceholder")}
-                onChange={(e) => setEditTags(e.target.value)}
-              />
-            </Field>
-            <Field
-              className="selftest-field-date"
-              label={t("selftest.patchReference")}
-            >
-              <Input
-                type="date"
-                aria-label={t("selftest.patchReference")}
-                value={editPatchReference}
-                onChange={(e) => setEditPatchReference(e.target.value)}
-              />
-            </Field>
-            <Field
-              className="selftest-field-days"
-              label={t("selftest.patchValidDays")}
-            >
-              <Input
-                type="number"
-                min={1}
-                max={3650}
-                aria-label={t("selftest.patchValidDays")}
-                value={editPatchValidDays}
-                onChange={(e) =>
-                  setEditPatchValidDays(Number(e.target.value) || 0)
-                }
-              />
-            </Field>
-          </div>
-          <div className="selftest-meta-row">
-            <Field
-              className="selftest-field-short"
-              label={t("selftest.modelCode")}
-            >
-              <Input
-                aria-label={t("selftest.modelCode")}
-                value={editModelCode}
-                placeholder={t("selftest.modelCode")}
-                onChange={(e) => setEditModelCode(e.target.value)}
-              />
-            </Field>
-            <Field
-              className="selftest-field-short"
-              label={t("selftest.otaVersion")}
-            >
-              <Input
-                aria-label={t("selftest.otaVersion")}
-                value={editOtaVersion}
-                placeholder={t("selftest.otaVersion")}
-                onChange={(e) => setEditOtaVersion(e.target.value)}
-              />
-            </Field>
-            <Field className="selftest-field-note" label={t("selftest.note")}>
-              <Input
-                aria-label={t("selftest.note")}
-                value={editNote}
-                placeholder={t("selftest.notePlaceholder")}
-                onChange={(e) => setEditNote(e.target.value)}
-              />
-            </Field>
-            <div className="selftest-field selftest-field-submit">
-              <span
-                className="selftest-field-label selftest-unsaved"
-                aria-live="polite"
-              >
-                {metaDirty ? t("selftest.unsaved") : "\u00a0"}
+          {lockedBaseline ? (
+            <div className="selftest-locked-banner" role="status">
+              <span className="selftest-locked-banner-copy">
+                <Lock size={13} aria-hidden="true" />
+                {t("selftest.baseline.readOnlyHint")}
               </span>
-              <div className="selftest-submit-actions">
-                {metaDirty ? (
-                  <Button
-                    variant="ghost"
-                    disabled={savingMeta}
-                    onClick={onResetMeta}
-                  >
-                    {t("selftest.discard")}
-                  </Button>
-                ) : null}
+              {onRequestUnlock ? (
                 <Button
-                  variant={metaDirty ? "default" : "outline"}
-                  disabled={savingMeta || !metaDirty}
-                  onClick={onSaveMeta}
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={onRequestUnlock}
                 >
-                  {savingMeta ? <Spinner aria-hidden="true" /> : null}
-                  {t("selftest.saveNote")}
+                  <Unlock aria-hidden="true" />
+                  {t("selftest.baseline.unlock")}
                 </Button>
+              ) : null}
+            </div>
+          ) : null}
+          <fieldset
+            className="selftest-meta-fieldset"
+            disabled={lockedBaseline}
+          >
+            <div className="selftest-meta-row">
+              <Field className="selftest-field-name" label={t("selftest.name")}>
+                <Input
+                  ref={nameInputRef}
+                  aria-label={t("selftest.name")}
+                  value={editName}
+                  placeholder={t("selftest.namePlaceholder")}
+                  onChange={(e) => setEditName(e.target.value)}
+                />
+              </Field>
+              <Field
+                className="selftest-field-type"
+                label={t("selftest.testType")}
+              >
+                <select
+                  className="cal-model-select"
+                  aria-label={t("selftest.testType")}
+                  value={editTestType}
+                  onChange={(e) => setEditTestType(e.target.value as TestType)}
+                >
+                  <option value="">{t("selftest.type.NONE")}</option>
+                  {TEST_TYPES.map((type) => (
+                    <option key={type} value={type}>
+                      {t(`selftest.type.${type}`)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field
+                className="selftest-field-verdict"
+                label={t("selftest.verdictLabel")}
+              >
+                <select
+                  className="cal-model-select"
+                  aria-label={t("selftest.verdictLabel")}
+                  value={editVerdict}
+                  onChange={(e) =>
+                    setEditVerdict(e.target.value as SelfTestVerdict)
+                  }
+                >
+                  <option value="pending">
+                    {t("selftest.verdict.pending")}
+                  </option>
+                  <option value="pass">{t("selftest.verdict.pass")}</option>
+                  <option value="fail">{t("selftest.verdict.fail")}</option>
+                </select>
+              </Field>
+            </div>
+            <div className="selftest-meta-row">
+              <Field className="selftest-field-tags" label={t("selftest.tags")}>
+                <Input
+                  aria-label={t("selftest.tags")}
+                  value={editTags}
+                  placeholder={t("selftest.tagsPlaceholder")}
+                  onChange={(e) => setEditTags(e.target.value)}
+                />
+              </Field>
+              <Field
+                className="selftest-field-date"
+                label={t("selftest.patchReference")}
+              >
+                <Input
+                  type="date"
+                  aria-label={t("selftest.patchReference")}
+                  value={editPatchReference}
+                  onChange={(e) => setEditPatchReference(e.target.value)}
+                />
+              </Field>
+              <Field
+                className="selftest-field-days"
+                label={t("selftest.patchValidDays")}
+              >
+                <Input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  aria-label={t("selftest.patchValidDays")}
+                  value={editPatchValidDays}
+                  onChange={(e) =>
+                    setEditPatchValidDays(Number(e.target.value) || 0)
+                  }
+                />
+              </Field>
+            </div>
+            <div className="selftest-meta-row">
+              <Field
+                className="selftest-field-short"
+                label={t("selftest.modelCode")}
+              >
+                <Input
+                  aria-label={t("selftest.modelCode")}
+                  value={editModelCode}
+                  placeholder={t("selftest.modelCode")}
+                  onChange={(e) => setEditModelCode(e.target.value)}
+                />
+              </Field>
+              <Field
+                className="selftest-field-short"
+                label={t("selftest.otaVersion")}
+              >
+                <Input
+                  aria-label={t("selftest.otaVersion")}
+                  value={editOtaVersion}
+                  placeholder={t("selftest.otaVersion")}
+                  onChange={(e) => setEditOtaVersion(e.target.value)}
+                />
+              </Field>
+              <Field className="selftest-field-note" label={t("selftest.note")}>
+                <Input
+                  aria-label={t("selftest.note")}
+                  value={editNote}
+                  placeholder={t("selftest.notePlaceholder")}
+                  onChange={(e) => setEditNote(e.target.value)}
+                />
+              </Field>
+              <div className="selftest-field selftest-field-submit">
+                <span
+                  className="selftest-field-label selftest-unsaved"
+                  aria-live="polite"
+                >
+                  {metaDirty ? t("selftest.unsaved") : "\u00a0"}
+                </span>
+                <div className="selftest-submit-actions">
+                  {metaDirty ? (
+                    <Button
+                      variant="ghost"
+                      disabled={savingMeta}
+                      onClick={onResetMeta}
+                    >
+                      {t("selftest.discard")}
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant={metaDirty ? "default" : "outline"}
+                    disabled={savingMeta || !metaDirty || lockedBaseline}
+                    onClick={onSaveMeta}
+                  >
+                    {savingMeta ? <Spinner aria-hidden="true" /> : null}
+                    {t("selftest.saveNote")}
+                  </Button>
+                </div>
               </div>
             </div>
-          </div>
+          </fieldset>
         </div>
       ) : null}
     </>

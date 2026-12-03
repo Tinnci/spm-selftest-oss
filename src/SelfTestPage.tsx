@@ -9,8 +9,11 @@ import {
   FileText,
   GitCompare,
   LayoutGrid,
+  Lock,
   Pin,
+  ShieldCheck,
   Trash2,
+  Unlock,
   X,
   XCircle,
   Zap,
@@ -25,6 +28,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ElevatedConfirm } from "@/components/elevated-confirm";
 import { EmptyState } from "@/components/empty-state";
 import { ReviewDialog } from "@/components/review-dialog";
 import { Spinner } from "@/components/ui/spinner";
@@ -65,6 +69,9 @@ import {
   selfTestList,
   selfTestRecheck,
   selfTestReviewPlan,
+  selfTestSetBaselineLock,
+  selfTestSetComplianceBaseline,
+  selfTestUpdateMeta,
   type ExportEncoding,
   type LauncherLayout,
   type SelfTestCheck,
@@ -277,12 +284,28 @@ export function SelfTestPage({
   >("all");
   const [exportedPath, setExportedPath] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [switchingEvalMode, setSwitchingEvalMode] = useState(false);
+  const [pendingUnlock, setPendingUnlock] = useState<{
+    id: string;
+    label: string;
+    dependentCount: number;
+  } | null>(null);
+  const [unlockingBaseline, setUnlockingBaseline] = useState(false);
+  const [pendingBaselineChange, setPendingBaselineChange] = useState<{
+    baselineId: string | null;
+    label: string;
+  } | null>(null);
+  const [updatingBaseline, setUpdatingBaseline] = useState(false);
   const [loadedPlan, setLoadedPlan] = useState<{
     record: SelfTestRecord;
     baselineId: string;
     plan: ReviewPlan;
   } | null>(null);
-  const reviewBaselineId = compareId || detail?.baseline_id || "";
+  const complianceBaselineId =
+    detail?.baseline_id && detail.baseline_id !== "__none__"
+      ? detail.baseline_id
+      : "";
+  const reviewBaselineId = complianceBaselineId;
   const detailPlan =
     loadedPlan?.record === detail && loadedPlan.baselineId === reviewBaselineId
       ? loadedPlan.plan
@@ -327,7 +350,11 @@ export function SelfTestPage({
     setLiveLauncher(null);
     resetMetaFields(rec, true);
     setCompareId(
-      rec?.baseline_id && rec.baseline_id !== rec.id ? rec.baseline_id : "",
+      rec?.baseline_id &&
+        rec.baseline_id !== "__none__" &&
+        rec.baseline_id !== rec.id
+        ? rec.baseline_id
+        : "",
     );
   };
 
@@ -557,12 +584,37 @@ export function SelfTestPage({
   refreshListRef.current = refreshList;
   openRecordRef.current = openRecord;
 
+  const countDependents = (id: string) =>
+    records.filter((r) => r.id !== id && r.baseline_id === id).length;
+
   const requestDelete = (id: string, label: string) => {
+    const rec = records.find((r) => r.id === id);
+    if (rec?.locked_baseline || (detail?.id === id && detail.locked_baseline)) {
+      toast.error(t("selftest.baseline.deleteBlockedLocked"));
+      return;
+    }
+    const deps = countDependents(id);
+    if (deps > 0) {
+      toast.error(t("selftest.baseline.deleteBlockedInUse", { count: deps }));
+      return;
+    }
     setPendingDelete({ ids: [id], label });
   };
 
   const requestBulkDelete = (ids: string[]) => {
     if (!ids.length) return;
+    const blockedLocked = ids.some((id) =>
+      records.some((r) => r.id === id && r.locked_baseline),
+    );
+    if (blockedLocked) {
+      toast.error(t("selftest.baseline.deleteBlockedLocked"));
+      return;
+    }
+    const blockedInUse = ids.some((id) => countDependents(id) > 0);
+    if (blockedInUse) {
+      toast.error(t("selftest.baseline.deleteBlockedInUse", { count: 1 }));
+      return;
+    }
     if (ids.length === 1) {
       const rec = records.find((r) => r.id === ids[0]);
       setPendingDelete({
@@ -572,6 +624,112 @@ export function SelfTestPage({
       return;
     }
     setPendingDelete({ ids, label: String(ids.length) });
+  };
+
+  const handleSetEvaluationMode = async (mode: "current" | "build_date") => {
+    if (!detail || switchingEvalMode) return;
+    setSwitchingEvalMode(true);
+    setError("");
+    try {
+      const updated = await selfTestUpdateMeta({
+        id: detail.id,
+        note: detail.note,
+        name: detail.name,
+        testType: detail.test_type,
+        tags: detail.tags,
+        modelCode: detail.model_code,
+        otaVersion: detail.ota_version,
+        verdict: detail.verdict,
+        patchReference: detail.patch_reference,
+        patchValidDays: detail.patch_valid_days,
+        evaluationMode: mode,
+      });
+      applyDetail(updated);
+      await refreshList(updated.id);
+      toast.success(
+        t(
+          mode === "build_date"
+            ? "selftest.historical.switchedBuildDateToast"
+            : "selftest.historical.switchedCurrentToast",
+        ),
+      );
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSwitchingEvalMode(false);
+    }
+  };
+
+  const requestToggleBaselineLock = async (
+    id: string,
+    label: string,
+    currentlyLocked: boolean,
+  ) => {
+    if (currentlyLocked) {
+      setPendingUnlock({
+        id,
+        label,
+        dependentCount: countDependents(id),
+      });
+      return;
+    }
+    setError("");
+    try {
+      const updated = await selfTestSetBaselineLock(id, true);
+      if (detail?.id === updated.id) applyDetail(updated);
+      await refreshList(selectedId ?? updated.id);
+      toast.success(t("selftest.baseline.lockedToast"));
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+
+  const confirmUnlockBaseline = async () => {
+    if (!pendingUnlock || unlockingBaseline) return;
+    setUnlockingBaseline(true);
+    setError("");
+    try {
+      const updated = await selfTestSetBaselineLock(pendingUnlock.id, false);
+      setPendingUnlock(null);
+      if (detail?.id === updated.id) applyDetail(updated);
+      await refreshList(selectedId ?? updated.id);
+      toast.success(t("selftest.baseline.unlockedToast"));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setUnlockingBaseline(false);
+    }
+  };
+
+  const applyComplianceBaseline = async (baselineId: string | null) => {
+    if (!detail || updatingBaseline) return;
+    setUpdatingBaseline(true);
+    setError("");
+    try {
+      const updated = await selfTestSetComplianceBaseline(
+        detail.id,
+        baselineId,
+      );
+      applyDetail(updated);
+      await refreshList(updated.id);
+      toast.success(t("selftest.baseline.updatedToast"));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setUpdatingBaseline(false);
+    }
+  };
+
+  const requestSetComplianceBaseline = (
+    baselineId: string | null,
+    label: string,
+  ) => {
+    if (!detail) return;
+    if (detailPlan?.ready || Boolean(detail.review?.updated_at)) {
+      setPendingBaselineChange({ baselineId, label });
+      return;
+    }
+    void applyComplianceBaseline(baselineId);
   };
 
   const handleDelete = async () => {
@@ -677,10 +835,7 @@ export function SelfTestPage({
     setChecking(true);
     setError("");
     try {
-      const baseline =
-        compareId && compareId !== detail.id
-          ? compareId
-          : detail.baseline_id || null;
+      const baseline = detail.baseline_id || null;
       const updated = await selfTestRecheck(detail.id, baseline);
       setDetail((current) =>
         current?.id === updated.id
@@ -717,6 +872,9 @@ export function SelfTestPage({
 
   const recordContextActions = (rec: SelfTestSummary): ContextAction[] => {
     const isPinned = pinnedIds.includes(rec.id);
+    const isLocked = Boolean(rec.locked_baseline);
+    const isReferenced = countDependents(rec.id) > 0;
+    const label = rec.name || `${rec.model_code || rec.model} · ${rec.build}`;
     const actions: ContextAction[] = [
       {
         id: "open",
@@ -741,31 +899,44 @@ export function SelfTestPage({
                 selectDetailTab("diff");
               },
             },
-          ]
-        : [
             {
-              id: "set-baseline",
-              label: t("selftest.ctxSetBaseline"),
-              icon: GitCompare,
-              run: () => setCompareId(rec.id),
+              id: "set-compliance-baseline",
+              label: t("selftest.baseline.setAsCompliance"),
+              icon: ShieldCheck,
+              disabled: Boolean(detail.locked_baseline),
+              run: () => requestSetComplianceBaseline(rec.id, label),
             },
-          ]),
+          ]
+        : []),
+      {
+        id: "toggle-baseline-lock",
+        label: t(
+          isLocked
+            ? "selftest.baseline.unlockAction"
+            : "selftest.baseline.lockAction",
+        ),
+        icon: isLocked ? Unlock : Lock,
+        run: () => requestToggleBaselineLock(rec.id, label, isLocked),
+      },
       {
         id: "verdict-pass",
         label: t("selftest.ctxVerdictPass"),
         icon: CheckCircle2,
         separator: true,
+        disabled: isLocked,
         run: () => quickSetVerdict(rec, "pass"),
       },
       {
         id: "verdict-fail",
         label: t("selftest.ctxVerdictFail"),
         icon: XCircle,
+        disabled: isLocked,
         run: () => quickSetVerdict(rec, "fail"),
       },
       {
         id: "verdict-pending",
         label: t("selftest.ctxVerdictPending"),
+        disabled: isLocked,
         run: () => quickSetVerdict(rec, "pending"),
       },
       {
@@ -815,6 +986,7 @@ export function SelfTestPage({
         label: t("selftest.delete"),
         icon: Trash2,
         separator: true,
+        disabled: isLocked || isReferenced,
         run: () =>
           requestDelete(
             rec.id,
@@ -831,12 +1003,28 @@ export function SelfTestPage({
       : undefined;
   const checkGroups = groupedChecks(detail?.checks ?? []);
   if (backupCheck) checkGroups.warn.unshift(backupCheck);
-  const baselineSummary = detail?.baseline_id
-    ? records.find((record) => record.id === detail.baseline_id)
-    : undefined;
+  const baselineSummary =
+    detail?.baseline_id && detail.baseline_id !== "__none__"
+      ? records.find((record) => record.id === detail.baseline_id)
+      : undefined;
   const baselineRecord = compareId
     ? records.find((record) => record.id === compareId)
     : undefined;
+  const isHistoricalMode = detail?.evaluation_mode === "build_date";
+  const showHistoricalSuggestion = Boolean(
+    detail &&
+    !isHistoricalMode &&
+    (detail.checks.some((check) => check.code === "patch_expired") ||
+      Boolean(
+        patchCountdown(
+          detail.fields.patch ?? "",
+          detail.patch_reference,
+          detail.patch_valid_days,
+        )?.expired,
+      )),
+  );
+  const detailLocked = Boolean(detail?.locked_baseline);
+  const detailDependentCount = detail ? countDependents(detail.id) : 0;
 
   const {
     filteredPackages,
@@ -1065,7 +1253,22 @@ export function SelfTestPage({
             hasErrors={checkGroups.error.length > 0}
             exportedPath={exportedPath}
             recordTitleRef={recordTitleRef}
+            lockedBaseline={detailLocked}
+            referencedCount={detailDependentCount}
+            isHistoricalMode={isHistoricalMode}
+            showHistoricalSuggestion={showHistoricalSuggestion}
+            switchingEvalMode={switchingEvalMode}
+            onSetEvaluationMode={(mode) => void handleSetEvaluationMode(mode)}
+            onToggleBaselineLock={() =>
+              void requestToggleBaselineLock(
+                detail.id,
+                detail.name ||
+                  `${detail.model_code || detail.fields.model} · ${detail.fields.build}`,
+                detailLocked,
+              )
+            }
             onStartRename={() => {
+              if (detailLocked) return;
               setMetaOpen(true);
               window.setTimeout(() => {
                 nameInputRef.current?.focus();
@@ -1090,6 +1293,15 @@ export function SelfTestPage({
             setMetaOpen={setMetaOpen}
             metaDirty={metaDirty}
             savingMeta={savingMeta}
+            lockedBaseline={detailLocked}
+            onRequestUnlock={() =>
+              void requestToggleBaselineLock(
+                detail.id,
+                detail.name ||
+                  `${detail.model_code || detail.fields.model} · ${detail.fields.build}`,
+                true,
+              )
+            }
             editName={metaEditor.editName}
             setEditName={metaEditor.setEditName}
             editTestType={metaEditor.editTestType}
@@ -1299,6 +1511,10 @@ export function SelfTestPage({
             loading={loadingRecords}
             checking={checking}
             recheckDisabled={collection.collecting || savingMeta}
+            evaluationMode={detail?.evaluation_mode}
+            switchingEvalMode={switchingEvalMode}
+            lockedBaseline={detailLocked}
+            onSetEvaluationMode={(mode) => void handleSetEvaluationMode(mode)}
             onRecheck={() => void handleRecheck()}
             getAction={(check) => {
               if (check === backupCheck) {
@@ -1340,7 +1556,7 @@ export function SelfTestPage({
         <ReviewDialog
           open={reviewOpen}
           record={detail}
-          baselineId={compareId || detail.baseline_id || undefined}
+          baselineId={reviewBaselineId || undefined}
           onOpenChange={setReviewOpen}
           onSaved={(updated) => {
             applyDetail(updated);
@@ -1348,6 +1564,78 @@ export function SelfTestPage({
           }}
         />
       ) : null}
+
+      <ElevatedConfirm
+        open={!!pendingUnlock}
+        tone="warning"
+        title={t("selftest.baseline.unlockTitle")}
+        description={t("selftest.baseline.unlockBody", {
+          name: pendingUnlock?.label ?? "",
+          count: pendingUnlock?.dependentCount ?? 0,
+        })}
+        ack={t("selftest.baseline.unlockAck")}
+        confirmLabel={t("selftest.baseline.unlockConfirm")}
+        cancelLabel={t("selftest.cancel")}
+        busy={unlockingBaseline}
+        onCancel={() => {
+          if (!unlockingBaseline) setPendingUnlock(null);
+        }}
+        onConfirm={() => void confirmUnlockBaseline()}
+        details={
+          pendingUnlock ? (
+            <div className="elevated-summary">
+              <div>
+                <span>{t("selftest.baseline.unlockRecordLabel")}</span>
+                <strong>{pendingUnlock.label}</strong>
+              </div>
+              <div>
+                <span>{t("selftest.baseline.unlockDependentsLabel")}</span>
+                <strong>{pendingUnlock.dependentCount}</strong>
+              </div>
+            </div>
+          ) : null
+        }
+      />
+
+      <Dialog
+        open={!!pendingBaselineChange}
+        onOpenChange={(open) => {
+          if (!open && !updatingBaseline) setPendingBaselineChange(null);
+        }}
+      >
+        <DialogContent className="settings-dialog selftest-confirm-dialog">
+          <DialogHeader>
+            <DialogTitle className="workspace-dialog-title">
+              {t("selftest.baseline.changeReviewTitle")}
+            </DialogTitle>
+            <DialogDescription>
+              {t("selftest.baseline.changeReviewBody", {
+                name: pendingBaselineChange?.label ?? "",
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={updatingBaseline}
+              onClick={() => setPendingBaselineChange(null)}
+            >
+              {t("selftest.cancel")}
+            </Button>
+            <Button
+              disabled={updatingBaseline}
+              onClick={() => {
+                const target = pendingBaselineChange;
+                setPendingBaselineChange(null);
+                if (target) void applyComplianceBaseline(target.baselineId);
+              }}
+            >
+              {updatingBaseline ? <Spinner aria-hidden="true" /> : null}
+              {t("selftest.baseline.changeReviewConfirm")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={!!pendingDelete}

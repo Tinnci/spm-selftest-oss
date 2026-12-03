@@ -43,7 +43,31 @@ pub fn today() -> NaiveDate {
     Local::now().date_naive()
 }
 
+pub fn is_historical_mode(record: &SelfTestRecord) -> bool {
+    record.evaluation_mode.eq_ignore_ascii_case("build_date")
+}
+
+pub fn historical_reference_date(record: &SelfTestRecord) -> NaiveDate {
+    if let Some(ts) = record.build_date_utc
+        && let Some(dt) = chrono::DateTime::from_timestamp(ts, 0)
+    {
+        return dt.date_naive();
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(&record.collected_at) {
+        return dt.date_naive();
+    }
+    if record.collected_at.len() >= 10
+        && let Some(date) = parse_date(&record.collected_at[0..10])
+    {
+        return date;
+    }
+    parse_date(&record.patch_reference).unwrap_or_else(today)
+}
+
 pub fn reference_date(record: &SelfTestRecord) -> NaiveDate {
+    if is_historical_mode(record) {
+        return historical_reference_date(record);
+    }
     parse_date(&record.patch_reference).unwrap_or_else(today)
 }
 
@@ -79,6 +103,22 @@ fn is_ir(record: &SelfTestRecord) -> bool {
 pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> Vec<SelfTestCheck> {
     let mut checks = Vec::new();
     let reference = reference_date(record);
+    if is_historical_mode(record) {
+        let date = reference.format("%Y-%m-%d").to_string();
+        checks.push(with(
+            "info",
+            "historical_evaluation",
+            [
+                ("date", date.clone()),
+                (
+                    "detail",
+                    format!(
+                        "Historical evaluation (as of {date}) — reference only, not valid for new GMS submission today"
+                    ),
+                ),
+            ],
+        ));
+    }
     let required = [
         ("build", field(record, "build")),
         ("gms", field(record, "gms")),
@@ -452,6 +492,9 @@ mod tests {
             ota_version: String::new(),
             verdict: "pending".into(),
             baseline_id: String::new(),
+            locked_baseline: false,
+            evaluation_mode: String::new(),
+            build_date_utc: None,
             patch_reference: "2026-11-19".into(),
             patch_valid_days: 90,
             fields: BTreeMap::from([
@@ -699,5 +742,38 @@ mod tests {
         clean.fields.insert("adb_secure".into(), "1".into());
         let clean_checks = evaluate(&clean, None);
         assert!(!has(&clean_checks, "user_build_debug_ramdisk", "warn"));
+    }
+
+    #[test]
+    fn historical_build_date_mode_evaluates_patch_against_build_date_and_keeps_structural_checks() {
+        let mut rec = record("IR");
+        rec.fields.insert("patch".into(), "2024-06-05".into());
+        rec.patch_reference = "2026-11-19".into();
+        rec.build_date_utc = Some(1_718_409_600);
+        assert!(has(&evaluate(&rec, None), "patch_expired", "error"));
+
+        rec.evaluation_mode = "build_date".into();
+        let checks = evaluate(&rec, None);
+        assert!(has(&checks, "patch_valid", "pass"));
+        assert!(!has(&checks, "patch_expired", "error"));
+        let info = checks
+            .iter()
+            .find(|item| item.code == "historical_evaluation" && item.level == "info")
+            .expect("historical_evaluation info check");
+        assert_eq!(
+            info.params.get("date").map(String::as_str),
+            Some("2024-06-15")
+        );
+        assert!(
+            info.params
+                .get("detail")
+                .is_some_and(|detail| detail.contains("reference only"))
+        );
+        assert_eq!(status(&checks), "pass");
+
+        rec.fields.insert("baseos".into(), "UNEXPECTED".into());
+        let structural = evaluate(&rec, None);
+        assert!(has(&structural, "baseos_must_be_empty", "error"));
+        assert_eq!(status(&structural), "error");
     }
 }

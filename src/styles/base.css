@@ -824,6 +824,19 @@ h1 {
   color: var(--foreground);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 10%, transparent);
 }
+@media (prefers-reduced-motion: no-preference) {
+  .flash-spin {
+    animation: flash-spin-rotate 1s linear infinite;
+  }
+}
+@keyframes flash-spin-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
 .workspace-dialog-title {
   padding-right: 32px;
   font-size: 22px;

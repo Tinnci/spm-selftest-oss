@@ -156,6 +156,8 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
         check_errors: errors,
         check_warnings: warnings,
         baseline_id: rec.baseline_id.clone(),
+        locked_baseline: rec.locked_baseline,
+        evaluation_mode: rec.evaluation_mode.clone(),
         patch_reference: rec.patch_reference.clone(),
         patch_valid_days: rec.patch_valid_days,
         model: get("model"),

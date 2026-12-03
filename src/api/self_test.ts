@@ -161,6 +161,9 @@ export type SelfTestRecord = {
   ota_version: string;
   verdict: SelfTestVerdict;
   baseline_id: string;
+  evaluation_mode?: string;
+  build_date_utc?: number | null;
+  locked_baseline?: boolean;
   patch_reference: string;
   patch_valid_days: number;
   checks: SelfTestCheck[];
@@ -190,6 +193,8 @@ export type SelfTestSummary = {
   check_errors: number;
   check_warnings: number;
   baseline_id: string;
+  evaluation_mode?: string;
+  locked_baseline?: boolean;
   patch_reference: string;
   patch_valid_days: number;
   model: string;
@@ -285,7 +290,7 @@ export function selfTestGet(id: string): Promise<SelfTestRecord> {
   return call<SelfTestRecord>("self_test_get", { id });
 }
 
-export function selfTestUpdateMeta(input: {
+export type RecordMetaPatch = {
   id: string;
   note: string;
   name: string;
@@ -297,7 +302,12 @@ export function selfTestUpdateMeta(input: {
   patchReference: string;
   patchValidDays: number;
   baselineId?: string | null;
-}): Promise<SelfTestRecord> {
+  evaluationMode?: string | null;
+};
+
+export function selfTestUpdateMeta(
+  input: RecordMetaPatch,
+): Promise<SelfTestRecord> {
   return call<SelfTestRecord>("self_test_update_meta", {
     id: input.id,
     note: input.note,
@@ -310,6 +320,26 @@ export function selfTestUpdateMeta(input: {
     patchReference: input.patchReference,
     patchValidDays: input.patchValidDays,
     baselineId: input.baselineId ?? null,
+    ...(input.evaluationMode !== undefined
+      ? { evaluationMode: input.evaluationMode }
+      : {}),
+  });
+}
+
+export function selfTestSetBaselineLock(
+  id: string,
+  locked: boolean,
+): Promise<SelfTestRecord> {
+  return call<SelfTestRecord>("self_test_set_baseline_lock", { id, locked });
+}
+
+export function selfTestSetComplianceBaseline(
+  id: string,
+  baselineId: string | null,
+): Promise<SelfTestRecord> {
+  return call<SelfTestRecord>("self_test_set_compliance_baseline", {
+    id,
+    baselineId,
   });
 }
 

@@ -4,11 +4,13 @@ import {
   Download,
   GitCompare,
   Inbox,
+  Lock,
   Pin,
   RefreshCw,
   Rows2,
   Rows3,
   SearchX,
+  ShieldCheck,
   Smartphone,
   SlidersHorizontal,
   Trash2,
@@ -579,12 +581,22 @@ export function RecordSidebar({
                             </time>
                           </div>
                           <div className="selftest-record-badges">
+                            {rec.locked_baseline ? (
+                              <Badge
+                                variant="outline"
+                                className="selftest-badge-locked-baseline"
+                              >
+                                <Lock size={10} aria-hidden="true" />
+                                <ShieldCheck size={11} aria-hidden="true" />
+                                {t("selftest.baseline.lockedBadge")}
+                              </Badge>
+                            ) : null}
                             {compareId === rec.id ? (
                               <Badge
                                 variant="secondary"
                                 className="selftest-badge-baseline"
                               >
-                                {t("selftest.diffBaseline")}
+                                {t("selftest.diffCompareBadge")}
                               </Badge>
                             ) : null}
                             {recordTags.checks ? (

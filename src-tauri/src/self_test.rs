@@ -101,6 +101,12 @@ pub struct SelfTestRecord {
     pub verdict: String,
     #[serde(default)]
     pub baseline_id: String,
+    #[serde(default)]
+    pub locked_baseline: bool,
+    #[serde(default)]
+    pub evaluation_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_date_utc: Option<i64>,
     #[serde(default = "default_patch_reference")]
     pub patch_reference: String,
     #[serde(default = "default_patch_valid_days")]
@@ -157,6 +163,12 @@ struct StoredSelfTestRecord {
     pub verdict: String,
     #[serde(default)]
     pub baseline_id: String,
+    #[serde(default)]
+    pub locked_baseline: bool,
+    #[serde(default)]
+    pub evaluation_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_date_utc: Option<i64>,
     #[serde(default = "default_patch_reference")]
     pub patch_reference: String,
     #[serde(default = "default_patch_valid_days")]
@@ -211,6 +223,10 @@ pub struct SelfTestSummary {
     pub check_warnings: usize,
     #[serde(default)]
     pub baseline_id: String,
+    #[serde(default)]
+    pub locked_baseline: bool,
+    #[serde(default)]
+    pub evaluation_mode: String,
     #[serde(default)]
     pub patch_reference: String,
     #[serde(default = "default_patch_valid_days")]
@@ -533,6 +549,9 @@ pub async fn self_test_run(
     let launcher_layout = Some(collect_launcher_layout(&adb, &serial).await);
     let hardware = Some(collect_hardware(&adb, &serial, &prop_map).await);
 
+    let build_date_utc = prop_map
+        .get("ro.build.date.utc")
+        .and_then(|value| value.trim().parse::<i64>().ok());
     let now = chrono::Local::now();
     let id = now.format("%Y%m%d-%H%M%S-%3f").to_string();
     let collected_at = now.to_rfc3339();
@@ -550,6 +569,9 @@ pub async fn self_test_run(
         ota_version: ota_version.unwrap_or_default().trim().to_uppercase(),
         verdict: default_verdict(),
         baseline_id: String::new(),
+        locked_baseline: false,
+        evaluation_mode: String::new(),
+        build_date_utc,
         patch_reference: patch_reference
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
@@ -614,6 +636,8 @@ pub fn self_test_list() -> Result<Vec<SelfTestSummary>, SelfTestError> {
         item.vendor_boot_debug = record.artifacts.vendor_boot_debug.path.clone();
         item.soc_vendor = record.fields.get("soc_vendor").cloned().unwrap_or_default();
         item.soc_model = record.fields.get("soc_model").cloned().unwrap_or_default();
+        item.locked_baseline = record.locked_baseline;
+        item.evaluation_mode = record.evaluation_mode.clone();
     }
     Ok(items)
 }
@@ -699,6 +723,54 @@ pub fn self_test_get(id: String) -> Result<SelfTestRecord, SelfTestError> {
     Ok(record_with_checks(load_record_raw(&id)?))
 }
 
+pub fn normalize_evaluation_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "build_date" => "build_date".to_owned(),
+        "current" => "current".to_owned(),
+        _ => String::new(),
+    }
+}
+
+pub fn baseline_dependents(id: &str, index: &[SelfTestSummary]) -> Vec<String> {
+    let target = id.trim();
+    if target.is_empty() {
+        return Vec::new();
+    }
+    index
+        .iter()
+        .filter(|item| item.id != target && item.baseline_id.trim() == target)
+        .map(|item| item.id.clone())
+        .collect()
+}
+
+pub fn guard_unlocked(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
+    if rec.locked_baseline {
+        return Err(SelfTestError::with_message(
+            "baseline_locked",
+            "This record is locked as a compliance baseline. Unlock it before editing, renaming, or deleting.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn guard_deletable(
+    rec: &SelfTestRecord,
+    index: &[SelfTestSummary],
+) -> Result<(), SelfTestError> {
+    guard_unlocked(rec)?;
+    let dependents = baseline_dependents(&rec.id, index);
+    if !dependents.is_empty() {
+        return Err(SelfTestError::with_message(
+            "baseline_in_use",
+            format!(
+                "This record is referenced as a compliance baseline by {} record(s).",
+                dependents.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn self_test_update_meta(
@@ -713,8 +785,10 @@ pub fn self_test_update_meta(
     patch_reference: String,
     patch_valid_days: u32,
     baseline_id: Option<String>,
+    evaluation_mode: Option<String>,
 ) -> Result<SelfTestRecord, SelfTestError> {
     let mut rec = record_with_checks(load_record_raw(&id)?);
+    guard_unlocked(&rec)?;
     rec.note = note.trim().to_owned();
     rec.model_code = model_code.trim().to_owned();
     rec.ota_version = ota_version.trim().to_uppercase();
@@ -732,6 +806,9 @@ pub fn self_test_update_meta(
     }
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
+    }
+    if let Some(mode) = evaluation_mode {
+        rec.evaluation_mode = normalize_evaluation_mode(&mode);
     }
 
     let mut index = read_index()?;
@@ -751,6 +828,7 @@ pub fn self_test_update_meta(
 #[tauri::command]
 pub fn self_test_rename(id: String, name: String) -> Result<SelfTestRecord, SelfTestError> {
     let mut rec = record_with_checks(load_record_raw(&id)?);
+    guard_unlocked(&rec)?;
     let mut index = read_index()?;
     let wanted = if name.trim().is_empty() {
         default_name(&rec)
@@ -760,6 +838,57 @@ pub fn self_test_rename(id: String, name: String) -> Result<SelfTestRecord, Self
     rec.name = unique_name(&index, &wanted, &rec.id);
     save_record_internal(&rec)?;
     upsert_index_summary(&mut index, summary_of(&rec), false)?;
+    Ok(rec)
+}
+
+#[tauri::command]
+pub fn self_test_set_baseline_lock(
+    id: String,
+    locked: bool,
+) -> Result<SelfTestRecord, SelfTestError> {
+    let mut rec = record_with_checks(load_record_raw(&id)?);
+    rec.locked_baseline = locked;
+    save_record_internal(&rec)?;
+    let mut index = read_index()?;
+    upsert_index_summary(&mut index, summary_of(&rec), true)?;
+    Ok(rec)
+}
+
+#[tauri::command]
+pub fn self_test_set_compliance_baseline(
+    id: String,
+    baseline_id: Option<String>,
+) -> Result<SelfTestRecord, SelfTestError> {
+    let mut rec = record_with_checks(load_record_raw(&id)?);
+    guard_unlocked(&rec)?;
+    let mut index = read_index()?;
+    match baseline_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        None | Some("__none__") => {
+            rec.baseline_id = "__none__".to_owned();
+        }
+        Some(target) => {
+            if target == rec.id {
+                return Err(SelfTestError::with_message(
+                    "invalid_baseline",
+                    "A record cannot be its own compliance baseline.",
+                ));
+            }
+            let mut target_rec = record_with_checks(load_record_raw(target)?);
+            if !target_rec.locked_baseline {
+                target_rec.locked_baseline = true;
+                save_record_internal(&target_rec)?;
+                upsert_index_summary(&mut index, summary_of(&target_rec), false)?;
+            }
+            rec.baseline_id = target_rec.id;
+        }
+    }
+    recompute_checks(&mut rec, &index);
+    save_record_internal(&rec)?;
+    upsert_index_summary(&mut index, summary_of(&rec), true)?;
     Ok(rec)
 }
 
@@ -782,11 +911,14 @@ pub fn self_test_recheck(
 #[tauri::command]
 pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
     let clean = sanitize_id(&id).ok_or_else(|| SelfTestError::new("invalid_id"))?;
+    let mut index = read_index()?;
+    if let Ok(rec) = load_record_raw(&clean) {
+        guard_deletable(&rec, &index)?;
+    }
     let path = records_dir()?.join(format!("{clean}.json"));
     if path.exists() {
         std::fs::remove_file(&path).map_err(|_| SelfTestError::new("io_failed"))?;
     }
-    let mut index = read_index()?;
     index.retain(|s| s.id != clean);
     write_index(&index)?;
     let _ = gc_orphan_blobs();
@@ -1059,6 +1191,9 @@ mod tests {
             ota_version: "OTA1".into(),
             verdict: "pass".into(),
             baseline_id: String::new(),
+            locked_baseline: false,
+            evaluation_mode: String::new(),
+            build_date_utc: None,
             patch_reference: "2026-11-19".into(),
             patch_valid_days: 90,
             checks: vec![],
@@ -1249,5 +1384,95 @@ mod tests {
         assert!(blobs.join("orphan-safe.json").is_file());
 
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn historical_mode_adds_notice_banner_to_markdown_report() {
+        let mut rec = sample_record();
+        rec.evaluation_mode = "build_date".into();
+        rec.build_date_utc = Some(1_718_409_600);
+        let en = render_markdown_report(&rec, false);
+        assert!(en.contains("Historical evaluation (as of 2024-06-15)"));
+        assert!(en.contains("reference only"));
+
+        let zh = render_markdown_report(&rec, true);
+        assert!(zh.contains("2024-06-15"));
+        assert!(zh.contains("历史参考评估"));
+    }
+
+    #[test]
+    fn locked_and_referenced_baseline_guards_reject_mutations_and_deletes() {
+        let mut base = sample_record();
+        base.id = "base-1".into();
+        base.locked_baseline = true;
+        let err = guard_unlocked(&base).unwrap_err();
+        assert_eq!(err.code, "baseline_locked");
+
+        let mut child = sample_record();
+        child.id = "child-1".into();
+        child.baseline_id = "base-1".into();
+        let index = vec![summary_of(&base), summary_of(&child)];
+
+        assert_eq!(baseline_dependents("base-1", &index), vec!["child-1"]);
+        assert_eq!(
+            guard_deletable(&base, &index).unwrap_err().code,
+            "baseline_locked"
+        );
+
+        base.locked_baseline = false;
+        assert_eq!(
+            guard_deletable(&base, &index).unwrap_err().code,
+            "baseline_in_use"
+        );
+
+        assert!(guard_deletable(&child, &index).is_ok());
+    }
+
+    #[test]
+    fn auto_baseline_is_chronological_prefers_locked_and_respects_standalone_none() {
+        let mut older = sample_record();
+        older.id = "rec-older".into();
+        older.collected_at = "2026-11-10T10:00:00+08:00".into();
+        older.locked_baseline = true;
+
+        let mut mid = sample_record();
+        mid.id = "rec-mid".into();
+        mid.collected_at = "2026-11-15T10:00:00+08:00".into();
+        mid.locked_baseline = false;
+
+        let mut current = sample_record();
+        current.id = "rec-current".into();
+        current.collected_at = "2026-11-18T10:00:00+08:00".into();
+
+        let mut newer = sample_record();
+        newer.id = "rec-newer".into();
+        newer.collected_at = "2026-11-25T10:00:00+08:00".into();
+        newer.locked_baseline = true;
+
+        let index = vec![
+            summary_of(&newer),
+            summary_of(&current),
+            summary_of(&mid),
+            summary_of(&older),
+        ];
+
+        assert_eq!(select_auto_baseline_id(&current, &index), Some("rec-older"));
+
+        let mut index_unlocked = index.clone();
+        for item in &mut index_unlocked {
+            item.locked_baseline = false;
+        }
+        assert_eq!(
+            select_auto_baseline_id(&current, &index_unlocked),
+            Some("rec-mid")
+        );
+
+        assert_eq!(select_auto_baseline_id(&older, &index_unlocked), None);
+
+        current.baseline_id = "__none__".into();
+        assert!(baseline_for(&current, &index).is_none());
+
+        current.baseline_id = "missing-record-id".into();
+        assert!(baseline_for(&current, &index).is_none());
     }
 }

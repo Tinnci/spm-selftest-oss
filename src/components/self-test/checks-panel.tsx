@@ -5,11 +5,13 @@ import {
   ArrowUpRight,
   CheckCircle2,
   ChevronUp,
+  History,
   RefreshCw,
   XCircle,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { CheckLevel, SelfTestCheck } from "@/api/self_test";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { checkText } from "@/selftest/checks";
@@ -33,6 +35,10 @@ export function ChecksPanel({
   recheckDisabled,
   onRecheck,
   getAction,
+  evaluationMode,
+  switchingEvalMode = false,
+  lockedBaseline = false,
+  onSetEvaluationMode,
 }: {
   ref: Ref<HTMLElement>;
   recordId: string | undefined;
@@ -44,6 +50,10 @@ export function ChecksPanel({
   getAction: (
     check: SelfTestCheck,
   ) => { label: string; run: () => void } | undefined;
+  evaluationMode?: string;
+  switchingEvalMode?: boolean;
+  lockedBaseline?: boolean;
+  onSetEvaluationMode?: (mode: "current" | "build_date") => void;
 }) {
   const { t } = useTranslation();
   const { error, warn, pass } = groups;
@@ -87,6 +97,25 @@ export function ChecksPanel({
         <div className="selftest-checks-toolbar">
           <div className="selftest-checks-title">
             <h2 id="selftest-checks-title">{t("selftest.checksTitle")}</h2>
+            {evaluationMode === "build_date" ? (
+              <span className="selftest-historical-inline">
+                <Badge variant="outline" className="selftest-tone-warn">
+                  <History size={11} aria-hidden="true" />
+                  {t("selftest.historical.badge")}
+                </Badge>
+                {onSetEvaluationMode ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={switchingEvalMode || lockedBaseline}
+                    onClick={() => onSetEvaluationMode("current")}
+                  >
+                    {t("selftest.historical.switchCurrent")}
+                  </Button>
+                ) : null}
+              </span>
+            ) : null}
             {hasResults ? (
               <span className="sr-only" role="status">
                 {checking

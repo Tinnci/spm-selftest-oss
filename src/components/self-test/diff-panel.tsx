@@ -146,7 +146,7 @@ export function DiffPanel({
       <div className="selftest-diff-pair">
         <div className="selftest-diff-side">
           <span className="selftest-diff-role">
-            {t("selftest.diffBaseline")}
+            {t("selftest.diffCompareRef")}
           </span>
           <strong>{baselineRecord?.name || t("selftest.compareNone")}</strong>
           {baselineRecord ? (
@@ -296,7 +296,7 @@ export function DiffPanel({
                       <thead>
                         <tr>
                           <th scope="col">{t("selftest.diffFieldColumn")}</th>
-                          <th scope="col">{t("selftest.diffBaseline")}</th>
+                          <th scope="col">{t("selftest.diffCompareRef")}</th>
                           <th scope="col">{t("selftest.diffTarget")}</th>
                         </tr>
                       </thead>

@@ -54,9 +54,21 @@ pub fn render_markdown_report(rec: &SelfTestRecord, zh: bool) -> String {
         )
     };
 
-    let mut lines = vec![
-        format!("{title} · {model} · {build}"),
-        String::new(),
+    let mut lines = vec![format!("{title} · {model} · {build}"), String::new()];
+    if crate::checks::is_historical_mode(rec) {
+        let eval_date = crate::checks::reference_date(rec).format("%Y-%m-%d");
+        lines.push(if zh {
+            format!(
+                "> **历史参考评估（按编译日期 {eval_date} 评估）** — 仅供历史/参考比对，不可用于当前新 GMS 送测提交。"
+            )
+        } else {
+            format!(
+                "> **Historical evaluation (as of {eval_date})** — reference only, not valid for new GMS submission today."
+            )
+        });
+        lines.push(String::new());
+    }
+    lines.extend([
         format!("- **{collected}**: {}", rec.collected_at),
         format!("- **{serial}**: `{}`", rec.serial),
         format!(
@@ -73,7 +85,7 @@ pub fn render_markdown_report(rec: &SelfTestRecord, zh: bool) -> String {
             }
         ),
         format!("- **{verdict}**: {}", verdict_label(&rec.verdict, zh)),
-    ];
+    ]);
     if !rec.note.is_empty() {
         lines.push(format!("- **{note}**: {}", rec.note));
     }
@@ -287,9 +299,30 @@ fn render_xlsx_report(
     let mut workbook = Workbook::new();
     let tags = rec.tags.join(", ");
     let patch_valid_days = rec.patch_valid_days.to_string();
+    let evaluation_banner = if crate::checks::is_historical_mode(rec) {
+        let eval_date = crate::checks::reference_date(rec).format("%Y-%m-%d");
+        if zh {
+            format!(
+                "历史参考评估（按编译日期 {eval_date} 评估）— 仅供历史/参考比对，不可用于当前新 GMS 送测提交"
+            )
+        } else {
+            format!(
+                "Historical evaluation (as of {eval_date}) — reference only, not valid for new GMS submission today"
+            )
+        }
+    } else if zh {
+        "当前送测标准".to_owned()
+    } else {
+        "Current release".to_owned()
+    };
     let metadata = [
         ("@id", label("记录 ID", "Record ID"), rec.id.as_str()),
         ("@name", label("记录名称", "Record name"), &rec.name),
+        (
+            "@evaluation_mode",
+            label("评估模式", "Evaluation mode"),
+            &evaluation_banner,
+        ),
         (
             "@collected_at",
             label("采集时间", "Collected"),

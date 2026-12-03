@@ -2,21 +2,47 @@ use std::collections::BTreeSet;
 
 use super::*;
 
-pub fn baseline_for(record: &SelfTestRecord, index: &[SelfTestSummary]) -> Option<SelfTestRecord> {
-    if !record.baseline_id.trim().is_empty()
-        && let Ok(base) = load_record_raw(record.baseline_id.trim())
-    {
-        return Some(base);
+fn same_model_record(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
+    item.id != record.id
+        && ((!record.model_code.is_empty() && item.model_code == record.model_code)
+            || (record
+                .fields
+                .get("model")
+                .is_some_and(|model| *model != "(not set)" && *model == item.model)))
+}
+
+pub fn select_auto_baseline_id<'a>(
+    record: &SelfTestRecord,
+    index: &'a [SelfTestSummary],
+) -> Option<&'a str> {
+    let locked = index
+        .iter()
+        .filter(|item| {
+            same_model_record(record, item)
+                && item.locked_baseline
+                && item.collected_at <= record.collected_at
+        })
+        .max_by(|a, b| a.collected_at.cmp(&b.collected_at));
+    if let Some(chosen) = locked {
+        return Some(chosen.id.as_str());
     }
-    let candidate = index.iter().find(|item| {
-        item.id != record.id
-            && ((!record.model_code.is_empty() && item.model_code == record.model_code)
-                || (record
-                    .fields
-                    .get("model")
-                    .is_some_and(|model| *model != "(not set)" && *model == item.model)))
-    })?;
-    load_record_raw(&candidate.id).ok()
+    index
+        .iter()
+        .filter(|item| same_model_record(record, item) && item.collected_at < record.collected_at)
+        .max_by(|a, b| a.collected_at.cmp(&b.collected_at))
+        .map(|item| item.id.as_str())
+}
+
+pub fn baseline_for(record: &SelfTestRecord, index: &[SelfTestSummary]) -> Option<SelfTestRecord> {
+    let explicit = record.baseline_id.trim();
+    if explicit == "__none__" {
+        return None;
+    }
+    if !explicit.is_empty() {
+        return load_record_raw(explicit).ok();
+    }
+    let candidate_id = select_auto_baseline_id(record, index)?;
+    load_record_raw(candidate_id).ok()
 }
 
 pub fn baseline_for_review(
@@ -25,6 +51,9 @@ pub fn baseline_for_review(
     index: &[SelfTestSummary],
 ) -> Option<SelfTestRecord> {
     if let Some(id) = baseline_id.map(str::trim).filter(|value| !value.is_empty()) {
+        if id == "__none__" {
+            return None;
+        }
         return load_record_raw(id).ok();
     }
     baseline_for(record, index)

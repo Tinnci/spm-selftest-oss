@@ -1930,6 +1930,66 @@
   box-shadow: 0 0 0 1px var(--danger-border);
 }
 
+.selftest-badge-locked-baseline {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-color: var(--warning-border);
+  background: var(--warning-surface);
+  color: var(--warning-strong);
+}
+
+.selftest-historical-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.selftest-historical-banner,
+.selftest-locked-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md);
+  background: var(--warning-surface);
+  color: var(--warning-strong);
+  font-size: 12px;
+}
+
+.selftest-historical-banner-copy,
+.selftest-locked-banner-copy,
+.selftest-locked-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.selftest-locked-meta-chip {
+  color: var(--warning-strong);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.selftest-meta-fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.selftest-meta-fieldset:disabled {
+  opacity: 0.72;
+}
+
 .selftest-drm-fact-btn {
   padding: 0;
   border: 0;

@@ -501,6 +501,9 @@ mod tests {
             ota_version: "V".to_owned(),
             verdict: "pending".to_owned(),
             baseline_id: String::new(),
+            locked_baseline: false,
+            evaluation_mode: String::new(),
+            build_date_utc: None,
             patch_reference: "2026-11-20".to_owned(),
             patch_valid_days: 90,
             checks: vec![SelfTestCheck {

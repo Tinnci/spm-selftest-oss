@@ -143,6 +143,8 @@ fn main() {
             self_test::self_test_backup_import,
             self_test::self_test_rename,
             self_test::self_test_recheck,
+            self_test::self_test_set_baseline_lock,
+            self_test::self_test_set_compliance_baseline,
             self_test::self_test_review_plan,
             self_test::self_test_review_save,
             self_test::self_test_review_status,

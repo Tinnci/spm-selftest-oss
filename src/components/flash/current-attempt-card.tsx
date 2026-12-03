@@ -7,6 +7,8 @@ import {
   ChevronRight,
   CircleDashed,
   FileText,
+  Loader2,
+  PowerOff,
   RefreshCw,
   RotateCcw,
   Smartphone,
@@ -199,6 +201,12 @@ function FailureActions({
   );
 }
 
+export type PostFlashPowerState =
+  | { kind: "rebooting"; expectedSerial: string | null }
+  | { kind: "powered_off" }
+  | { kind: "online"; serial: string }
+  | { kind: "unauthorized"; serial: string | null };
+
 export function CurrentAttemptCard({
   flashing,
   busy,
@@ -216,6 +224,7 @@ export function CurrentAttemptCard({
   lastAttemptTargetLabel,
   lastLogPath,
   capturedSerial,
+  postFlashState = null,
   resolvedFile,
   onRefreshTargets,
   onRetry,
@@ -237,6 +246,7 @@ export function CurrentAttemptCard({
   lastAttemptTargetLabel: string | null;
   lastLogPath: string | null;
   capturedSerial: string | null;
+  postFlashState?: PostFlashPowerState | null;
   resolvedFile: string;
   onRefreshTargets: () => void;
   onRetry: () => void;
@@ -753,6 +763,77 @@ export function CurrentAttemptCard({
               <CheckCircle2 aria-hidden="true" size={16} />
               {t("directFlash.outcome.firmwareWritten")}
             </h2>
+            {postFlashState && (
+              <div className="grid gap-1.5 rounded-md border bg-muted/25 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  {postFlashState.kind === "rebooting" && (
+                    <Badge
+                      variant="secondary"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <Loader2
+                        aria-hidden="true"
+                        size={12}
+                        className="flash-spin text-primary"
+                      />
+                      {t("directFlash.postFlash.rebootingChip", {
+                        defaultValue: "Rebooting automatically…",
+                      })}
+                    </Badge>
+                  )}
+                  {postFlashState.kind === "powered_off" && (
+                    <Badge
+                      variant="outline"
+                      className="inline-flex items-center gap-1.5"
+                    >
+                      <PowerOff aria-hidden="true" size={12} />
+                      {t("directFlash.postFlash.poweredOffChip", {
+                        defaultValue: "Powered off / Disconnected",
+                      })}
+                    </Badge>
+                  )}
+                  {postFlashState.kind === "online" && (
+                    <Badge
+                      variant="secondary"
+                      className="inline-flex items-center gap-1.5 border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                    >
+                      <CheckCircle2 aria-hidden="true" size={12} />
+                      {t("directFlash.postFlash.backOnlineChip", {
+                        serial: postFlashState.serial,
+                        defaultValue: "Back online (ADB: {{serial}})",
+                      })}
+                    </Badge>
+                  )}
+                  {postFlashState.kind === "unauthorized" && (
+                    <Badge
+                      variant="outline"
+                      className="inline-flex items-center gap-1.5 border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                    >
+                      <AlertTriangle aria-hidden="true" size={12} />
+                      {t("directFlash.postFlash.unauthorizedChip", {
+                        defaultValue: "USB debugging authorization required",
+                      })}
+                    </Badge>
+                  )}
+                </div>
+                {postFlashState.kind === "rebooting" && (
+                  <p className="text-muted-foreground">
+                    {t("directFlash.postFlash.rebootingDetail", {
+                      defaultValue:
+                        "Firmware written. The device is rebooting into Android (typically 20–60 s) — keep USB connected if you plan to run Self-Test.",
+                    })}
+                  </p>
+                )}
+                {postFlashState.kind === "powered_off" && (
+                  <p className="text-muted-foreground">
+                    {t("directFlash.postFlash.poweredOffDetail", {
+                      defaultValue:
+                        "Firmware written. Press the power button to boot the device.",
+                    })}
+                  </p>
+                )}
+              </div>
+            )}
             <div className="grid gap-1.5 rounded-md border bg-muted/20 p-2.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-muted-foreground">
@@ -769,20 +850,32 @@ export function CurrentAttemptCard({
                 </span>
                 <span
                   className={
-                    adbReconnect === "unauthorized"
+                    adbReconnect === "unauthorized" ||
+                    postFlashState?.kind === "unauthorized"
                       ? "font-medium text-amber-700 dark:text-amber-300"
                       : "font-medium"
                   }
                 >
                   {adbReconnect === "connected"
                     ? adbConnectedDetail
-                    : adbReconnect === "unauthorized"
-                      ? `${t("directFlash.result.approveUsbDebugging")}${
-                          lastResult.adbSerial
-                            ? ` (${lastResult.adbSerial})`
-                            : ""
-                        }`
-                      : t("directFlash.result.bootUnverified")}
+                    : postFlashState?.kind === "online"
+                      ? postFlashState.serial
+                      : adbReconnect === "unauthorized" ||
+                          postFlashState?.kind === "unauthorized"
+                        ? `${t("directFlash.result.approveUsbDebugging")}${
+                            (lastResult.adbSerial ??
+                            (postFlashState?.kind === "unauthorized"
+                              ? postFlashState.serial
+                              : null))
+                              ? ` (${
+                                  lastResult.adbSerial ??
+                                  (postFlashState?.kind === "unauthorized"
+                                    ? postFlashState.serial
+                                    : "")
+                                })`
+                              : ""
+                          }`
+                        : t("directFlash.result.bootUnverified")}
                 </span>
               </div>
             </div>
@@ -790,26 +883,39 @@ export function CurrentAttemptCard({
               {status}
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              {adbReconnect !== "connected" && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy}
-                  onClick={onRefreshTargets}
-                >
-                  <RefreshCw aria-hidden="true" size={14} />
-                  {t("directFlash.action.checkAdb")}
-                </Button>
-              )}
-              {capturedSerial && onCaptureDevice && (
-                <Button
-                  size="sm"
-                  onClick={() => onCaptureDevice(capturedSerial, resolvedFile)}
-                >
-                  <Smartphone aria-hidden="true" size={14} />
-                  {t("directFlash.captureNow")}
-                </Button>
-              )}
+              {adbReconnect !== "connected" &&
+                postFlashState?.kind !== "online" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={onRefreshTargets}
+                  >
+                    <RefreshCw aria-hidden="true" size={14} />
+                    {t("directFlash.action.checkAdb")}
+                  </Button>
+                )}
+              {(capturedSerial ??
+                (postFlashState?.kind === "online"
+                  ? postFlashState.serial
+                  : null)) &&
+                onCaptureDevice && (
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      onCaptureDevice(
+                        (capturedSerial ??
+                          (postFlashState?.kind === "online"
+                            ? postFlashState.serial
+                            : ""))!,
+                        resolvedFile,
+                      )
+                    }
+                  >
+                    <Smartphone aria-hidden="true" size={14} />
+                    {t("directFlash.captureNow")}
+                  </Button>
+                )}
               <OpenLogButton logPath={effectiveLogPath} />
             </div>
           </div>

@@ -5,10 +5,13 @@ import {
   ChevronDown,
   Copy,
   FileSpreadsheet,
+  History,
+  Lock,
   MoreHorizontal,
   Pencil,
   ShieldCheck,
   Trash2,
+  Unlock,
   XCircle,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -48,6 +51,13 @@ export function RecordDetailHeader({
   onCopyMarkdown,
   onExport,
   onRequestDelete,
+  lockedBaseline = false,
+  referencedCount = 0,
+  isHistoricalMode = false,
+  showHistoricalSuggestion = false,
+  switchingEvalMode = false,
+  onSetEvaluationMode,
+  onToggleBaselineLock,
 }: {
   detail: SelfTestRecord;
   detailPlan: ReviewPlan | null;
@@ -68,6 +78,13 @@ export function RecordDetailHeader({
     encoding?: ExportEncoding,
   ) => void;
   onRequestDelete: (id: string, label: string) => void;
+  lockedBaseline?: boolean;
+  referencedCount?: number;
+  isHistoricalMode?: boolean;
+  showHistoricalSuggestion?: boolean;
+  switchingEvalMode?: boolean;
+  onSetEvaluationMode?: (mode: "current" | "build_date") => void;
+  onToggleBaselineLock?: () => void;
 }) {
   const { t } = useTranslation();
 
@@ -79,8 +96,12 @@ export function RecordDetailHeader({
             ref={recordTitleRef}
             className="selftest-detail-title"
             tabIndex={-1}
-            title={t("selftest.doubleClickRename")}
-            onDoubleClick={onStartRename}
+            title={
+              lockedBaseline
+                ? t("selftest.baseline.readOnlyHint")
+                : t("selftest.doubleClickRename")
+            }
+            onDoubleClick={lockedBaseline ? undefined : onStartRename}
           >
             {detail.name || `${detail.fields.model} · ${detail.fields.build}`}
           </h2>
@@ -114,6 +135,37 @@ export function RecordDetailHeader({
               </span>
             ) : null}
 
+            {lockedBaseline ? (
+              <Badge
+                variant="outline"
+                className="selftest-badge-locked-baseline"
+              >
+                <Lock size={11} aria-hidden="true" />
+                <ShieldCheck size={12} aria-hidden="true" />
+                {t("selftest.baseline.lockedBadge")}
+              </Badge>
+            ) : null}
+
+            {isHistoricalMode ? (
+              <span className="selftest-historical-inline">
+                <Badge variant="outline" className="selftest-tone-warn">
+                  <History size={11} aria-hidden="true" />
+                  {t("selftest.historical.badge")}
+                </Badge>
+                {onSetEvaluationMode ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={switchingEvalMode || lockedBaseline}
+                    onClick={() => onSetEvaluationMode("current")}
+                  >
+                    {t("selftest.historical.switchCurrent")}
+                  </Button>
+                ) : null}
+              </span>
+            ) : null}
+
             {detail.fields.soc_vendor &&
             detail.fields.soc_vendor !== "Unknown" &&
             detail.fields.soc_vendor !== "(not set)" ? (
@@ -130,6 +182,7 @@ export function RecordDetailHeader({
                 render={
                   <button
                     type="button"
+                    disabled={lockedBaseline}
                     className={`selftest-verdict-pill is-${detail.verdict}`}
                     aria-label={`${t("selftest.verdictLabel")}: ${t(`selftest.verdict.${detail.verdict}`)}`}
                   >
@@ -257,13 +310,31 @@ export function RecordDetailHeader({
               }
             />
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={onStartRename}>
+              <DropdownMenuItem
+                disabled={lockedBaseline}
+                onClick={onStartRename}
+              >
                 <Pencil aria-hidden="true" />
                 {t("selftest.rename")}
               </DropdownMenuItem>
+              {onToggleBaselineLock ? (
+                <DropdownMenuItem onClick={onToggleBaselineLock}>
+                  {lockedBaseline ? (
+                    <Unlock aria-hidden="true" />
+                  ) : (
+                    <Lock aria-hidden="true" />
+                  )}
+                  {t(
+                    lockedBaseline
+                      ? "selftest.baseline.unlockAction"
+                      : "selftest.baseline.lockAction",
+                  )}
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"
+                disabled={lockedBaseline || referencedCount > 0}
                 onClick={() =>
                   onRequestDelete(
                     detail.id,
@@ -278,6 +349,24 @@ export function RecordDetailHeader({
           </DropdownMenu>
         </div>
       </header>
+
+      {showHistoricalSuggestion && onSetEvaluationMode ? (
+        <div className="selftest-historical-banner" role="status">
+          <span className="selftest-historical-banner-copy">
+            <History size={14} aria-hidden="true" />
+            {t("selftest.historical.suggest")}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={switchingEvalMode || lockedBaseline}
+            onClick={() => onSetEvaluationMode("build_date")}
+          >
+            {t("selftest.historical.useBuildDate")}
+          </Button>
+        </div>
+      ) : null}
 
       {exportedPath ? (
         <p className="quiet break-all" role="status" title={exportedPath}>

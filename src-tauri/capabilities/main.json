@@ -66,6 +66,8 @@
     "allow-self-test-backup-import",
     "allow-self-test-rename",
     "allow-self-test-recheck",
+    "allow-self-test-set-baseline-lock",
+    "allow-self-test-set-compliance-baseline",
     "allow-self-test-review-plan",
     "allow-self-test-review-save",
     "allow-self-test-review-status",
