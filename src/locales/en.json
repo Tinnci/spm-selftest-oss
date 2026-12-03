@@ -877,6 +877,7 @@
   "directFlash.targetLabel": "Target device or COM port",
   "directFlash.targetAuto": "Auto-detect download COM port",
   "directFlash.targetAutoHint": "Wait for the next UNISOC or MediaTek download COM port to appear.",
+  "directFlash.comFallbackToggle": "COM port / Manual fallback",
   "directFlash.multipleDevicesWarning": "Multiple compatible devices are connected. Pick the exact machine you want to flash.",
   "directFlash.compat.recommended": "Recommended",
   "directFlash.compat.compatible": "Compatible",

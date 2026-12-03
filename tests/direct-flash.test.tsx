@@ -3256,4 +3256,142 @@ describe("Direct version flashing", () => {
 
     expect(await screen.findByText(/If userdata was wiped/i)).toBeTruthy();
   });
+
+  it("prioritizes ADB devices over generic COM1 and shows ADB enable guide when only generic COM1 exists", async () => {
+    mockIPC(() => undefined);
+    let onlyGenericCom = false;
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_history_list") return [] as T;
+      if (command === "flash_resolve_version") {
+        return {
+          inputPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          normalizedPath: "D:\\Firmware\\MT6768_Android_scatter.txt",
+          isRemote: false,
+          isArchive: false,
+          engine: "mtk_v5",
+          selectedFile: "MT6768_Android_scatter.txt",
+          summary: "MT6768 · EMMC",
+          packageProduct: null,
+          packageChip: "MT6768",
+          candidates: [],
+          daPath: "D:\\Firmware\\MTK_AllInOne_DA.bin",
+          authPath: null,
+          partitions: [],
+          engineAvailable: true,
+          engineHint: null,
+          needsStaging: false,
+        } as T;
+      }
+      if (command === "flash_discover_targets") {
+        const genericCom1 = {
+          id: "com:1",
+          transport: "com_port",
+          label: "COM1 · Communications Port",
+          serial: null,
+          port: 1,
+          model: null,
+          product: null,
+          socVendor: null,
+          socModel: null,
+          unlocked: null,
+          userspace: null,
+          compatibility: "incompatible",
+          score: 0,
+          reasons: ["COM port is not a MediaTek VCOM interface"],
+          modePlan: {
+            currentMode: "unknown",
+            requiredMode: "mtk_vcom",
+            transition: "manual_required",
+            commandHint: null,
+            instruction: "Connect a MediaTek PreLoader/BROM VCOM port.",
+          },
+        };
+        return {
+          targets: onlyGenericCom
+            ? [genericCom1]
+            : [
+                {
+                  id: "adb:MTK888",
+                  transport: "adb",
+                  label: "ADB · MTK888 · MtkPhone",
+                  serial: "MTK888",
+                  port: null,
+                  model: "MtkPhone",
+                  product: "MtkPhone",
+                  socVendor: "MediaTek",
+                  socModel: "MT6768",
+                  unlocked: null,
+                  userspace: null,
+                  compatibility: "recommended",
+                  score: 95,
+                  reasons: ["ADB device uses MediaTek SoC"],
+                  modePlan: {
+                    currentMode: "android_adb",
+                    requiredMode: "mtk_vcom",
+                    transition: "automatic",
+                    commandHint: null,
+                    instruction: "Auto reboot",
+                  },
+                },
+                genericCom1,
+              ],
+          recommendedId: onlyGenericCom ? null : "adb:MTK888",
+          multipleMatches: false,
+          defaultModeGuidance: "MTK VCOM",
+        } as T;
+      }
+      return undefined as T;
+    });
+
+    const user = userEvent.setup();
+    render(
+      <DirectFlashDialog
+        open={true}
+        onOpenChange={() => {}}
+        mode="workspace"
+        language="en"
+        collecting={false}
+      />,
+    );
+
+    await user.type(
+      screen.getByLabelText("Firmware version path"),
+      "D:\\Firmware\\MT6768_Android_scatter.txt",
+    );
+    await user.click(screen.getByRole("button", { name: "Inspect" }));
+    await screen.findByText("MTK V5 · Scatter");
+
+    const primaryList = screen.getByRole("radiogroup", {
+      name: "Target device or COM port",
+    });
+    expect(
+      within(primaryList).getByText("ADB · MTK888 · MtkPhone"),
+    ).toBeTruthy();
+    expect(
+      within(primaryList).queryByText("COM1 · Communications Port"),
+    ).toBeNull();
+
+    const fallbackSummary = screen.getByText("COM port / Manual fallback");
+    const fallbackDetails = fallbackSummary.closest("details");
+    expect(fallbackDetails).not.toBeNull();
+    expect(fallbackDetails?.hasAttribute("open")).toBe(false);
+    expect(
+      within(fallbackDetails!).getByText("COM1 · Communications Port"),
+    ).toBeTruthy();
+    expect(
+      within(fallbackDetails!).getByText("Auto-detect download COM port"),
+    ).toBeTruthy();
+
+    onlyGenericCom = true;
+    await user.click(
+      screen.getByRole("button", { name: "Refresh devices and COM ports" }),
+    );
+    const noDeviceCard = await screen.findByRole("region", {
+      name: "No compatible device detected",
+    });
+    expect(
+      within(noDeviceCard).getByText("How to enable USB Debugging"),
+    ).toBeTruthy();
+  });
 });

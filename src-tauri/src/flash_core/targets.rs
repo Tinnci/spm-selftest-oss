@@ -295,7 +295,7 @@ pub fn score_and_rank_targets(
                 let (compatibility, score, reasons, mode_plan) = match (engine, req_mode) {
                     (Some(FlashEngine::Unisoc), Some(required_mode)) => {
                         if soc_vendor.as_deref() == Some(soc::UNISOC) {
-                            let mut score = 90;
+                            let mut score = 100;
                             let mut reasons = vec!["ADB device uses UNISOC SoC".to_owned()];
                             if matches_ignore_ascii(product.as_deref(), pkg_product)
                                 || matches_ignore_ascii(model.as_deref(), pkg_product)
@@ -348,7 +348,7 @@ pub fn score_and_rank_targets(
                     }
                     (Some(FlashEngine::MtkV5 | FlashEngine::MtkV6), Some(required_mode)) => {
                         if soc_vendor.as_deref() == Some(soc::MEDIATEK) {
-                            let mut score = 85;
+                            let mut score = 100;
                             let mut reasons = vec!["ADB device uses MediaTek SoC".to_owned()];
                             if matches_ignore_ascii(soc_model.as_deref(), pkg_chip) {
                                 score += 10;
@@ -595,7 +595,7 @@ pub fn score_and_rank_targets(
                         if port_info.vendor_hint.as_deref() == Some("unisoc") {
                             (
                                 TargetCompatibility::Recommended,
-                                100,
+                                85,
                                 vec![format!(
                                     "Already in UNISOC download mode on {}",
                                     port_info.name
@@ -631,7 +631,7 @@ pub fn score_and_rank_targets(
                         if port_info.vendor_hint.as_deref() == Some("mtk") {
                             (
                                 TargetCompatibility::Recommended,
-                                100,
+                                85,
                                 vec![format!(
                                     "Already in MediaTek VCOM mode on {}",
                                     port_info.name

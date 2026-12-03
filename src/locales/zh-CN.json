@@ -877,6 +877,7 @@
   "directFlash.targetLabel": "目标设备或 COM 口",
   "directFlash.targetAuto": "自动检测下载 COM 口",
   "directFlash.targetAutoHint": "等待下一个 UNISOC 或 MediaTek 下载 COM 口出现。",
+  "directFlash.comFallbackToggle": "COM 口 / 手动回退",
   "directFlash.multipleDevicesWarning": "检测到多台兼容设备已连接，请明确选择要刷写的目标机器。",
   "directFlash.compat.recommended": "推荐",
   "directFlash.compat.compatible": "兼容",

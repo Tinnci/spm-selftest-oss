@@ -8,10 +8,12 @@ import {
 import type {
   BatchTargetOutcome,
   FlashEngine,
+  FlashTarget,
   ModeTransition,
   MtkRebootMode,
   TargetCompatibility,
   TargetDiscovery,
+  TargetTransport,
 } from "@/api/flash";
 import { t } from "@/i18n";
 import { localizeFlashText } from "@/selftest/flash-i18n";
@@ -116,6 +118,28 @@ export function TargetSelector({
   busy: boolean;
 }) {
   const targets = discovery?.targets ?? [];
+  const transportRank = (transport: TargetTransport): number =>
+    transport === "adb" ? 0 : transport === "fastboot" ? 1 : 2;
+  const primaryTargets = targets
+    .filter(
+      (item) =>
+        item.transport === "adb" ||
+        item.transport === "fastboot" ||
+        (item.transport === "com_port" &&
+          item.compatibility !== "incompatible"),
+    )
+    .sort((a, b) => transportRank(a.transport) - transportRank(b.transport));
+  const secondaryComTargets = targets.filter(
+    (item) =>
+      item.transport === "com_port" && item.compatibility === "incompatible",
+  );
+  const selectedIsSecondaryCom = secondaryComTargets.some(
+    (item) => item.id === selectedTargetId,
+  );
+  const hasAutoPortOption = !batchMode && showAutoPort;
+  const hasComFallback = secondaryComTargets.length > 0 || hasAutoPortOption;
+  const comFallbackAutoOpen =
+    selectedTargetId === "auto" || selectedIsSecondaryCom;
   const hasUnauthorizedAdb = targets.some(
     (item) =>
       item.transport === "adb" &&
@@ -199,6 +223,127 @@ export function TargetSelector({
     .filter(Boolean)
     .join(" · ");
 
+  const renderTargetRow = (item: FlashTarget) => {
+    const selected = batchMode
+      ? batchIds.includes(item.id)
+      : selectedTargetId === item.id;
+    const outcome = batchOutcomes.find((entry) => entry.targetId === item.id);
+    const isRunning = activeTargetId === item.id;
+    const canEnterDownload =
+      Boolean(onEnterDownloadMode) &&
+      item.transport === "adb" &&
+      Boolean(item.serial) &&
+      (item.socVendor === "Unisoc" || item.socVendor === "MediaTek");
+    return (
+      <div
+        key={item.id}
+        className={`flex items-start justify-between gap-2 border-l-2 px-3 py-2 transition-colors ${
+          selected
+            ? "border-l-primary bg-primary/5"
+            : "border-l-transparent hover:bg-muted/40"
+        }`}
+      >
+        <button
+          type="button"
+          role={batchMode ? "checkbox" : "radio"}
+          aria-checked={selected}
+          disabled={busy}
+          onClick={() =>
+            batchMode ? onToggleBatchId(item.id) : onSelectTargetId(item.id)
+          }
+          className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+        >
+          {batchMode ? (
+            <span
+              aria-hidden="true"
+              className={
+                selected
+                  ? "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-primary bg-primary text-primary-foreground"
+                  : "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input bg-background"
+              }
+            >
+              {selected ? <Check size={11} /> : null}
+            </span>
+          ) : (
+            <span
+              aria-hidden="true"
+              className={
+                selected
+                  ? "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-primary"
+                  : "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input bg-background"
+              }
+            >
+              {selected ? (
+                <span className="size-2 rounded-full bg-primary" />
+              ) : null}
+            </span>
+          )}
+          <div className="grid min-w-0 flex-1 gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium">{item.label}</span>
+              {isRunning && (
+                <Badge variant="secondary">
+                  {t("directFlash.batchRunning")}
+                </Badge>
+              )}
+              {outcome && (
+                <Badge
+                  variant={
+                    outcome.status === "passed" ? "default" : "destructive"
+                  }
+                >
+                  {t(
+                    outcome.status === "passed"
+                      ? "directFlash.historyPassed"
+                      : "directFlash.historyFailed",
+                  )}
+                </Badge>
+              )}
+              <Badge variant={compatVariant(item.compatibility)}>
+                {t(`directFlash.compat.${item.compatibility}`)}
+              </Badge>
+              <Badge variant="outline">
+                {t(transitionKey(item.modePlan.transition))}
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {localizeFlashText(item.modePlan.instruction)}
+              {item.modePlan.commandHint ? (
+                <>
+                  {" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono break-all">
+                    {item.modePlan.commandHint}
+                  </code>
+                </>
+              ) : null}
+              {item.compatibility !== "recommended" &&
+                item.reasons.length > 0 && (
+                  <> · {item.reasons.map(localizeFlashText).join(" · ")}</>
+                )}
+            </p>
+            {outcome?.error && (
+              <p className="break-words text-xs text-destructive">
+                {outcome.error}
+              </p>
+            )}
+          </div>
+        </button>
+        {canEnterDownload && (
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            className="shrink-0"
+            disabled={busy}
+            onClick={() => onEnterDownloadMode?.(item.serial!, item.socVendor!)}
+          >
+            {t("directFlash.enterDownloadMode")}
+          </Button>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="grid gap-2 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -267,9 +412,9 @@ export function TargetSelector({
         </label>
       )}
 
-      {targets.length === 0 && (
+      {primaryTargets.length === 0 && (
         <div
-          className="grid gap-2 rounded-md border bg-muted/30 p-3 text-xs"
+          className="grid gap-2.5 rounded-md border bg-muted/30 p-3 text-xs"
           role="region"
           aria-label={t("directFlash.noDeviceCard.title", {
             defaultValue: "No compatible device detected",
@@ -295,6 +440,7 @@ export function TargetSelector({
               </span>
             )}
           </div>
+          <AdbEnableGuide mode="enable" defaultOpen />
           {recoverySteps.length > 0 ? (
             <ol className="grid list-decimal gap-1 pl-4 text-muted-foreground">
               {recoverySteps.map((step) => (
@@ -321,7 +467,6 @@ export function TargetSelector({
               </Button>
             </div>
           )}
-          <AdbEnableGuide mode="enable" collapsible />
         </div>
       )}
 
@@ -354,177 +499,84 @@ export function TargetSelector({
         </p>
       )}
 
-      <div
-        className="divide-y overflow-hidden rounded-md border"
-        role={batchMode ? "group" : "radiogroup"}
-        aria-label={t("directFlash.targetLabel")}
-      >
-        {targets.map((item) => {
-          const selected = batchMode
-            ? batchIds.includes(item.id)
-            : selectedTargetId === item.id;
-          const outcome = batchOutcomes.find(
-            (entry) => entry.targetId === item.id,
-          );
-          const isRunning = activeTargetId === item.id;
-          const canEnterDownload =
-            Boolean(onEnterDownloadMode) &&
-            item.transport === "adb" &&
-            Boolean(item.serial) &&
-            (item.socVendor === "Unisoc" || item.socVendor === "MediaTek");
-          return (
-            <div
-              key={item.id}
-              className={`flex items-start justify-between gap-2 border-l-2 px-3 py-2 transition-colors ${
-                selected
-                  ? "border-l-primary bg-primary/5"
-                  : "border-l-transparent hover:bg-muted/40"
-              }`}
-            >
+      {primaryTargets.length > 0 && (
+        <div
+          className="divide-y overflow-hidden rounded-md border"
+          role={batchMode ? "group" : "radiogroup"}
+          aria-label={t("directFlash.targetLabel")}
+        >
+          {primaryTargets.map(renderTargetRow)}
+        </div>
+      )}
+
+      {hasComFallback && (
+        <details
+          className="group rounded-md border bg-muted/15"
+          open={comFallbackAutoOpen || undefined}
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-2.5 py-2 text-xs font-medium text-muted-foreground select-none">
+            <span className="flex items-center gap-1.5">
+              <ChevronRight
+                aria-hidden="true"
+                size={14}
+                className="shrink-0 transition-transform group-open:rotate-90"
+              />
+              {t("directFlash.comFallbackToggle", {
+                defaultValue: "COM port / Manual fallback",
+              })}
+            </span>
+            {secondaryComTargets.length > 0 && (
+              <Badge variant="outline" className="h-4 px-1.5 text-[10px]">
+                {secondaryComTargets.length}
+              </Badge>
+            )}
+          </summary>
+          <div
+            className="divide-y border-t"
+            role={batchMode ? "group" : "radiogroup"}
+            aria-label={t("directFlash.comFallbackToggle", {
+              defaultValue: "COM port / Manual fallback",
+            })}
+          >
+            {secondaryComTargets.map(renderTargetRow)}
+            {hasAutoPortOption && (
               <button
                 type="button"
-                role={batchMode ? "checkbox" : "radio"}
-                aria-checked={selected}
+                role="radio"
+                aria-checked={selectedTargetId === "auto"}
                 disabled={busy}
-                onClick={() =>
-                  batchMode
-                    ? onToggleBatchId(item.id)
-                    : onSelectTargetId(item.id)
-                }
-                className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                onClick={() => onSelectTargetId("auto")}
+                className={`flex w-full items-start gap-2.5 border-l-2 px-3 py-2 text-left text-xs transition-colors ${
+                  selectedTargetId === "auto"
+                    ? "border-l-primary bg-primary/5"
+                    : "border-l-transparent hover:bg-muted/40"
+                }`}
               >
-                {batchMode ? (
-                  <span
-                    aria-hidden="true"
-                    className={
-                      selected
-                        ? "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-primary bg-primary text-primary-foreground"
-                        : "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-input bg-background"
-                    }
-                  >
-                    {selected ? <Check size={11} /> : null}
-                  </span>
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className={
-                      selected
-                        ? "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-primary"
-                        : "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input bg-background"
-                    }
-                  >
-                    {selected ? (
-                      <span className="size-2 rounded-full bg-primary" />
-                    ) : null}
-                  </span>
-                )}
-                <div className="grid min-w-0 flex-1 gap-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-medium">{item.label}</span>
-                    {isRunning && (
-                      <Badge variant="secondary">
-                        {t("directFlash.batchRunning")}
-                      </Badge>
-                    )}
-                    {outcome && (
-                      <Badge
-                        variant={
-                          outcome.status === "passed"
-                            ? "default"
-                            : "destructive"
-                        }
-                      >
-                        {t(
-                          outcome.status === "passed"
-                            ? "directFlash.historyPassed"
-                            : "directFlash.historyFailed",
-                        )}
-                      </Badge>
-                    )}
-                    <Badge variant={compatVariant(item.compatibility)}>
-                      {t(`directFlash.compat.${item.compatibility}`)}
-                    </Badge>
-                    <Badge variant="outline">
-                      {t(transitionKey(item.modePlan.transition))}
-                    </Badge>
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {localizeFlashText(item.modePlan.instruction)}
-                    {item.modePlan.commandHint ? (
-                      <>
-                        {" "}
-                        <code className="rounded bg-muted px-1 py-0.5 font-mono break-all">
-                          {item.modePlan.commandHint}
-                        </code>
-                      </>
-                    ) : null}
-                    {item.compatibility !== "recommended" &&
-                      item.reasons.length > 0 && (
-                        <>
-                          {" "}
-                          · {item.reasons.map(localizeFlashText).join(" · ")}
-                        </>
-                      )}
-                  </p>
-                  {outcome?.error && (
-                    <p className="break-words text-xs text-destructive">
-                      {outcome.error}
-                    </p>
-                  )}
-                </div>
-              </button>
-              {canEnterDownload && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  className="shrink-0"
-                  disabled={busy}
-                  onClick={() =>
-                    onEnterDownloadMode?.(item.serial!, item.socVendor!)
+                <span
+                  aria-hidden="true"
+                  className={
+                    selectedTargetId === "auto"
+                      ? "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-primary"
+                      : "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input bg-background"
                   }
                 >
-                  {t("directFlash.enterDownloadMode")}
-                </Button>
-              )}
-            </div>
-          );
-        })}
-
-        {!batchMode && showAutoPort && (
-          <button
-            type="button"
-            role="radio"
-            aria-checked={selectedTargetId === "auto"}
-            disabled={busy}
-            onClick={() => onSelectTargetId("auto")}
-            className={`flex w-full items-start gap-2.5 border-l-2 px-3 py-2 text-left text-xs transition-colors ${
-              selectedTargetId === "auto"
-                ? "border-l-primary bg-primary/5"
-                : "border-l-transparent hover:bg-muted/40"
-            }`}
-          >
-            <span
-              aria-hidden="true"
-              className={
-                selectedTargetId === "auto"
-                  ? "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-primary"
-                  : "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border border-input bg-background"
-              }
-            >
-              {selectedTargetId === "auto" ? (
-                <span className="size-2 rounded-full bg-primary" />
-              ) : null}
-            </span>
-            <div className="grid min-w-0 flex-1 gap-0.5">
-              <span className="font-medium">{t("directFlash.targetAuto")}</span>
-              <span className="text-muted-foreground">
-                {t("directFlash.targetAutoHint")}
-              </span>
-            </div>
-          </button>
-        )}
-      </div>
+                  {selectedTargetId === "auto" ? (
+                    <span className="size-2 rounded-full bg-primary" />
+                  ) : null}
+                </span>
+                <div className="grid min-w-0 flex-1 gap-0.5">
+                  <span className="font-medium">
+                    {t("directFlash.targetAuto")}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {t("directFlash.targetAutoHint")}
+                  </span>
+                </div>
+              </button>
+            )}
+          </div>
+        </details>
+      )}
 
       {targetNotice && (
         <p

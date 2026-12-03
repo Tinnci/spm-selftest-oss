@@ -376,19 +376,65 @@ Class Name:                 Ports
                 }),
             ],
         );
-        assert_eq!(mtk_disc.recommended_id.as_deref(), Some("com:7"));
+        assert_eq!(mtk_disc.recommended_id.as_deref(), Some("adb:MTK001"));
+        assert_eq!(mtk_disc.targets[0].id, "adb:MTK001");
+        assert_eq!(mtk_disc.targets[0].score, 110);
+        assert_eq!(
+            mtk_disc.targets[0].compatibility,
+            TargetCompatibility::Recommended
+        );
         assert_eq!(
             mtk_disc.targets[0].mode_plan.transition,
-            ModeTransition::AlreadyReady
+            ModeTransition::Automatic
         );
+        assert_eq!(mtk_disc.targets[1].id, "com:7");
+        assert_eq!(mtk_disc.targets[1].score, 85);
         assert_eq!(
             mtk_disc.targets[1].compatibility,
             TargetCompatibility::Recommended
         );
         assert_eq!(
             mtk_disc.targets[1].mode_plan.transition,
-            ModeTransition::Automatic
+            ModeTransition::AlreadyReady
         );
+
+        let unisoc_fw = make_resolved(FlashEngine::Unisoc, false);
+        let unisoc_disc = score_and_rank_targets(
+            Some(&unisoc_fw),
+            vec![
+                RawTarget::ComPort(ComPortInfo {
+                    port: 5,
+                    name: "COM5".into(),
+                    description: "SPRD U2S Diag (COM5)".into(),
+                    vendor_hint: Some("unisoc".into()),
+                }),
+                RawTarget::Adb {
+                    serial: "UNI001".into(),
+                    state: "device".into(),
+                    model: Some("DemoProduct".into()),
+                    product: Some("DemoProduct".into()),
+                    device: None,
+                    soc_vendor: Some(soc::UNISOC.into()),
+                    soc_model: Some("T606".into()),
+                },
+            ],
+        );
+        assert_eq!(unisoc_disc.recommended_id.as_deref(), Some("adb:UNI001"));
+        assert_eq!(unisoc_disc.targets[0].id, "adb:UNI001");
+        assert_eq!(unisoc_disc.targets[0].score, 110);
+        assert_eq!(unisoc_disc.targets[1].id, "com:5");
+        assert_eq!(unisoc_disc.targets[1].score, 85);
+
+        let unisoc_com_only = score_and_rank_targets(
+            Some(&unisoc_fw),
+            vec![RawTarget::ComPort(ComPortInfo {
+                port: 5,
+                name: "COM5".into(),
+                description: "SPRD U2S Diag (COM5)".into(),
+                vendor_hint: Some("unisoc".into()),
+            })],
+        );
+        assert_eq!(unisoc_com_only.recommended_id.as_deref(), Some("com:5"));
 
         let fb_fw = make_resolved(FlashEngine::Fastboot, true);
         let fb_disc = score_and_rank_targets(
