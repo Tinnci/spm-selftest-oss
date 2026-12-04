@@ -100,13 +100,13 @@ jobs:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
           BUMP: ${{ inputs.bump }}
         run: |
-          VERSION_FILES=(package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock)
+          VERSION_FILES=(package.json package-lock.json packages/selftest-ui/package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/crates/spm-selftest-core/Cargo.toml src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml src-tauri/Cargo.lock)
           if ! git merge --no-edit "$SOURCE_SHA"; then
             CONFLICTS="$(git diff --name-only --diff-filter=U)"
             NON_VERSION=""
             for f in $CONFLICTS; do
               case "$f" in
-                package.json|package-lock.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/Cargo.lock) ;;
+                package.json|package-lock.json|packages/selftest-ui/package.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/crates/spm-selftest-core/Cargo.toml|src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml|src-tauri/Cargo.lock) ;;
                 *) NON_VERSION="$NON_VERSION $f" ;;
               esac
             done
@@ -138,7 +138,7 @@ jobs:
           git add "${VERSION_FILES[@]}"
           git commit -m "chore(release): ${NEW_TAG}"
           TAG_MSG="Release ${NEW_TAG}"
-          if git diff --quiet "$SOURCE_SHA" HEAD -- . ':!package.json' ':!package-lock.json' ':!src-tauri/tauri.conf.json' ':!src-tauri/Cargo.toml' ':!src-tauri/Cargo.lock'; then
+          if git diff --quiet "$SOURCE_SHA" HEAD -- . ':!package.json' ':!package-lock.json' ':!packages/selftest-ui/package.json' ':!src-tauri/tauri.conf.json' ':!src-tauri/Cargo.toml' ':!src-tauri/crates/spm-selftest-core/Cargo.toml' ':!src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml' ':!src-tauri/Cargo.lock'; then
             SRC_VER="$(git show "${SOURCE_SHA}:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
             SRC_SHORT_SHA="$(git rev-parse --short=7 "$SOURCE_SHA")"
             TAG_MSG="${TAG_MSG}
@@ -157,7 +157,7 @@ jobs:
           MAIN_SHA="$(git rev-parse HEAD)"
           git fetch origin dev
           git checkout -B dev origin/dev
-          VERSION_FILES=(package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock)
+          VERSION_FILES=(package.json package-lock.json packages/selftest-ui/package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/crates/spm-selftest-core/Cargo.toml src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml src-tauri/Cargo.lock)
           if git merge --no-edit "$MAIN_SHA"; then
             git push origin dev:refs/heads/dev
             exit 0
@@ -166,7 +166,7 @@ jobs:
           NON_VERSION=""
           for f in $CONFLICTS; do
             case "$f" in
-              package.json|package-lock.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/Cargo.lock) ;;
+              package.json|package-lock.json|packages/selftest-ui/package.json|src-tauri/tauri.conf.json|src-tauri/Cargo.toml|src-tauri/crates/spm-selftest-core/Cargo.toml|src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml|src-tauri/Cargo.lock) ;;
               *) NON_VERSION="$NON_VERSION $f" ;;
             esac
           done
