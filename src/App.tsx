@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   BookOpen,
@@ -33,7 +33,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { SelfTestPage } from "./SelfTestPage";
+import { SelfTestPlugin } from "./SelfTestPage";
 import { SettingsDialog } from "./SettingsDialog";
 import { DirectFlashDialog } from "./components/direct-flash-dialog";
 import { WelcomeGuide } from "./components/welcome-guide";
@@ -59,6 +59,12 @@ import { formatBackupImportMessage } from "./selftest/report";
 function AppShell() {
   useTranslation();
   const toast = useToast();
+  const selfTestAdapter = useMemo(
+    () => ({
+      toast,
+    }),
+    [toast],
+  );
   const [settings, setSettings] = useState(false);
   const [directFlashPath, setDirectFlashPath] = useState<string>();
   const [directFlashSeq, setDirectFlashSeq] = useState(0);
@@ -648,7 +654,8 @@ function AppShell() {
           aria-hidden={view !== "selftest" || undefined}
           inert={view !== "selftest"}
         >
-          <SelfTestPage
+          <SelfTestPlugin
+            adapter={selfTestAdapter}
             active={view === "selftest"}
             perfTier={perfTier}
             onActivity={setBusy}

@@ -14,12 +14,9 @@ import { Button } from "@/components/ui/button";
 import { HighlightText } from "@/components/ui/highlight-text";
 import { Input } from "@/components/ui/input";
 import { SearchInput } from "@/components/ui/search-input";
-import {
-  selfTestOverlayLookup,
-  type LauncherItem,
-  type LauncherLayout,
-} from "../../api/self_test";
+import type { LauncherItem, LauncherLayout } from "../../api/self_test";
 import { useCopyWithToast } from "../../hooks/useCopyWithToast";
+import { useSelfTestClient } from "../../selftest/host-context";
 import { errorText } from "../../selftest/errors";
 import { LegacySectionNotice } from "./legacy-capture-notice";
 
@@ -94,6 +91,7 @@ export function LauncherLayoutPanel({
 }) {
   const { t } = useTranslation();
   const copyWithToast = useCopyWithToast();
+  const client = useSelfTestClient();
   const [filter, setFilter] = useState("");
   const [activeScreen, setActiveScreen] = useState<number | "all">(0);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -116,7 +114,7 @@ export function LauncherLayoutPanel({
     setLookingUp(true);
     setLookupError("");
     try {
-      const value = await selfTestOverlayLookup(serial, defaultPkg, query);
+      const value = await client.overlayLookup(serial, defaultPkg, query);
       const spec = query.includes(":") ? query : `${defaultPkg}:${query}`;
       setLookupResult({ spec, value });
     } catch (err) {

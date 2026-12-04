@@ -75,10 +75,21 @@ jobs:
           test "$RELEASE_TAG" = "v$version"
 
       - run: npm run build
+      - name: Build and pack @tinnci/spm-selftest-ui
+        run: |
+          npm run build -w @tinnci/spm-selftest-ui
+          mkdir -p selftest-ui-pack
+          npm pack -w @tinnci/spm-selftest-ui --pack-destination selftest-ui-pack
       - uses: actions/upload-artifact@v7
         with:
           name: release-frontend-dist
           path: dist/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-selftest-ui-pack
+          path: selftest-ui-pack/tinnci-spm-selftest-ui-*.tgz
           if-no-files-found: error
           retention-days: 1
 
@@ -416,6 +427,22 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-selftest-ui-pack
+          path: selftest-ui-pack/
+
+      - name: Upload @tinnci/spm-selftest-ui tarball to release
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.draft.outputs.tag }}
+        run: |
+          version="${RELEASE_TAG#v}"
+          tarball="selftest-ui-pack/tinnci-spm-selftest-ui-${version}.tgz"
+          test -f "$tarball"
+          gh release upload "$RELEASE_TAG" "$tarball" --clobber
 
       - name: Generate updater manifest and publish
         env:

@@ -1,11 +1,57 @@
 use std::collections::{BTreeSet, HashSet};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, SystemTime};
 
 use super::*;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+const MIGRATION_SENTINEL: &str = ".maon-migrated-v1";
+const INDEX_LOCK_FILE: &str = "index.lock";
+const INDEX_LOCK_RETRIES: usize = 60;
+const INDEX_LOCK_RETRY_MS: u64 = 25;
+const INDEX_LOCK_STALE_SECS: u64 = 30;
+
+#[derive(Debug, Clone)]
+pub struct StorageConfig {
+    pub root_override: Option<PathBuf>,
+    pub legacy_env_vars: Vec<String>,
+    pub legacy_import_dir: Option<PathBuf>,
+    pub auto_import_legacy: bool,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            root_override: None,
+            legacy_env_vars: Vec::new(),
+            legacy_import_dir: None,
+            auto_import_legacy: true,
+        }
+    }
+}
+
+static STORAGE_CONFIG: OnceLock<RwLock<StorageConfig>> = OnceLock::new();
+
+fn storage_config_slot() -> &'static RwLock<StorageConfig> {
+    STORAGE_CONFIG.get_or_init(|| RwLock::new(StorageConfig::default()))
+}
+
+pub fn configure_storage(config: StorageConfig) {
+    if let Ok(mut guard) = storage_config_slot().write() {
+        *guard = config;
+    }
+}
+
+pub fn storage_config() -> StorageConfig {
+    storage_config_slot()
+        .read()
+        .map(|guard| guard.clone())
+        .unwrap_or_default()
+}
 
 pub fn platform_base() -> Option<PathBuf> {
     let non_empty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
@@ -19,7 +65,17 @@ pub fn platform_base() -> Option<PathBuf> {
 }
 
 pub fn data_dir() -> Result<PathBuf, SelfTestError> {
-    let dir = if let Some(root) = std::env::var_os("SPM_SELFTEST_HOME") {
+    let cfg = storage_config();
+    let non_empty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
+    let mut from_env_or_override = false;
+    let dir = if let Some(root) = cfg.root_override.clone() {
+        from_env_or_override = true;
+        root
+    } else if let Some(root) = non_empty("SPM_SELFTEST_HOME") {
+        from_env_or_override = true;
+        PathBuf::from(root)
+    } else if let Some(root) = cfg.legacy_env_vars.iter().find_map(|key| non_empty(key)) {
+        from_env_or_override = true;
         PathBuf::from(root)
     } else {
         platform_base()
@@ -27,7 +83,12 @@ pub fn data_dir() -> Result<PathBuf, SelfTestError> {
             .join("SPM-SelfTest")
     };
     std::fs::create_dir_all(&dir).map_err(|_| SelfTestError::new("io_failed"))?;
-    ensure_imported(&dir);
+    if cfg.auto_import_legacy
+        && !from_env_or_override
+        && let Some(legacy) = cfg.legacy_import_dir.or_else(legacy_maon_dir)
+    {
+        ensure_imported_from(&dir, &legacy);
+    }
     Ok(dir)
 }
 
@@ -55,17 +116,237 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub fn ensure_imported(dir: &Path) {
-    if dir.join("index.json").exists() || dir_has_content(dir) {
+struct IndexLockGuard {
+    path: PathBuf,
+}
+
+impl Drop for IndexLockGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn is_stale_lock(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(modified)
+        .map(|age| age >= Duration::from_secs(INDEX_LOCK_STALE_SECS))
+        .unwrap_or(false)
+}
+
+pub fn with_index_lock<T>(
+    root: &Path,
+    f: impl FnOnce() -> Result<T, SelfTestError>,
+) -> Result<T, SelfTestError> {
+    std::fs::create_dir_all(root).map_err(|_| SelfTestError::new("io_failed"))?;
+    let lock_path = root.join(INDEX_LOCK_FILE);
+    let mut acquired = None;
+    for _ in 0..INDEX_LOCK_RETRIES {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut file) => {
+                let _ = writeln!(file, "pid={}", std::process::id());
+                acquired = Some(IndexLockGuard {
+                    path: lock_path.clone(),
+                });
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if is_stale_lock(&lock_path) {
+                    let _ = std::fs::remove_file(&lock_path);
+                    continue;
+                }
+                std::thread::sleep(Duration::from_millis(INDEX_LOCK_RETRY_MS));
+            }
+            Err(_) => return Err(SelfTestError::new("io_failed")),
+        }
+    }
+    let _guard = acquired.ok_or_else(|| {
+        SelfTestError::with_message("io_failed", "timed out waiting for index.lock")
+    })?;
+    f()
+}
+
+fn richness_score(rec: &StoredSelfTestRecord) -> usize {
+    let mut score = 0usize;
+    if rec.hardware.is_some() {
+        score += 4;
+    }
+    if rec.launcher_layout.is_some() {
+        score += 4;
+    }
+    if !rec.review.decisions.is_empty() {
+        score += 3;
+    }
+    if !rec.checks.is_empty() {
+        score += 2;
+    }
+    if rec.locked_baseline {
+        score += 2;
+    }
+    if !rec.note.trim().is_empty() {
+        score += 1;
+    }
+    if !rec.tags.is_empty() {
+        score += 1;
+    }
+    score
+}
+
+fn is_candidate_preferred(
+    candidate: &StoredSelfTestRecord,
+    existing: &StoredSelfTestRecord,
+) -> bool {
+    let cand_rev = candidate.review.updated_at.trim();
+    let exist_rev = existing.review.updated_at.trim();
+    if cand_rev != exist_rev {
+        return cand_rev > exist_rev;
+    }
+    let cand_score = richness_score(candidate);
+    let exist_score = richness_score(existing);
+    if cand_score != exist_score {
+        return cand_score > exist_score;
+    }
+    candidate.collected_at > existing.collected_at
+}
+
+fn copy_missing_json_files(src_dir: &Path, dst_dir: &Path) {
+    if !src_dir.is_dir() {
         return;
     }
+    let _ = std::fs::create_dir_all(dst_dir);
+    let Ok(entries) = std::fs::read_dir(src_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let target = dst_dir.join(entry.file_name());
+        if !target.exists()
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            let _ = write_atomic(&target, &bytes);
+        }
+    }
+}
+
+fn rebuild_index_in(root: &Path) -> Result<(), SelfTestError> {
+    let records_root = root.join("records");
+    let blobs_root = root.join("blobs");
+    let mut items = Vec::new();
+    if records_root.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&records_root)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Ok(stored) = serde_json::from_slice::<StoredSelfTestRecord>(&bytes)
+            {
+                let mut rec = stored.into_record(&blobs_root);
+                normalize_record(&mut rec);
+                items.push(summary_of(&rec));
+            }
+        }
+    }
+    items.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+    let json = serde_json::to_vec_pretty(&items).map_err(|_| SelfTestError::new("io_failed"))?;
+    write_atomic(&root.join("index.json"), &json)
+}
+
+pub fn ensure_imported_from(target: &Path, legacy: &Path) {
+    let sentinel = target.join(MIGRATION_SENTINEL);
+    if sentinel.exists() {
+        return;
+    }
+    if legacy == target || !legacy.exists() || !dir_has_content(legacy) {
+        return;
+    }
+    let _ = with_index_lock(target, || {
+        if sentinel.exists() {
+            return Ok(());
+        }
+        let target_records = target.join("records");
+        let target_blobs = target.join("blobs");
+        let target_reviews = target.join("reviews");
+        let _ = std::fs::create_dir_all(&target_records);
+        let _ = std::fs::create_dir_all(&target_blobs);
+
+        copy_missing_json_files(&legacy.join("blobs"), &target_blobs);
+        copy_missing_json_files(&legacy.join("reviews"), &target_reviews);
+
+        let mut legacy_record_files = Vec::new();
+        for dir in [legacy.join("records"), legacy.to_path_buf()] {
+            if !dir.is_dir() {
+                continue;
+            }
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json")
+                    {
+                        continue;
+                    }
+                    if path.file_name().and_then(|n| n.to_str()) == Some("index.json") {
+                        continue;
+                    }
+                    legacy_record_files.push(path);
+                }
+            }
+        }
+
+        let mut merged_any = false;
+        for src_path in legacy_record_files {
+            let Ok(bytes) = std::fs::read(&src_path) else {
+                continue;
+            };
+            let Ok(candidate) = serde_json::from_slice::<StoredSelfTestRecord>(&bytes) else {
+                continue;
+            };
+            let Some(clean_id) = sanitize_id(&candidate.id) else {
+                continue;
+            };
+            let dst_path = target_records.join(format!("{clean_id}.json"));
+            let should_write = if dst_path.exists() {
+                std::fs::read(&dst_path)
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<StoredSelfTestRecord>(&b).ok())
+                    .map(|existing| is_candidate_preferred(&candidate, &existing))
+                    .unwrap_or(true)
+            } else {
+                true
+            };
+            if should_write && write_atomic(&dst_path, &bytes).is_ok() {
+                merged_any = true;
+            }
+        }
+
+        if merged_any || !target.join("index.json").exists() {
+            let _ = rebuild_index_in(target);
+        }
+        let stamp = format!("migrated_at={}\n", chrono::Utc::now().to_rfc3339());
+        let _ = write_atomic(&sentinel, stamp.as_bytes());
+        Ok(())
+    });
+}
+
+pub fn ensure_imported(dir: &Path) {
     let Some(legacy) = legacy_maon_dir() else {
         return;
     };
-    if legacy == dir || !legacy.exists() || !dir_has_content(&legacy) {
-        return;
-    }
-    let _ = copy_tree(&legacy, dir);
+    ensure_imported_from(dir, &legacy);
 }
 
 pub fn records_dir() -> Result<PathBuf, SelfTestError> {
@@ -221,13 +502,13 @@ pub fn gc_orphan_blobs_in(records_root: &Path, blobs_root: &Path) -> usize {
 }
 
 pub fn gc_orphan_blobs() -> usize {
-    let Ok(records) = records_dir() else {
+    let Ok(root) = data_dir() else {
         return 0;
     };
-    let Ok(blobs) = blobs_dir() else {
-        return 0;
-    };
-    gc_orphan_blobs_in(&records, &blobs)
+    with_index_lock(&root, || {
+        Ok(gc_orphan_blobs_in(&root.join("records"), &root.join("blobs")))
+    })
+    .unwrap_or(0)
 }
 
 pub fn fnv1a_hex(items: &[String]) -> String {
@@ -542,9 +823,10 @@ pub fn read_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
 }
 
 pub fn write_index(items: &[SelfTestSummary]) -> Result<(), SelfTestError> {
-    let idx = index_path()?;
+    let root = data_dir()?;
+    let idx = root.join("index.json");
     let json = serde_json::to_vec_pretty(items).map_err(|_| SelfTestError::new("io_failed"))?;
-    write_atomic(&idx, &json)
+    with_index_lock(&root, || write_atomic(&idx, &json))
 }
 
 pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
@@ -585,4 +867,233 @@ pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
     let path = records_dir()?.join(format!("{}.json", rec.id));
     let json = serde_json::to_vec_pretty(&stored).map_err(|_| SelfTestError::new("io_failed"))?;
     write_atomic(&path, &json)
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Barrier};
+
+    fn make_stored(
+        id: &str,
+        collected_at: &str,
+        note: &str,
+        reviewed_at: &str,
+        with_hardware: bool,
+    ) -> StoredSelfTestRecord {
+        let review = crate::review::ReviewLedger {
+            updated_at: reviewed_at.to_owned(),
+            ..Default::default()
+        };
+        StoredSelfTestRecord {
+            id: id.to_owned(),
+            collected_at: collected_at.to_owned(),
+            name: format!("name-{id}"),
+            serial: "SER1".to_owned(),
+            adb_path: "adb".to_owned(),
+            adb_version: "1.0.41".to_owned(),
+            note: note.to_owned(),
+            test_type: "IR".to_owned(),
+            tags: Vec::new(),
+            model_code: "M1".to_owned(),
+            ota_version: "OTA1".to_owned(),
+            verdict: "pending".to_owned(),
+            baseline_id: String::new(),
+            locked_baseline: false,
+            evaluation_mode: String::new(),
+            build_date_utc: None,
+            patch_reference: "2026-11-01".to_owned(),
+            patch_valid_days: 90,
+            checks: Vec::new(),
+            fields: BTreeMap::from([
+                ("model".to_owned(), "Demo".to_owned()),
+                ("build".to_owned(), "B1".to_owned()),
+            ]),
+            drm_facts: Vec::new(),
+            drm_sections: Vec::new(),
+            packages_hash: None,
+            features_hash: None,
+            packages: vec!["com.demo".to_owned()],
+            features: vec!["android.hardware.wifi".to_owned()],
+            launcher_layout: None,
+            hardware: if with_hardware {
+                Some(HardwareSnapshot::default())
+            } else {
+                None
+            },
+            review,
+            artifacts: crate::review::Artifacts::default(),
+        }
+    }
+
+    fn temp_pair(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "spm-mig-{label}-{}-{}",
+            std::process::id(),
+            TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let legacy = root.join("legacy");
+        let target = root.join("target");
+        std::fs::create_dir_all(legacy.join("records")).unwrap();
+        std::fs::create_dir_all(legacy.join("blobs")).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        (root, legacy, target)
+    }
+
+    #[test]
+    fn migrates_into_empty_target_and_writes_sentinel_leaving_legacy_intact() {
+        let (root, legacy, target) = temp_pair("empty");
+        let mut rec = make_stored("rec-1", "2026-11-01T10:00:00Z", "legacy note", "", false);
+        rec.packages_hash = Some("pkg-blob-1".to_owned());
+        std::fs::write(
+            legacy.join("blobs").join("pkg-blob-1.json"),
+            br#"["com.a","com.b"]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            legacy.join("records").join("rec-1.json"),
+            serde_json::to_vec(&rec).unwrap(),
+        )
+        .unwrap();
+
+        ensure_imported_from(&target, &legacy);
+
+        assert!(target.join(MIGRATION_SENTINEL).is_file());
+        assert!(target.join("records").join("rec-1.json").is_file());
+        assert!(target.join("blobs").join("pkg-blob-1.json").is_file());
+        assert!(target.join("index.json").is_file());
+        assert!(legacy.join("records").join("rec-1.json").is_file());
+
+        let index: Vec<SelfTestSummary> =
+            serde_json::from_slice(&std::fs::read(target.join("index.json")).unwrap()).unwrap();
+        assert_eq!(index.len(), 1);
+        assert_eq!(index[0].id, "rec-1");
+        assert_eq!(index[0].package_count, 2);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn split_brain_merge_and_id_collision_keep_newer_richer_record() {
+        let (root, legacy, target) = temp_pair("split");
+        std::fs::create_dir_all(target.join("records")).unwrap();
+        std::fs::create_dir_all(target.join("blobs")).unwrap();
+
+        let legacy_only = make_stored("rec-legacy", "2026-11-01T10:00:00Z", "only legacy", "", false);
+        let target_only = make_stored("rec-target", "2026-11-05T10:00:00Z", "only target", "", false);
+
+        let shared_target_richer = make_stored(
+            "rec-keep-target",
+            "2026-11-03T10:00:00Z",
+            "target richer",
+            "2026-11-04T10:00:00Z",
+            true,
+        );
+        let shared_legacy_older = make_stored(
+            "rec-keep-target",
+            "2026-11-03T10:00:00Z",
+            "legacy older",
+            "",
+            false,
+        );
+
+        let shared_target_stale = make_stored(
+            "rec-take-legacy",
+            "2026-11-02T10:00:00Z",
+            "target stale",
+            "",
+            false,
+        );
+        let shared_legacy_reviewed = make_stored(
+            "rec-take-legacy",
+            "2026-11-02T10:00:00Z",
+            "legacy reviewed",
+            "2026-11-06T10:00:00Z",
+            false,
+        );
+
+        for (dir, rec) in [
+            (&legacy, &legacy_only),
+            (&legacy, &shared_legacy_older),
+            (&legacy, &shared_legacy_reviewed),
+            (&target, &target_only),
+            (&target, &shared_target_richer),
+            (&target, &shared_target_stale),
+        ] {
+            std::fs::write(
+                dir.join("records").join(format!("{}.json", rec.id)),
+                serde_json::to_vec(rec).unwrap(),
+            )
+            .unwrap();
+        }
+
+        ensure_imported_from(&target, &legacy);
+
+        let keep_target: StoredSelfTestRecord = serde_json::from_slice(
+            &std::fs::read(target.join("records").join("rec-keep-target.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(keep_target.note, "target richer");
+
+        let take_legacy: StoredSelfTestRecord = serde_json::from_slice(
+            &std::fs::read(target.join("records").join("rec-take-legacy.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(take_legacy.note, "legacy reviewed");
+
+        let index: Vec<SelfTestSummary> =
+            serde_json::from_slice(&std::fs::read(target.join("index.json")).unwrap()).unwrap();
+        assert_eq!(index.len(), 4);
+
+        let added_later = make_stored("rec-after-sentinel", "2026-11-09T10:00:00Z", "late", "", false);
+        std::fs::write(
+            legacy.join("records").join("rec-after-sentinel.json"),
+            serde_json::to_vec(&added_later).unwrap(),
+        )
+        .unwrap();
+        ensure_imported_from(&target, &legacy);
+        assert!(!target.join("records").join("rec-after-sentinel.json").exists());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn index_lock_serializes_concurrent_writers() {
+        let (root, _, target) = temp_pair("lock");
+        let barrier = Arc::new(Barrier::new(2));
+        let counter_path = target.join("counter.txt");
+        std::fs::write(&counter_path, "0").unwrap();
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let dir = target.clone();
+            let b = barrier.clone();
+            let cp = counter_path.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for _ in 0..5 {
+                    with_index_lock(&dir, || {
+                        let current: usize = std::fs::read_to_string(&cp)
+                            .unwrap()
+                            .trim()
+                            .parse()
+                            .unwrap();
+                        std::thread::sleep(Duration::from_millis(5));
+                        std::fs::write(&cp, format!("{}", current + 1)).unwrap();
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&counter_path).unwrap().trim(), "10");
+        assert!(!target.join(INDEX_LOCK_FILE).exists());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

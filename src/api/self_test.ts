@@ -1,5 +1,97 @@
-import { call } from "./transport";
+import { listen } from "@tauri-apps/api/event";
+import { call, desktop } from "./transport";
 import type { Language } from "../i18n";
+
+export const SELF_TEST_PLUGIN_NAME = "spm-selftest";
+
+export const SELF_TEST_COMMANDS = [
+  "self_test_env",
+  "self_test_run",
+  "self_test_list",
+  "self_test_launcher_layout",
+  "self_test_overlay_lookup",
+  "self_test_get",
+  "self_test_update_meta",
+  "self_test_set_baseline_lock",
+  "self_test_set_compliance_baseline",
+  "self_test_rename",
+  "self_test_recheck",
+  "self_test_delete",
+  "self_test_review_plan",
+  "self_test_review_save",
+  "self_test_review_status",
+  "self_test_diff",
+  "self_test_export_file",
+  "self_test_storage",
+  "self_test_adb_restart",
+  "self_test_backup_export",
+  "self_test_backup_import",
+  "self_test_wait_device",
+] as const;
+
+export type SelfTestCommand = (typeof SELF_TEST_COMMANDS)[number];
+
+export interface DeviceTopologyEvent {
+  comPorts: number[];
+  adbDevices: string[];
+  fastbootSerials: string[];
+  timestampMs: number;
+}
+
+export interface SelfTestTransportHooks {
+  onStart?: (command: string) => void;
+  onEnd?: (command: string) => void;
+}
+
+export interface SelfTestTransport {
+  invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  isDesktop: () => boolean;
+  listenDeviceTopology?: (
+    cb: (event: DeviceTopologyEvent) => void,
+  ) => Promise<() => void>;
+}
+
+export function createTauriPluginTransport(
+  pluginName = SELF_TEST_PLUGIN_NAME,
+  hooks?: SelfTestTransportHooks,
+  options?: {
+    invokeFn?: <T>(
+      command: string,
+      args?: Record<string, unknown>,
+    ) => Promise<T>;
+    isDesktop?: () => boolean;
+    listenDeviceTopology?: SelfTestTransport["listenDeviceTopology"];
+  },
+): SelfTestTransport {
+  const invokeFn = options?.invokeFn ?? call;
+  const isDesktopFn = options?.isDesktop ?? desktop;
+  const listenTopology =
+    options?.listenDeviceTopology ??
+    (async (cb: (event: DeviceTopologyEvent) => void) => {
+      return listen<DeviceTopologyEvent>("device-topology-changed", (event) => {
+        cb(event.payload);
+      });
+    });
+
+  return {
+    invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+      const fullCommand = `plugin:${pluginName}|${command}`;
+      hooks?.onStart?.(command);
+      return invokeFn<T>(fullCommand, args).then(
+        (result) => {
+          hooks?.onEnd?.(command);
+          return result;
+        },
+        (error) => {
+          hooks?.onEnd?.(command);
+          throw error;
+        },
+      );
+    },
+    isDesktop: () => isDesktopFn(),
+    listenDeviceTopology: listenTopology,
+  };
+}
 
 export type AdbDevice = {
   serial: string;
@@ -244,13 +336,7 @@ export type XlsxOptions = {
   drmColumns: DrmColumn[];
 };
 
-export function selfTestEnv(adbPath?: string): Promise<SelfTestEnv> {
-  return call<SelfTestEnv>("self_test_env", {
-    adbPath: adbPath?.trim() || null,
-  });
-}
-
-export function selfTestRun(input: {
+export type SelfTestRunInput = {
   adbPath?: string;
   serial: string;
   note?: string;
@@ -261,50 +347,7 @@ export function selfTestRun(input: {
   otaVersion?: string;
   patchReference?: string;
   patchValidDays?: number;
-}): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_run", {
-    adbPath: input.adbPath?.trim() || null,
-    serial: input.serial,
-    note: input.note?.trim() || null,
-    name: input.name?.trim() || null,
-    testType: input.testType || null,
-    tags: input.tags ?? [],
-    modelCode: input.modelCode?.trim() || null,
-    otaVersion: input.otaVersion?.trim() || null,
-    patchReference: input.patchReference || null,
-    patchValidDays: input.patchValidDays ?? null,
-  });
-}
-
-export function selfTestList(): Promise<SelfTestSummary[]> {
-  return call<SelfTestSummary[]>("self_test_list", {});
-}
-
-export function selfTestLauncherLayout(
-  serial: string,
-  adbPath?: string,
-): Promise<LauncherLayout> {
-  return call<LauncherLayout>("self_test_launcher_layout", {
-    adbPath: adbPath?.trim() || null,
-    serial,
-  });
-}
-
-export function selfTestOverlayLookup(
-  serial: string,
-  packageName: string,
-  resource: string,
-): Promise<string> {
-  return call<string>("self_test_overlay_lookup", {
-    serial,
-    package: packageName,
-    resource,
-  });
-}
-
-export function selfTestGet(id: string): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_get", { id });
-}
+};
 
 export type RecordMetaPatch = {
   id: string;
@@ -321,134 +364,13 @@ export type RecordMetaPatch = {
   evaluationMode?: string | null;
 };
 
-export function selfTestUpdateMeta(
-  input: RecordMetaPatch,
-): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_update_meta", {
-    id: input.id,
-    note: input.note,
-    name: input.name,
-    testType: input.testType,
-    tags: input.tags,
-    modelCode: input.modelCode,
-    otaVersion: input.otaVersion,
-    verdict: input.verdict,
-    patchReference: input.patchReference,
-    patchValidDays: input.patchValidDays,
-    baselineId: input.baselineId ?? null,
-    ...(input.evaluationMode !== undefined
-      ? { evaluationMode: input.evaluationMode }
-      : {}),
-  });
-}
-
-export function selfTestSetBaselineLock(
-  id: string,
-  locked: boolean,
-): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_set_baseline_lock", { id, locked });
-}
-
-export function selfTestSetComplianceBaseline(
-  id: string,
-  baselineId: string | null,
-): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_set_compliance_baseline", {
-    id,
-    baselineId,
-  });
-}
-
-export function selfTestRename(
-  id: string,
-  name: string,
-): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_rename", { id, name });
-}
-
-export function selfTestRecheck(
-  id: string,
-  baselineId?: string | null,
-): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_recheck", {
-    id,
-    baselineId: baselineId ?? null,
-  });
-}
-
-export function selfTestDelete(id: string): Promise<void> {
-  return call<void>("self_test_delete", { id });
-}
-
-export function selfTestReviewPlan(
-  id: string,
-  baselineId?: string | null,
-): Promise<ReviewPlan> {
-  return call<ReviewPlan>("self_test_review_plan", {
-    id,
-    baselineId: baselineId?.trim() || null,
-  });
-}
-
-export function selfTestReviewSave(input: {
+export type SelfTestReviewSaveInput = {
   id: string;
   baselineId?: string | null;
   fingerprint: string;
   decisions: Record<string, ReviewDecision>;
   artifacts: Artifacts;
-}): Promise<SelfTestRecord> {
-  return call<SelfTestRecord>("self_test_review_save", {
-    id: input.id,
-    baselineId: input.baselineId?.trim() || null,
-    fingerprint: input.fingerprint,
-    decisions: input.decisions,
-    artifacts: input.artifacts,
-  });
-}
-
-export function selfTestReviewStatus(
-  ids: string[],
-): Promise<ReviewStatusSummary[]> {
-  return call<ReviewStatusSummary[]>("self_test_review_status", { ids });
-}
-
-export function selfTestDiff(
-  leftId: string,
-  rightId: string,
-): Promise<SelfTestDiff> {
-  return call<SelfTestDiff>("self_test_diff", {
-    leftId,
-    rightId,
-  });
-}
-
-export function selfTestExportFile(
-  id: string,
-  format: SelfTestExportFormat,
-  language: Language,
-  encoding: ExportEncoding = "bom",
-  xlsxOptions?: XlsxOptions,
-  ids?: string[],
-): Promise<string | null> {
-  return call<string | null>("self_test_export_file", {
-    id,
-    format,
-    locale: language,
-    encoding,
-    ...(xlsxOptions ? { xlsxOptions } : {}),
-    ...(ids?.length ? { ids } : {}),
-  });
-}
-
-export function selfTestStorage(): Promise<string> {
-  return call<string>("self_test_storage", {});
-}
-
-export function selfTestAdbRestart(adbPath?: string): Promise<SelfTestEnv> {
-  return call<SelfTestEnv>("self_test_adb_restart", {
-    adbPath: adbPath?.trim() || null,
-  });
-}
+};
 
 export interface BackupArchiveSummary {
   path: string;
@@ -460,12 +382,308 @@ export interface BackupArchiveSummary {
   overwritten: number;
 }
 
+export function createSelfTestClient(transport: SelfTestTransport) {
+  function invoke<T>(command: SelfTestCommand, args?: Record<string, unknown>) {
+    return transport.invoke<T>(command, args);
+  }
+
+  return {
+    transport,
+    env(adbPath?: string): Promise<SelfTestEnv> {
+      return invoke<SelfTestEnv>("self_test_env", {
+        adbPath: adbPath?.trim() || null,
+      });
+    },
+    run(input: SelfTestRunInput): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_run", {
+        adbPath: input.adbPath?.trim() || null,
+        serial: input.serial,
+        note: input.note?.trim() || null,
+        name: input.name?.trim() || null,
+        testType: input.testType || null,
+        tags: input.tags ?? [],
+        modelCode: input.modelCode?.trim() || null,
+        otaVersion: input.otaVersion?.trim() || null,
+        patchReference: input.patchReference || null,
+        patchValidDays: input.patchValidDays ?? null,
+      });
+    },
+    list(): Promise<SelfTestSummary[]> {
+      return invoke<SelfTestSummary[]>("self_test_list", {});
+    },
+    launcherLayout(serial: string, adbPath?: string): Promise<LauncherLayout> {
+      return invoke<LauncherLayout>("self_test_launcher_layout", {
+        adbPath: adbPath?.trim() || null,
+        serial,
+      });
+    },
+    overlayLookup(
+      serial: string,
+      packageName: string,
+      resource: string,
+    ): Promise<string> {
+      return invoke<string>("self_test_overlay_lookup", {
+        serial,
+        package: packageName,
+        resource,
+      });
+    },
+    get(id: string): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_get", { id });
+    },
+    updateMeta(input: RecordMetaPatch): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_update_meta", {
+        id: input.id,
+        note: input.note,
+        name: input.name,
+        testType: input.testType,
+        tags: input.tags,
+        modelCode: input.modelCode,
+        otaVersion: input.otaVersion,
+        verdict: input.verdict,
+        patchReference: input.patchReference,
+        patchValidDays: input.patchValidDays,
+        baselineId: input.baselineId ?? null,
+        ...(input.evaluationMode !== undefined
+          ? { evaluationMode: input.evaluationMode }
+          : {}),
+      });
+    },
+    setBaselineLock(id: string, locked: boolean): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_set_baseline_lock", {
+        id,
+        locked,
+      });
+    },
+    setComplianceBaseline(
+      id: string,
+      baselineId: string | null,
+    ): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_set_compliance_baseline", {
+        id,
+        baselineId,
+      });
+    },
+    rename(id: string, name: string): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_rename", { id, name });
+    },
+    recheck(id: string, baselineId?: string | null): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_recheck", {
+        id,
+        baselineId: baselineId ?? null,
+      });
+    },
+    delete(id: string): Promise<void> {
+      return invoke<void>("self_test_delete", { id });
+    },
+    reviewPlan(id: string, baselineId?: string | null): Promise<ReviewPlan> {
+      return invoke<ReviewPlan>("self_test_review_plan", {
+        id,
+        baselineId: baselineId?.trim() || null,
+      });
+    },
+    reviewSave(input: SelfTestReviewSaveInput): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_review_save", {
+        id: input.id,
+        baselineId: input.baselineId?.trim() || null,
+        fingerprint: input.fingerprint,
+        decisions: input.decisions,
+        artifacts: input.artifacts,
+      });
+    },
+    reviewStatus(ids: string[]): Promise<ReviewStatusSummary[]> {
+      return invoke<ReviewStatusSummary[]>("self_test_review_status", { ids });
+    },
+    diff(leftId: string, rightId: string): Promise<SelfTestDiff> {
+      return invoke<SelfTestDiff>("self_test_diff", {
+        leftId,
+        rightId,
+      });
+    },
+    exportFile(
+      id: string,
+      format: SelfTestExportFormat,
+      language: Language,
+      encoding: ExportEncoding = "bom",
+      xlsxOptions?: XlsxOptions,
+      ids?: string[],
+    ): Promise<string | null> {
+      return invoke<string | null>("self_test_export_file", {
+        id,
+        format,
+        locale: language,
+        encoding,
+        ...(xlsxOptions ? { xlsxOptions } : {}),
+        ...(ids?.length ? { ids } : {}),
+      });
+    },
+    storage(): Promise<string> {
+      return invoke<string>("self_test_storage", {});
+    },
+    adbRestart(adbPath?: string): Promise<SelfTestEnv> {
+      return invoke<SelfTestEnv>("self_test_adb_restart", {
+        adbPath: adbPath?.trim() || null,
+      });
+    },
+    backupExport(language: Language): Promise<BackupArchiveSummary | null> {
+      return invoke<BackupArchiveSummary | null>("self_test_backup_export", {
+        locale: language,
+      });
+    },
+    backupImport(
+      language: Language,
+      overwrite = false,
+      path?: string,
+    ): Promise<BackupArchiveSummary | null> {
+      return invoke<BackupArchiveSummary | null>("self_test_backup_import", {
+        locale: language,
+        overwrite,
+        ...(path ? { path } : {}),
+      });
+    },
+    waitDevice(
+      adbPath: string | undefined,
+      serial: string,
+      timeoutSecs = 30,
+    ): Promise<SelfTestEnv> {
+      return invoke<SelfTestEnv>("self_test_wait_device", {
+        adbPath: adbPath?.trim() || null,
+        serial,
+        timeoutSecs,
+      });
+    },
+  };
+}
+
+export type SelfTestClient = ReturnType<typeof createSelfTestClient>;
+
+const defaultClient = createSelfTestClient(createTauriPluginTransport());
+
+export function selfTestEnv(adbPath?: string): Promise<SelfTestEnv> {
+  return defaultClient.env(adbPath);
+}
+
+export function selfTestRun(input: SelfTestRunInput): Promise<SelfTestRecord> {
+  return defaultClient.run(input);
+}
+
+export function selfTestList(): Promise<SelfTestSummary[]> {
+  return defaultClient.list();
+}
+
+export function selfTestLauncherLayout(
+  serial: string,
+  adbPath?: string,
+): Promise<LauncherLayout> {
+  return defaultClient.launcherLayout(serial, adbPath);
+}
+
+export function selfTestOverlayLookup(
+  serial: string,
+  packageName: string,
+  resource: string,
+): Promise<string> {
+  return defaultClient.overlayLookup(serial, packageName, resource);
+}
+
+export function selfTestGet(id: string): Promise<SelfTestRecord> {
+  return defaultClient.get(id);
+}
+
+export function selfTestUpdateMeta(
+  input: RecordMetaPatch,
+): Promise<SelfTestRecord> {
+  return defaultClient.updateMeta(input);
+}
+
+export function selfTestSetBaselineLock(
+  id: string,
+  locked: boolean,
+): Promise<SelfTestRecord> {
+  return defaultClient.setBaselineLock(id, locked);
+}
+
+export function selfTestSetComplianceBaseline(
+  id: string,
+  baselineId: string | null,
+): Promise<SelfTestRecord> {
+  return defaultClient.setComplianceBaseline(id, baselineId);
+}
+
+export function selfTestRename(
+  id: string,
+  name: string,
+): Promise<SelfTestRecord> {
+  return defaultClient.rename(id, name);
+}
+
+export function selfTestRecheck(
+  id: string,
+  baselineId?: string | null,
+): Promise<SelfTestRecord> {
+  return defaultClient.recheck(id, baselineId);
+}
+
+export function selfTestDelete(id: string): Promise<void> {
+  return defaultClient.delete(id);
+}
+
+export function selfTestReviewPlan(
+  id: string,
+  baselineId?: string | null,
+): Promise<ReviewPlan> {
+  return defaultClient.reviewPlan(id, baselineId);
+}
+
+export function selfTestReviewSave(
+  input: SelfTestReviewSaveInput,
+): Promise<SelfTestRecord> {
+  return defaultClient.reviewSave(input);
+}
+
+export function selfTestReviewStatus(
+  ids: string[],
+): Promise<ReviewStatusSummary[]> {
+  return defaultClient.reviewStatus(ids);
+}
+
+export function selfTestDiff(
+  leftId: string,
+  rightId: string,
+): Promise<SelfTestDiff> {
+  return defaultClient.diff(leftId, rightId);
+}
+
+export function selfTestExportFile(
+  id: string,
+  format: SelfTestExportFormat,
+  language: Language,
+  encoding: ExportEncoding = "bom",
+  xlsxOptions?: XlsxOptions,
+  ids?: string[],
+): Promise<string | null> {
+  return defaultClient.exportFile(
+    id,
+    format,
+    language,
+    encoding,
+    xlsxOptions,
+    ids,
+  );
+}
+
+export function selfTestStorage(): Promise<string> {
+  return defaultClient.storage();
+}
+
+export function selfTestAdbRestart(adbPath?: string): Promise<SelfTestEnv> {
+  return defaultClient.adbRestart(adbPath);
+}
+
 export function exportSelfTestBackup(
   language: Language,
 ): Promise<BackupArchiveSummary | null> {
-  return call<BackupArchiveSummary | null>("self_test_backup_export", {
-    locale: language,
-  });
+  return defaultClient.backupExport(language);
 }
 
 export function importSelfTestBackup(
@@ -473,11 +691,7 @@ export function importSelfTestBackup(
   overwrite = false,
   path?: string,
 ): Promise<BackupArchiveSummary | null> {
-  return call<BackupArchiveSummary | null>("self_test_backup_import", {
-    locale: language,
-    overwrite,
-    ...(path ? { path } : {}),
-  });
+  return defaultClient.backupImport(language, overwrite, path);
 }
 
 export function selfTestWaitDevice(
@@ -485,9 +699,5 @@ export function selfTestWaitDevice(
   serial: string,
   timeoutSecs = 30,
 ): Promise<SelfTestEnv> {
-  return call<SelfTestEnv>("self_test_wait_device", {
-    adbPath: adbPath?.trim() || null,
-    serial,
-    timeoutSecs,
-  });
+  return defaultClient.waitDevice(adbPath, serial, timeoutSecs);
 }

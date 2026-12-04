@@ -27,11 +27,6 @@ fn spawn_detached_windows(cmd: &mut Command, base_flags: u32) -> io::Result<(Chi
     match cmd.spawn() {
         Ok(child) => Ok((child, true)),
         Err(err) if err.raw_os_error() == Some(5) => {
-            crate::app_log::log_event(
-                "WARN",
-                "process",
-                "detached spawn breakaway denied (ERROR_ACCESS_DENIED); retrying without breakaway",
-            );
             cmd.creation_flags(base_flags | CREATE_NEW_PROCESS_GROUP);
             cmd.spawn().map(|child| (child, false))
         }

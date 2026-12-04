@@ -294,6 +294,9 @@ fn parse_cli() -> Result<Cli, ExitCode> {
 }
 
 fn run() -> ExitCode {
+    spm_selftest::self_test::set_adb_resolver(std::sync::Arc::new(
+        spm_selftest::device_probe::resolve_adb,
+    ));
     let cli = match parse_cli() {
         Ok(cli) => cli,
         Err(code) => return code,

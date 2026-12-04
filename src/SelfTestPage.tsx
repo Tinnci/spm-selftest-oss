@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CheckCircle2,
@@ -33,7 +33,11 @@ import { EmptyState } from "@/components/empty-state";
 import { ReviewDialog } from "@/components/review-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
-import { type ContextAction } from "./components/context-menu";
+import {
+  ContextMenuProvider,
+  useHasContextMenuProvider,
+  type ContextAction,
+} from "./components/context-menu";
 import { SelfTestWorkspace } from "./components/self-test/workspace";
 import { CollectionDialog } from "./components/self-test/collection-dialog";
 import { ChecksPanel } from "./components/self-test/checks-panel";
@@ -60,29 +64,21 @@ import { useSelfTestCollection } from "./hooks/useSelfTestCollection";
 import { useSelfTestDiffFilters } from "./hooks/useSelfTestDiffFilters";
 import { useSelfTestShortcuts } from "./hooks/useSelfTestShortcuts";
 import type { HostPerfTier } from "./api/host_perf";
-import { revealPath } from "./api/shell";
-import {
-  selfTestDelete,
-  selfTestDiff,
-  selfTestExportFile,
-  selfTestGet,
-  selfTestLauncherLayout,
-  selfTestList,
-  selfTestRecheck,
-  selfTestReviewPlan,
-  selfTestSetBaselineLock,
-  selfTestSetComplianceBaseline,
-  selfTestUpdateMeta,
-  type ExportEncoding,
-  type LauncherLayout,
-  type SelfTestCheck,
-  type SelfTestDiff,
-  type SelfTestExportFormat,
-  type ReviewPlan,
-  type SelfTestRecord,
-  type SelfTestSummary,
+import type {
+  ExportEncoding,
+  LauncherLayout,
+  SelfTestCheck,
+  SelfTestDiff,
+  SelfTestExportFormat,
+  ReviewPlan,
+  SelfTestRecord,
+  SelfTestSummary,
 } from "./api/self_test";
-import { desktop } from "./api/transport";
+import {
+  SelfTestProvider,
+  useSelfTestHost,
+  type SelfTestHostAdapter,
+} from "./selftest/host-context";
 import { locale, t } from "./i18n";
 import {
   DEFAULT_RECORD_TAGS,
@@ -135,6 +131,42 @@ const CHECK_FIELD: Record<string, string> = {
   widevine_downgrade: "widevine_level",
 };
 
+export interface SelfTestDetailHeaderContext {
+  record: SelfTestRecord;
+  plan: ReviewPlan | null;
+  baseline: SelfTestSummary | null;
+  diff: SelfTestDiff | null;
+  records: SelfTestSummary[];
+}
+
+export interface SelfTestBulkActionsContext {
+  selectedIds: string[];
+  records: SelfTestSummary[];
+}
+
+export interface SelfTestPageProps {
+  active?: boolean;
+  perfTier?: HostPerfTier;
+  onActivity?: (busy: boolean) => void;
+  recordTags?: RecordTagVisibility;
+  xlsx?: XlsxPreferences;
+  pinnedIds?: string[];
+  lastDetailTab?: string;
+  diffChangedOnly?: boolean;
+  sidebarDensity?: "comfortable" | "compact";
+  onPreferencesChange?: typeof savePreferences;
+  shortcutsOpen?: boolean;
+  onShortcutsOpenChange?: (open: boolean) => void;
+  onImportBackup?: () => void;
+  onOpenDirectFlash?: () => void;
+  flashingBusy?: boolean;
+  captureRequest?: { serial: string; note?: string; id: number } | null;
+  refreshKey?: number;
+  renderDetailHeaderActions?: (ctx: SelfTestDetailHeaderContext) => ReactNode;
+  renderBulkActions?: (ctx: SelfTestBulkActionsContext) => ReactNode;
+  extraRecordContextActions?: (record: SelfTestSummary) => ContextAction[];
+}
+
 export function SelfTestPage({
   active = true,
   perfTier = "normal",
@@ -153,28 +185,15 @@ export function SelfTestPage({
   flashingBusy = false,
   captureRequest,
   refreshKey = 0,
-}: {
-  active?: boolean;
-  perfTier?: HostPerfTier;
-  onActivity?: (busy: boolean) => void;
-  recordTags?: RecordTagVisibility;
-  xlsx?: XlsxPreferences;
-  pinnedIds?: string[];
-  lastDetailTab?: string;
-  diffChangedOnly?: boolean;
-  sidebarDensity?: "comfortable" | "compact";
-  onPreferencesChange?: typeof savePreferences;
-  shortcutsOpen?: boolean;
-  onShortcutsOpenChange?: (open: boolean) => void;
-  onImportBackup?: () => void;
-  onOpenDirectFlash?: () => void;
-  flashingBusy?: boolean;
-  captureRequest?: { serial: string; note?: string; id: number } | null;
-  refreshKey?: number;
-}) {
+  renderDetailHeaderActions,
+  renderBulkActions,
+  extraRecordContextActions,
+}: SelfTestPageProps) {
   useTranslation();
   const toast = useToast();
   const copyWithToast = useCopyWithToast();
+  const { client, transport, revealPath } = useSelfTestHost();
+  const isDesktop = transport.isDesktop;
   const [error, setError] = useState("");
   const [localPinnedIds, setLocalPinnedIds] = useState<string[]>(
     controlledPinnedIds ?? [],
@@ -370,12 +389,12 @@ export function SelfTestPage({
 
   const refreshList = async (selectId?: string): Promise<SelfTestSummary[]> => {
     try {
-      const list = await selfTestList();
+      const list = await client.list();
       setRecords(list);
       const target = selectId ?? selectedId ?? list[0]?.id ?? null;
       setSelectedId(target);
       if (target) {
-        const rec = await selfTestGet(target);
+        const rec = await client.get(target);
         applyDetail(rec);
       } else {
         applyDetail(null);
@@ -383,7 +402,7 @@ export function SelfTestPage({
       setError("");
       return list;
     } catch (e) {
-      if (desktop()) setError(errorText(e));
+      if (isDesktop()) setError(errorText(e));
       return [];
     } finally {
       setLoadingRecords(false);
@@ -440,7 +459,7 @@ export function SelfTestPage({
     if (!collection.adb.serial || inspectingLauncher) return;
     setInspectingLauncher(true);
     try {
-      const next = await selfTestLauncherLayout(
+      const next = await client.launcherLayout(
         collection.adb.serial,
         collection.adb.adbPath,
       );
@@ -458,7 +477,7 @@ export function SelfTestPage({
   }, [busy, onActivity]);
 
   useEffect(() => {
-    if (!desktop()) {
+    if (!isDesktop()) {
       setLoadingRecords(false);
       return;
     }
@@ -517,7 +536,8 @@ export function SelfTestPage({
     }
     let current = true;
     setDiffLoading(true);
-    selfTestDiff(compareId, detail.id)
+    client
+      .diff(compareId, detail.id)
       .then((res) => {
         if (current) setDiff(res);
       })
@@ -533,12 +553,13 @@ export function SelfTestPage({
     return () => {
       current = false;
     };
-  }, [active, perfTier, detail, compareId]);
+  }, [active, perfTier, detail, compareId, client]);
 
   useEffect(() => {
     if (!detail) return;
     let active = true;
-    void selfTestReviewPlan(detail.id, reviewBaselineId || null)
+    void client
+      .reviewPlan(detail.id, reviewBaselineId || null)
       .then((plan) => {
         if (active)
           setLoadedPlan({ record: detail, baselineId: reviewBaselineId, plan });
@@ -549,7 +570,7 @@ export function SelfTestPage({
     return () => {
       active = false;
     };
-  }, [detail, reviewBaselineId]);
+  }, [detail, reviewBaselineId, client]);
 
   useEffect(
     () => () => {
@@ -568,7 +589,7 @@ export function SelfTestPage({
     if (compareId === id) setCompareId("");
     setLoadingDetail(true);
     try {
-      const rec = await selfTestGet(id);
+      const rec = await client.get(id);
       if (seq !== openSeqRef.current) return;
       applyDetail(rec);
       if (window.innerWidth <= 620) {
@@ -604,7 +625,7 @@ export function SelfTestPage({
     setSelectedId(nextTarget);
     setLoadingDetail(true);
     try {
-      const rec = await selfTestGet(nextTarget);
+      const rec = await client.get(nextTarget);
       if (seq !== openSeqRef.current) return;
       applyDetail(rec);
       setCompareId(prevTarget);
@@ -665,7 +686,7 @@ export function SelfTestPage({
     setSwitchingEvalMode(true);
     setError("");
     try {
-      const updated = await selfTestUpdateMeta({
+      const updated = await client.updateMeta({
         id: detail.id,
         note: detail.note,
         name: detail.name,
@@ -709,7 +730,7 @@ export function SelfTestPage({
     }
     setError("");
     try {
-      const updated = await selfTestSetBaselineLock(id, true);
+      const updated = await client.setBaselineLock(id, true);
       if (detail?.id === updated.id) applyDetail(updated);
       await refreshList(selectedId ?? updated.id);
       toast.success(t("selftest.baseline.lockedToast"));
@@ -723,7 +744,7 @@ export function SelfTestPage({
     setUnlockingBaseline(true);
     setError("");
     try {
-      const updated = await selfTestSetBaselineLock(pendingUnlock.id, false);
+      const updated = await client.setBaselineLock(pendingUnlock.id, false);
       setPendingUnlock(null);
       if (detail?.id === updated.id) applyDetail(updated);
       await refreshList(selectedId ?? updated.id);
@@ -740,10 +761,7 @@ export function SelfTestPage({
     setUpdatingBaseline(true);
     setError("");
     try {
-      const updated = await selfTestSetComplianceBaseline(
-        detail.id,
-        baselineId,
-      );
+      const updated = await client.setComplianceBaseline(detail.id, baselineId);
       applyDetail(updated);
       await refreshList(updated.id);
       toast.success(t("selftest.baseline.updatedToast"));
@@ -774,7 +792,7 @@ export function SelfTestPage({
     setError("");
     try {
       for (const id of targetIds) {
-        await selfTestDelete(id);
+        await client.delete(id);
       }
       const remaining = records.filter((r) => !deletedSet.has(r.id));
       const nextId =
@@ -825,7 +843,7 @@ export function SelfTestPage({
             }
           : undefined;
       const outPath = ids?.length
-        ? await selfTestExportFile(
+        ? await client.exportFile(
             targetId,
             format,
             locale(),
@@ -833,7 +851,7 @@ export function SelfTestPage({
             xlsxOpts,
             ids,
           )
-        : await selfTestExportFile(
+        : await client.exportFile(
             targetId,
             format,
             locale(),
@@ -846,7 +864,7 @@ export function SelfTestPage({
       toast.success(t("selftest.exportedToast"), {
         description: outPath,
         timeout: 5000,
-        action: desktop()
+        action: isDesktop()
           ? {
               label: t("settings.reveal"),
               onClick: () => void revealPath(outPath),
@@ -870,7 +888,7 @@ export function SelfTestPage({
     setError("");
     try {
       const baseline = detail.baseline_id || null;
-      const updated = await selfTestRecheck(detail.id, baseline);
+      const updated = await client.recheck(detail.id, baseline);
       setDetail((current) =>
         current?.id === updated.id
           ? {
@@ -880,7 +898,7 @@ export function SelfTestPage({
             }
           : current,
       );
-      setRecords(await selfTestList());
+      setRecords(await client.list());
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -985,7 +1003,7 @@ export function SelfTestPage({
         label: t("selftest.copyMarkdown"),
         icon: Copy,
         run: async () => {
-          const full = await selfTestGet(rec.id);
+          const full = await client.get(rec.id);
           await handleCopyMarkdown(full);
         },
       },
@@ -1028,6 +1046,10 @@ export function SelfTestPage({
           ),
       },
     ];
+    const extra = extraRecordContextActions?.(rec);
+    if (extra?.length) {
+      actions.push(...extra);
+    }
     return actions;
   };
 
@@ -1245,6 +1267,7 @@ export function SelfTestPage({
       }
       onBulkDelete={requestBulkDelete}
       onImportBackup={onImportBackup}
+      extraBulkActions={renderBulkActions?.({ selectedIds, records })}
     />
   );
   const recordDetail = (
@@ -1318,6 +1341,13 @@ export function SelfTestPage({
             }}
             onCopy={(text) => void copyWithToast(text)}
             onQuickVerdict={(verdict) => void handleQuickVerdict(verdict)}
+            extraActions={renderDetailHeaderActions?.({
+              record: detail,
+              plan: detailPlan,
+              baseline: baselineSummary ?? null,
+              diff,
+              records,
+            })}
             onOpenReview={() => setReviewOpen(true)}
             onFocusIssues={() => checksRef.current?.focus()}
             onCopyMarkdown={() => void handleCopyMarkdown()}
@@ -1489,7 +1519,7 @@ export function SelfTestPage({
         active={active}
         notice={
           <>
-            {!desktop() ? (
+            {!isDesktop() ? (
               <p className="selftest-browser-note" role="status">
                 {t("app.browserPreview")}
               </p>
@@ -1729,5 +1759,36 @@ export function SelfTestPage({
 
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     </>
+  );
+}
+
+export interface SelfTestPluginProps extends SelfTestPageProps {
+  adapter?: SelfTestHostAdapter;
+  className?: string;
+}
+
+function SelfTestPluginInner({
+  className,
+  ...pageProps
+}: Omit<SelfTestPluginProps, "adapter">) {
+  const hasContextMenu = useHasContextMenuProvider();
+  const rootClass = className ? `selftest-root ${className}` : "selftest-root";
+  const body = (
+    <div className={rootClass} data-selftest-plugin="">
+      <SelfTestPage {...pageProps} />
+    </div>
+  );
+  return hasContextMenu ? (
+    body
+  ) : (
+    <ContextMenuProvider>{body}</ContextMenuProvider>
+  );
+}
+
+export function SelfTestPlugin({ adapter, ...props }: SelfTestPluginProps) {
+  return (
+    <SelfTestProvider adapter={adapter}>
+      <SelfTestPluginInner {...props} />
+    </SelfTestProvider>
   );
 }

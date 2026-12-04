@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-self-test-adb-restart"
+description = "Enables the self_test_adb_restart command without any pre-configured scope."
+commands.allow = ["self_test_adb_restart"]
+
+[[permission]]
+identifier = "deny-self-test-adb-restart"
+description = "Denies the self_test_adb_restart command without any pre-configured scope."
+commands.deny = ["self_test_adb_restart"]

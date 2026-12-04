@@ -1,13 +1,6 @@
 use std::path::PathBuf;
 
-pub fn is_token(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && !value.starts_with('-')
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
+pub use spm_selftest_core::self_test::is_token;
 
 pub fn parse_fastboot_devices(raw: &str) -> Vec<String> {
     raw.lines()

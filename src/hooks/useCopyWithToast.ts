@@ -1,11 +1,12 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { useToast } from "@/components/ui/toast";
-import { copyText } from "@/clipboard";
+import { useSelfTestHost } from "@/selftest/host-context";
 
 export function useCopyWithToast() {
   const { t } = useTranslation();
   const toast = useToast();
+  const { copyText } = useSelfTestHost();
 
   return useCallback(
     async (text: string, successMessage?: string) => {
@@ -18,6 +19,6 @@ export function useCopyWithToast() {
         return false;
       }
     },
-    [toast, t],
+    [copyText, toast, t],
   );
 }

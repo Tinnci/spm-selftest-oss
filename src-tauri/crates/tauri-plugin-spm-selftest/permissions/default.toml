@@ -1,0 +1,26 @@
+[default]
+description = "Default permissions for SPM Self-Test plugin commands"
+permissions = [
+  "allow-self-test-env",
+  "allow-self-test-adb-restart",
+  "allow-self-test-wait-device",
+  "allow-self-test-run",
+  "allow-self-test-launcher-layout",
+  "allow-self-test-overlay-lookup",
+  "allow-self-test-list",
+  "allow-self-test-get",
+  "allow-self-test-update-meta",
+  "allow-self-test-rename",
+  "allow-self-test-recheck",
+  "allow-self-test-set-baseline-lock",
+  "allow-self-test-set-compliance-baseline",
+  "allow-self-test-delete",
+  "allow-self-test-diff",
+  "allow-self-test-storage",
+  "allow-self-test-backup-export",
+  "allow-self-test-backup-import",
+  "allow-self-test-review-plan",
+  "allow-self-test-review-status",
+  "allow-self-test-review-save",
+  "allow-self-test-export-file",
+]

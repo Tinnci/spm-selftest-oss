@@ -1,14 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  selfTestAdbRestart,
-  selfTestEnv,
-  selfTestWaitDevice,
-  type AdbDevice,
-  type SelfTestEnv,
-} from "@/api/self_test";
-import { desktop } from "@/api/transport";
+import type { AdbDevice, SelfTestEnv } from "@/api/self_test";
 import { useDeviceWatcher } from "@/hooks/useDeviceWatcher";
 import { errorText } from "@/selftest/errors";
+import { useSelfTestHost } from "@/selftest/host-context";
 
 const ENV_POLL_MS = 5000;
 
@@ -21,6 +15,8 @@ export function useAdbEnv({
   onError: (message: string) => void;
   onDeviceConnected?: (device: AdbDevice) => void;
 }) {
+  const { client, transport } = useSelfTestHost();
+  const isDesktop = transport.isDesktop;
   const [adbPath, setAdbPath] = useState("");
   const [env, setEnv] = useState<SelfTestEnv | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -60,7 +56,7 @@ export function useAdbEnv({
   const silentRefresh = useRef<() => Promise<void>>(async () => {});
   silentRefresh.current = async () => {
     if (
-      !desktop() ||
+      !isDesktop() ||
       pollInFlight.current ||
       busyRef.current ||
       scanning ||
@@ -72,7 +68,7 @@ export function useAdbEnv({
     }
     pollInFlight.current = true;
     try {
-      applyEnv(await selfTestEnv(adbPath));
+      applyEnv(await client.env(adbPath));
     } catch {
     } finally {
       pollInFlight.current = false;
@@ -80,14 +76,15 @@ export function useAdbEnv({
   };
 
   useDeviceWatcher({
-    enabled: desktop(),
+    enabled: isDesktop(),
     paused: busy || scanning || adbBusy || waiting,
     onChange: () => silentRefresh.current(),
     fallbackIntervalMs: ENV_POLL_MS,
+    listenDeviceTopology: transport.listenDeviceTopology,
   });
 
   useEffect(() => {
-    if (!desktop()) {
+    if (!isDesktop()) {
       setEnv({
         adb_found: false,
         adb_path: "",
@@ -110,13 +107,13 @@ export function useAdbEnv({
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", onFocus);
     };
-  }, []);
+  }, [isDesktop]);
 
   const scanEnv = async (overridePath?: string) => {
     setScanning(true);
     onError("");
     try {
-      applyEnv(await selfTestEnv(overridePath ?? adbPath));
+      applyEnv(await client.env(overridePath ?? adbPath));
     } catch (e) {
       onError(errorText(e));
     } finally {
@@ -129,7 +126,7 @@ export function useAdbEnv({
     setAdbBusy(true);
     onError("");
     try {
-      applyEnv(await selfTestAdbRestart(adbPath));
+      applyEnv(await client.adbRestart(adbPath));
     } catch (e) {
       onError(errorText(e));
     } finally {
@@ -142,7 +139,7 @@ export function useAdbEnv({
     setWaiting(true);
     onError("");
     try {
-      applyEnv(await selfTestWaitDevice(adbPath, serial, 30));
+      applyEnv(await client.waitDevice(adbPath, serial, 30));
     } catch (e) {
       onError(errorText(e));
     } finally {

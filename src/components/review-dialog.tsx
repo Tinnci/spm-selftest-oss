@@ -28,16 +28,15 @@ import {
   reviewProgress,
   type LocalReviewDecision,
 } from "@/selftest/review";
-import {
-  selfTestReviewPlan,
-  selfTestReviewSave,
-  type ArtifactRef,
-  type ReviewItem,
-  type ReviewPlan,
-  type SelfTestRecord,
+import type {
+  ArtifactRef,
+  ReviewItem,
+  ReviewPlan,
+  SelfTestRecord,
 } from "@/api/self_test";
 import { t } from "@/i18n";
 import { formatIsoTimestamp } from "@/selftest/date";
+import { useSelfTestClient } from "@/selftest/host-context";
 
 function emptyArtifact(): ArtifactRef {
   return { path: "", sha256: "", note: "", checked: false };
@@ -96,6 +95,7 @@ export function ReviewDialog({
   onSaved: (record: SelfTestRecord) => void;
 }) {
   const toast = useToast();
+  const client = useSelfTestClient();
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
   const [decisions, setDecisions] = useState<
     Record<string, LocalReviewDecision>
@@ -130,7 +130,7 @@ export function ReviewDialog({
     setError("");
     setInvalidTarget(null);
     try {
-      const next = await selfTestReviewPlan(record.id, baselineId);
+      const next = await client.reviewPlan(record.id, baselineId);
       const nextDecisions = localDecisions(next);
       const nextArtifact = next.artifacts.vendor_boot_debug ?? emptyArtifact();
       setPlan(next);
@@ -142,7 +142,7 @@ export function ReviewDialog({
     } finally {
       setLoading(false);
     }
-  }, [record.id, baselineId]);
+  }, [client, record.id, baselineId]);
 
   useEffect(() => {
     if (open) void load();
@@ -325,7 +325,7 @@ export function ReviewDialog({
           by: "",
         };
       }
-      const updated = await selfTestReviewSave({
+      const updated = await client.reviewSave({
         id: record.id,
         baselineId,
         fingerprint: plan.fingerprint,

@@ -3,14 +3,14 @@ import { useTranslation } from "react-i18next";
 import { Toast as ToastPrimitive } from "@base-ui/react/toast";
 import { t } from "@/i18n";
 
-type ToastType = "info" | "success" | "warning" | "error";
+export type ToastType = "info" | "success" | "warning" | "error";
 
-type ToastAction = {
+export type ToastAction = {
   label: string;
   onClick: () => void;
 };
 
-type ToastOptions = {
+export type ToastOptions = {
   type?: ToastType;
   description?: string;
   action?: ToastAction;
@@ -18,7 +18,7 @@ type ToastOptions = {
   priority?: "low" | "high";
 };
 
-type ToastApi = {
+export type ToastApi = {
   show: (title: string, options?: ToastOptions | ToastType) => void;
   success: (title: string, options?: Omit<ToastOptions, "type">) => void;
   warning: (title: string, options?: Omit<ToastOptions, "type">) => void;
@@ -26,13 +26,35 @@ type ToastApi = {
   info: (title: string, options?: Omit<ToastOptions, "type">) => void;
 };
 
-const ToastApiContext = React.createContext<ToastApi>({
+export const ToastApiContext = React.createContext<ToastApi>({
   show: () => {},
   success: () => {},
   warning: () => {},
   error: () => {},
   info: () => {},
 });
+
+const ToastMountedContext = React.createContext(false);
+
+export function useHasToastProvider() {
+  return React.useContext(ToastMountedContext);
+}
+
+export function ToastApiOverrideProvider({
+  api,
+  children,
+}: {
+  api: ToastApi;
+  children: React.ReactNode;
+}) {
+  return (
+    <ToastMountedContext.Provider value={true}>
+      <ToastApiContext.Provider value={api}>
+        {children}
+      </ToastApiContext.Provider>
+    </ToastMountedContext.Provider>
+  );
+}
 
 export function useToast() {
   return React.useContext(ToastApiContext);
@@ -105,7 +127,11 @@ function ToastBridge({ children }: { children: React.ReactNode }) {
     };
   }, [manager]);
   return (
-    <ToastApiContext.Provider value={api}>{children}</ToastApiContext.Provider>
+    <ToastMountedContext.Provider value={true}>
+      <ToastApiContext.Provider value={api}>
+        {children}
+      </ToastApiContext.Provider>
+    </ToastMountedContext.Provider>
   );
 }
 

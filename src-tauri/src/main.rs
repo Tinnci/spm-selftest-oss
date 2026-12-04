@@ -8,7 +8,7 @@ mod firmware_source;
 mod flashing;
 mod vendor_flash;
 
-use spm_selftest::{app_log, self_test};
+use spm_selftest::app_log;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use tauri::Manager;
@@ -358,7 +358,12 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_process::init());
+        .plugin(tauri_plugin_process::init())
+        .plugin(
+            tauri_plugin_spm_selftest::Builder::new()
+                .adb_resolver(spm_selftest::device_probe::resolve_adb)
+                .build(),
+        );
     let builder = if context.config().plugins.0.contains_key("updater") {
         builder.plugin(tauri_plugin_updater::Builder::new().build())
     } else {
@@ -423,28 +428,6 @@ fn main() {
             firmware_source::python_download::flash_downloader_config_get,
             firmware_source::python_download::flash_downloader_config_save,
             firmware_catalog::read_firmware_catalog,
-            self_test::self_test_env,
-            self_test::self_test_run,
-            self_test::self_test_launcher_layout,
-            self_test::self_test_overlay_lookup,
-            self_test::self_test_list,
-            self_test::self_test_get,
-            self_test::self_test_update_meta,
-            self_test::self_test_delete,
-            self_test::self_test_diff,
-            self_test::self_test_export_file,
-            self_test::self_test_storage,
-            self_test::self_test_backup_export,
-            self_test::self_test_backup_import,
-            self_test::self_test_rename,
-            self_test::self_test_recheck,
-            self_test::self_test_set_baseline_lock,
-            self_test::self_test_set_compliance_baseline,
-            self_test::self_test_review_plan,
-            self_test::self_test_review_save,
-            self_test::self_test_review_status,
-            self_test::self_test_adb_restart,
-            self_test::self_test_wait_device,
             app_log_append,
             app_log_path,
             app_log_overview,

@@ -52,6 +52,12 @@ test("registered desktop commands have permission in the main window", () => {
       `Missing main window permission ${permission}`,
     );
   }
+  if (read("src/main.rs").includes("tauri_plugin_spm_selftest")) {
+    assert.ok(
+      permissions.includes("spm-selftest:default"),
+      "Missing main window permission spm-selftest:default",
+    );
+  }
 });
 
 test("frontend Tauri core and plugin API calls have permissions in the main window", () => {
@@ -166,12 +172,21 @@ test("frontend Tauri core and plugin API calls have permissions in the main wind
 
 test("release bump updates manifests and both lockfiles", (t) => {
   const dir = tempDir(t);
-  mkdirSync(join(dir, "src-tauri"));
+  mkdirSync(join(dir, "packages/selftest-ui"), { recursive: true });
+  mkdirSync(join(dir, "src-tauri/crates/spm-selftest-core"), {
+    recursive: true,
+  });
+  mkdirSync(join(dir, "src-tauri/crates/tauri-plugin-spm-selftest"), {
+    recursive: true,
+  });
   const files = [
     "package.json",
+    "packages/selftest-ui/package.json",
     "package-lock.json",
     "src-tauri/tauri.conf.json",
     "src-tauri/Cargo.toml",
+    "src-tauri/crates/spm-selftest-core/Cargo.toml",
+    "src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml",
     "src-tauri/Cargo.lock",
   ];
   for (const file of files) {
@@ -207,16 +222,29 @@ test("release bump updates manifests and both lockfiles", (t) => {
   }
   const lock = JSON.parse(readFileSync(join(dir, "package-lock.json"), "utf8"));
   assert.equal(lock.packages[""].version, stable.stdout.trim());
+  assert.equal(
+    lock.packages["packages/selftest-ui"].version,
+    stable.stdout.trim(),
+  );
 });
 
 test("bump-release supports dev channel prerelease sequence and stable promotion", (t) => {
   const dir = tempDir(t);
-  mkdirSync(join(dir, "src-tauri"), { recursive: true });
+  mkdirSync(join(dir, "packages/selftest-ui"), { recursive: true });
+  mkdirSync(join(dir, "src-tauri/crates/spm-selftest-core"), {
+    recursive: true,
+  });
+  mkdirSync(join(dir, "src-tauri/crates/tauri-plugin-spm-selftest"), {
+    recursive: true,
+  });
   const files = [
     "package.json",
+    "packages/selftest-ui/package.json",
     "package-lock.json",
     "src-tauri/tauri.conf.json",
     "src-tauri/Cargo.toml",
+    "src-tauri/crates/spm-selftest-core/Cargo.toml",
+    "src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml",
     "src-tauri/Cargo.lock",
   ];
   for (const file of files) {

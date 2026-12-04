@@ -30,6 +30,10 @@ const RegistryContext = createContext<
   ((id: string, entry: Entry) => () => void) | null
 >(null);
 
+export function useHasContextMenuProvider(): boolean {
+  return useContext(RegistryContext) !== null;
+}
+
 export function ContextTarget({
   children,
   actions,

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-self-test-update-meta"
+description = "Enables the self_test_update_meta command without any pre-configured scope."
+commands.allow = ["self_test_update_meta"]
+
+[[permission]]
+identifier = "deny-self-test-update-meta"
+description = "Denies the self_test_update_meta command without any pre-configured scope."
+commands.deny = ["self_test_update_meta"]

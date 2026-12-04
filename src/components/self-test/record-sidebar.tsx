@@ -1,5 +1,5 @@
 import { Fragment, useId, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
   Download,
   GitCompare,
@@ -96,6 +96,7 @@ export function RecordSidebar({
   onExportSelected,
   onBulkDelete,
   onImportBackup,
+  extraBulkActions,
 }: {
   recordTags: RecordTagVisibility;
   records: SelfTestSummary[];
@@ -139,6 +140,7 @@ export function RecordSidebar({
   onExportSelected?: (ids: string[]) => void;
   onBulkDelete?: (ids: string[]) => void;
   onImportBackup?: () => void;
+  extraBulkActions?: ReactNode;
 }) {
   const { t } = useTranslation();
   const filtersId = useId();
@@ -452,6 +454,7 @@ export function RecordSidebar({
                   {t("selftest.bulkExportCsv")}
                 </Button>
               ) : null}
+              {extraBulkActions}
               {onBulkDelete ? (
                 <Button
                   size="xs"

@@ -1,4 +1,4 @@
-import i18next from "i18next";
+import i18next, { type i18n as I18nInstance } from "i18next";
 import { initReactI18next } from "react-i18next";
 import zhCN from "./locales/zh-CN.json";
 import en from "./locales/en.json";
@@ -30,7 +30,7 @@ export function resolveLanguage(
   return "en";
 }
 
-export const i18n = i18next.createInstance();
+export const i18n: I18nInstance = i18next.createInstance();
 void i18n.use(initReactI18next).init({
   resources: { "zh-CN": { translation: zhCN }, en: { translation: en } },
   lng: resolveLanguage(preference),

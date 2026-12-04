@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const [bump, custom = ""] = process.argv.slice(2);
 const core = "(0|[1-9]\\d*)";
@@ -60,36 +60,68 @@ const lock = json("package-lock.json");
 const tauri = json("src-tauri/tauri.conf.json");
 lock.version = next;
 lock.packages[""].version = next;
+if (lock.packages["packages/selftest-ui"]) {
+  lock.packages["packages/selftest-ui"].version = next;
+}
 tauri.version = next;
 pkg.version = next;
 
-const textFiles = [
-  [
-    "src-tauri/Cargo.toml",
-    /^\[package\]\s*\n(?:[^\n[]*\n)*?version\s*=\s*"[^"]+"/m,
-  ],
-  [
-    "src-tauri/Cargo.lock",
-    /^\[\[package\]\]\nname = "spm-selftest"\nversion = "[^"]+"/m,
-  ],
-].map(([path, pattern]) => {
+const jsonWrites = [
+  ["package.json", pkg],
+  ["package-lock.json", lock],
+  ["src-tauri/tauri.conf.json", tauri],
+];
+
+if (existsSync("packages/selftest-ui/package.json")) {
+  const uiPkg = json("packages/selftest-ui/package.json");
+  uiPkg.version = next;
+  jsonWrites.push(["packages/selftest-ui/package.json", uiPkg]);
+}
+
+const cargoPkgPattern =
+  /^\[package\]\s*\n(?:[^\n[]*\n)*?version\s*=\s*"[^"]+"/m;
+
+const cargoFiles = [
+  "src-tauri/Cargo.toml",
+  "src-tauri/crates/spm-selftest-core/Cargo.toml",
+  "src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml",
+].filter((path) => existsSync(path));
+
+const textWrites = cargoFiles.map((path) => {
   const source = read(path);
-  if (!pattern.test(source))
+  if (!cargoPkgPattern.test(source)) {
     throw new Error(`Missing package version in ${path}`);
+  }
   return [
     path,
-    source.replace(pattern, (section) =>
+    source.replace(cargoPkgPattern, (section) =>
       section.replace(/(version\s*=\s*)"[^"]+"$/, `$1"${next}"`),
     ),
   ];
 });
 
-for (const [path, content] of [
-  ["package.json", pkg],
-  ["package-lock.json", lock],
-  ["src-tauri/tauri.conf.json", tauri],
+let cargoLockSource = read("src-tauri/Cargo.lock");
+for (const crateName of [
+  "spm-selftest",
+  "spm-selftest-core",
+  "tauri-plugin-spm-selftest",
 ]) {
+  const pattern = new RegExp(
+    `^\\[\\[package\\]\\]\\nname = "${crateName}"\\nversion = "[^"]+"`,
+    "m",
+  );
+  if (pattern.test(cargoLockSource)) {
+    cargoLockSource = cargoLockSource.replace(pattern, (section) =>
+      section.replace(/(version\s*=\s*)"[^"]+"$/, `$1"${next}"`),
+    );
+  } else if (crateName === "spm-selftest") {
+    throw new Error("Missing package version in src-tauri/Cargo.lock");
+  }
+}
+textWrites.push(["src-tauri/Cargo.lock", cargoLockSource]);
+
+for (const [path, content] of jsonWrites) {
   writeFileSync(path, `${JSON.stringify(content, null, 2)}\n`);
 }
-for (const [path, content] of textFiles) writeFileSync(path, content);
+for (const [path, content] of textWrites) writeFileSync(path, content);
 console.log(next);

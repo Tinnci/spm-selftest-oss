@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import {
   AlertTriangle,
   Check,
@@ -34,7 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatIsoTimestamp } from "@/selftest/date";
-import { compactPath } from "@/selftest/flash-i18n";
+import { compactPath } from "@/selftest/path";
 
 export function RecordDetailHeader({
   detail,
@@ -62,6 +62,7 @@ export function RecordDetailHeader({
   baselineCandidates = [],
   updatingBaseline = false,
   onSelectComplianceBaseline,
+  extraActions,
 }: {
   detail: SelfTestRecord;
   detailPlan: ReviewPlan | null;
@@ -95,6 +96,7 @@ export function RecordDetailHeader({
     baselineId: string | null,
     label: string,
   ) => void;
+  extraActions?: ReactNode;
 }) {
   const { t } = useTranslation();
 
@@ -335,6 +337,7 @@ export function RecordDetailHeader({
             <Copy aria-hidden="true" />
             {t("selftest.copyMarkdown")}
           </Button>
+          {extraActions}
           <div className="selftest-split-btn">
             <Button
               variant="default"

@@ -1,0 +1,459 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Instant;
+
+use spm_selftest_core::review::{self, Artifacts};
+use spm_selftest_core::self_test::{
+    self, BackupArchiveSummary, LauncherLayout, SelfTestDiff, SelfTestEnv, SelfTestError,
+    SelfTestRecord, SelfTestSummary, XlsxOptions,
+};
+use tauri::{AppHandle, Runtime, State};
+
+use crate::{OpEvent, PluginState};
+
+fn emit_op(
+    state: &PluginState,
+    op: &'static str,
+    started: Instant,
+    error_code: Option<&str>,
+    meta: serde_json::Value,
+) {
+    if let Some(hook) = &state.on_op {
+        hook(OpEvent {
+            op,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            error_code: error_code.map(str::to_owned),
+            meta,
+        });
+    }
+}
+
+#[tauri::command]
+pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
+    self_test::self_test_env(adb_path).await
+}
+
+#[tauri::command]
+pub async fn self_test_adb_restart(adb_path: Option<String>) -> SelfTestEnv {
+    self_test::self_test_adb_restart(adb_path).await
+}
+
+#[tauri::command]
+pub async fn self_test_wait_device(
+    adb_path: Option<String>,
+    serial: String,
+    timeout_secs: Option<u64>,
+) -> Result<SelfTestEnv, SelfTestError> {
+    self_test::self_test_wait_device(adb_path, serial, timeout_secs).await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn self_test_run(
+    state: State<'_, PluginState>,
+    adb_path: Option<String>,
+    serial: String,
+    note: Option<String>,
+    name: Option<String>,
+    test_type: Option<String>,
+    tags: Option<Vec<String>>,
+    model_code: Option<String>,
+    ota_version: Option<String>,
+    patch_reference: Option<String>,
+    patch_valid_days: Option<u32>,
+) -> Result<SelfTestRecord, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_run(
+        adb_path,
+        serial,
+        note,
+        name,
+        test_type,
+        tags,
+        model_code,
+        ota_version,
+        patch_reference,
+        patch_valid_days,
+    )
+    .await;
+    emit_op(
+        &state,
+        "selftest.collect",
+        started,
+        result.as_ref().err().map(|e| e.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
+}
+
+#[tauri::command]
+pub async fn self_test_launcher_layout(
+    adb_path: Option<String>,
+    serial: String,
+) -> Result<LauncherLayout, SelfTestError> {
+    self_test::self_test_launcher_layout(adb_path, serial).await
+}
+
+#[tauri::command]
+pub async fn self_test_overlay_lookup(
+    serial: String,
+    package: String,
+    resource: String,
+) -> Result<String, String> {
+    self_test::self_test_overlay_lookup(serial, package, resource).await
+}
+
+#[tauri::command]
+pub fn self_test_list() -> Result<Vec<SelfTestSummary>, SelfTestError> {
+    self_test::self_test_list()
+}
+
+#[tauri::command]
+pub fn self_test_get(id: String) -> Result<SelfTestRecord, SelfTestError> {
+    self_test::self_test_get(id)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn self_test_update_meta(
+    id: String,
+    note: String,
+    name: String,
+    test_type: String,
+    tags: Vec<String>,
+    model_code: String,
+    ota_version: String,
+    verdict: String,
+    patch_reference: String,
+    patch_valid_days: u32,
+    baseline_id: Option<String>,
+    evaluation_mode: Option<String>,
+) -> Result<SelfTestRecord, SelfTestError> {
+    self_test::self_test_update_meta(
+        id,
+        note,
+        name,
+        test_type,
+        tags,
+        model_code,
+        ota_version,
+        verdict,
+        patch_reference,
+        patch_valid_days,
+        baseline_id,
+        evaluation_mode,
+    )
+}
+
+#[tauri::command]
+pub fn self_test_rename(id: String, name: String) -> Result<SelfTestRecord, SelfTestError> {
+    self_test::self_test_rename(id, name)
+}
+
+#[tauri::command]
+pub fn self_test_recheck(
+    id: String,
+    baseline_id: Option<String>,
+) -> Result<SelfTestRecord, SelfTestError> {
+    self_test::self_test_recheck(id, baseline_id)
+}
+
+#[tauri::command]
+pub fn self_test_set_baseline_lock(
+    id: String,
+    locked: bool,
+) -> Result<SelfTestRecord, SelfTestError> {
+    self_test::self_test_set_baseline_lock(id, locked)
+}
+
+#[tauri::command]
+pub fn self_test_set_compliance_baseline(
+    id: String,
+    baseline_id: Option<String>,
+) -> Result<SelfTestRecord, SelfTestError> {
+    self_test::self_test_set_compliance_baseline(id, baseline_id)
+}
+
+#[tauri::command]
+pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
+    self_test::self_test_delete(id)
+}
+
+#[tauri::command]
+pub fn self_test_diff(left_id: String, right_id: String) -> Result<SelfTestDiff, SelfTestError> {
+    self_test::self_test_diff(left_id, right_id)
+}
+
+#[tauri::command]
+pub fn self_test_storage() -> Result<String, SelfTestError> {
+    self_test::self_test_storage()
+}
+
+#[tauri::command]
+pub fn self_test_review_plan(
+    id: String,
+    baseline_id: Option<String>,
+) -> Result<review::ReviewPlan, SelfTestError> {
+    self_test::self_test_review_plan(id, baseline_id)
+}
+
+#[tauri::command]
+pub fn self_test_review_status(
+    ids: Vec<String>,
+) -> Result<Vec<review::ReviewStatusSummary>, SelfTestError> {
+    self_test::self_test_review_status(ids)
+}
+
+#[tauri::command]
+pub fn self_test_review_save(
+    state: State<'_, PluginState>,
+    id: String,
+    baseline_id: Option<String>,
+    fingerprint: String,
+    reviewer: Option<String>,
+    decisions: BTreeMap<String, review::ReviewDecision>,
+    artifacts: Artifacts,
+) -> Result<SelfTestRecord, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_review_save(
+        id,
+        baseline_id,
+        fingerprint,
+        reviewer,
+        decisions,
+        artifacts,
+    );
+    emit_op(
+        &state,
+        "selftest.review_save",
+        started,
+        result.as_ref().err().map(|e| e.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
+}
+
+#[tauri::command]
+pub async fn self_test_backup_export<R: Runtime>(
+    app: AppHandle<R>,
+    locale: Option<String>,
+) -> Result<Option<BackupArchiveSummary>, SelfTestError> {
+    let zh = locale.as_deref() != Some("en");
+    let today = chrono::Utc::now().format("%Y%m%d").to_string();
+    let title = if zh {
+        "导出全部自测数据备份 (ZIP)"
+    } else {
+        "Export all self-test data (ZIP)"
+    };
+    let Some(path) = crate::dialog_util::save_file(&app, |dialog| {
+        dialog
+            .set_title(title)
+            .add_filter("ZIP", &["zip"])
+            .set_file_name(format!("self-test-backup-{today}.zip"))
+    })
+    .await
+    else {
+        return Ok(None);
+    };
+    let root = self_test::data_dir()?;
+    tokio::task::spawn_blocking(move || self_test::export_backup_zip(&root, &path).map(Some))
+        .await
+        .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn self_test_backup_import<R: Runtime>(
+    app: AppHandle<R>,
+    locale: Option<String>,
+    overwrite: Option<bool>,
+    path: Option<String>,
+) -> Result<Option<BackupArchiveSummary>, SelfTestError> {
+    let path = if let Some(raw) = path.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
+        let candidate = PathBuf::from(&raw);
+        let is_zip = candidate
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        if !is_zip || !candidate.is_file() {
+            return Err(SelfTestError::with_message(
+                "io_failed",
+                "Expected an existing .zip backup archive",
+            ));
+        }
+        candidate
+    } else {
+        let zh = locale.as_deref() != Some("en");
+        let title = if zh {
+            "导入自测数据备份 (ZIP)"
+        } else {
+            "Import self-test data backup (ZIP)"
+        };
+        let Some(picked) = crate::dialog_util::pick_file(&app, |dialog| {
+            dialog.set_title(title).add_filter("ZIP", &["zip"])
+        })
+        .await
+        else {
+            return Ok(None);
+        };
+        picked
+    };
+    let root = self_test::data_dir()?;
+    let overwrite = overwrite.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        self_test::import_backup_zip(&root, &path, overwrite).map(Some)
+    })
+    .await
+    .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn self_test_export_file<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+    id: String,
+    format: String,
+    locale: Option<String>,
+    encoding: Option<String>,
+    xlsx_options: Option<XlsxOptions>,
+    ids: Option<Vec<String>>,
+) -> Result<Option<String>, SelfTestError> {
+    let started = Instant::now();
+    let format_tag = format.clone();
+    let result =
+        export_file_inner(app, id, format, locale, encoding, xlsx_options, ids).await;
+    emit_op(
+        &state,
+        "selftest.export",
+        started,
+        result.as_ref().err().map(|e| e.code.as_str()),
+        serde_json::json!({ "format": format_tag }),
+    );
+    result
+}
+
+async fn export_file_inner<R: Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    format: String,
+    locale: Option<String>,
+    encoding: Option<String>,
+    xlsx_options: Option<XlsxOptions>,
+    ids: Option<Vec<String>>,
+) -> Result<Option<String>, SelfTestError> {
+    let zh = locale.as_deref() != Some("en");
+
+    if format == "csv" {
+        let summaries = if let Some(filter_ids) = ids.filter(|list| !list.is_empty()) {
+            let wanted: std::collections::HashSet<String> = filter_ids.into_iter().collect();
+            self_test::read_index()?
+                .into_iter()
+                .filter(|item| wanted.contains(&item.id))
+                .collect()
+        } else if id == "__all__" {
+            self_test::read_index()?
+        } else {
+            let rec = self_test::self_test_get(id)?;
+            vec![self_test::summary_of(&rec)]
+        };
+        let title = if zh {
+            "导出设备自测台账 (CSV)"
+        } else {
+            "Export self-test ledger (CSV)"
+        };
+        let Some(path) = crate::dialog_util::save_file(&app, |dialog| {
+            dialog
+                .set_title(title)
+                .add_filter("CSV", &["csv"])
+                .set_file_name("self-test-ledger.csv")
+        })
+        .await
+        else {
+            return Ok(None);
+        };
+        self_test::write_utf8_bom(&path, &self_test::render_csv_ledger(&summaries))?;
+        return Ok(Some(path.display().to_string()));
+    }
+
+    let rec = self_test::self_test_get(id)?;
+    let base_name = format!(
+        "self-test-{}-{}",
+        rec.fields
+            .get("model")
+            .map(String::as_str)
+            .unwrap_or("device")
+            .replace(' ', "_"),
+        rec.id
+    );
+
+    if format == "txt4" {
+        let title = if zh {
+            "选择 4 件套 txt 导出目录"
+        } else {
+            "Choose the folder for the 4 txt files"
+        };
+        let Some(dir) =
+            crate::dialog_util::pick_folder(&app, |dialog| dialog.set_title(title)).await
+        else {
+            return Ok(None);
+        };
+        self_test::write_txt4_bundle(&dir, &rec, encoding.as_deref().unwrap_or("bom"))?;
+        return Ok(Some(dir.display().to_string()));
+    }
+
+    let xlsx_options = xlsx_options.unwrap_or_default();
+    let (ext, title) = match format.as_str() {
+        "xlsx" => (
+            "xlsx",
+            if zh {
+                "导出 Excel 工作簿 (XLSX)"
+            } else {
+                "Export Excel workbook (XLSX)"
+            },
+        ),
+        "json" => (
+            "json",
+            if zh {
+                "导出结构化快照 (JSON)"
+            } else {
+                "Export JSON snapshot"
+            },
+        ),
+        _ => (
+            "md",
+            if zh {
+                "导出自测报告 (Markdown)"
+            } else {
+                "Export Markdown report"
+            },
+        ),
+    };
+
+    let file_name = if ext == "xlsx" {
+        self_test::xlsx_file_name(&base_name, &rec, &xlsx_options.filename)
+    } else {
+        format!("{base_name}.{ext}")
+    };
+    let Some(path) = crate::dialog_util::save_file(&app, |dialog| {
+        dialog
+            .set_title(title)
+            .add_filter(ext.to_uppercase(), &[ext])
+            .set_file_name(file_name)
+    })
+    .await
+    else {
+        return Ok(None);
+    };
+    if ext == "xlsx" {
+        self_test::write_xlsx_report(&path, &rec, zh, &xlsx_options)?;
+    } else {
+        let content = if ext == "json" {
+            serde_json::to_string_pretty(&rec).map_err(|_| SelfTestError::new("export_failed"))?
+        } else {
+            self_test::render_markdown_report(&rec, zh)
+        };
+        self_test::write_atomic(&path, content.as_bytes())
+            .map_err(|_| SelfTestError::new("export_failed"))?;
+    }
+    Ok(Some(path.display().to_string()))
+}

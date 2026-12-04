@@ -1,13 +1,13 @@
 import { useState } from "react";
-import {
-  selfTestUpdateMeta,
-  type SelfTestRecord,
-  type SelfTestSummary,
-  type SelfTestVerdict,
-  type TestType,
+import type {
+  SelfTestRecord,
+  SelfTestSummary,
+  SelfTestVerdict,
+  TestType,
 } from "@/api/self_test";
 import { localDate } from "@/selftest/date";
 import { errorText } from "@/selftest/errors";
+import { useSelfTestClient } from "@/selftest/host-context";
 
 function splitTags(value: string): string[] {
   return value
@@ -33,6 +33,7 @@ export function useRecordMetaEditor({
   onError: (msg: string) => void;
   onSavedToast: () => void;
 }) {
+  const client = useSelfTestClient();
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [editName, setEditName] = useState("");
@@ -80,7 +81,7 @@ export function useRecordMetaEditor({
     setSavingMeta(true);
     onError("");
     try {
-      const updated = await selfTestUpdateMeta({
+      const updated = await client.updateMeta({
         id: detail.id,
         note: editNote,
         name: editName,
@@ -128,7 +129,7 @@ export function useRecordMetaEditor({
     if (!detail || savingMeta || detail.verdict === verdict) return;
     onError("");
     try {
-      const updated = await selfTestUpdateMeta({
+      const updated = await client.updateMeta({
         id: detail.id,
         note: detail.note,
         name: detail.name,
@@ -159,7 +160,7 @@ export function useRecordMetaEditor({
   ) => {
     onError("");
     try {
-      const updated = await selfTestUpdateMeta({
+      const updated = await client.updateMeta({
         id: rec.id,
         note: rec.note,
         name: rec.name,

@@ -7,6 +7,8 @@ description = "Standalone Android device self-test collector extracted from Maon
 default-run = "spm-selftest"
 
 [workspace]
+members = [".", "crates/spm-selftest-core", "crates/tauri-plugin-spm-selftest"]
+resolver = "3"
 
 [features]
 default = ["custom-protocol"]
@@ -16,6 +18,8 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2.5.5", features = [] }
 
 [dependencies]
+spm-selftest-core = { path = "crates/spm-selftest-core", version = "0.1.57" }
+tauri-plugin-spm-selftest = { path = "crates/tauri-plugin-spm-selftest", version = "0.1.57" }
 clap = { version = "4", features = ["derive"] }
 encoding_rs = "0.8"
 rust_xlsxwriter = "0.104"

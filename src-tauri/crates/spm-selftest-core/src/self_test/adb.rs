@@ -1,7 +1,46 @@
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use super::*;
+
+pub type AdbResolverFn = Arc<dyn Fn(Option<&str>) -> Option<PathBuf> + Send + Sync>;
+
+static ADB_RESOLVER: OnceLock<RwLock<Option<AdbResolverFn>>> = OnceLock::new();
+
+fn adb_resolver_slot() -> &'static RwLock<Option<AdbResolverFn>> {
+    ADB_RESOLVER.get_or_init(|| RwLock::new(None))
+}
+
+pub fn set_adb_resolver(resolver: AdbResolverFn) {
+    if let Ok(mut guard) = adb_resolver_slot().write() {
+        *guard = Some(resolver);
+    }
+}
+
+pub fn clear_adb_resolver() {
+    if let Ok(mut guard) = adb_resolver_slot().write() {
+        *guard = None;
+    }
+}
+
+pub fn resolve_adb(custom: Option<&str>) -> Option<PathBuf> {
+    if let Ok(guard) = adb_resolver_slot().read()
+        && let Some(resolver) = guard.as_ref()
+    {
+        return resolver(custom);
+    }
+    resolve_adb_path(custom)
+}
+
+pub fn is_token(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
 
 pub fn resolve_adb_path(custom: Option<&str>) -> Option<PathBuf> {
     if let Some(raw) = custom.map(str::trim).filter(|s| !s.is_empty()) {

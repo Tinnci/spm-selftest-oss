@@ -88,7 +88,9 @@ fn rebuild_index(root_dir: &Path) -> Result<(), SelfTestError> {
     summaries.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
     let payload = serde_json::to_vec_pretty(&summaries)
         .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
-    write_atomic(&root_dir.join("index.json"), &payload)
+    super::with_index_lock(root_dir, || {
+        write_atomic(&root_dir.join("index.json"), &payload)
+    })
 }
 
 fn write_zip_entries(

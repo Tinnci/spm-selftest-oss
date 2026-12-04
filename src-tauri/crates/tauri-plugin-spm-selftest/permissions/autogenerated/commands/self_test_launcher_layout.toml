@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-self-test-launcher-layout"
+description = "Enables the self_test_launcher_layout command without any pre-configured scope."
+commands.allow = ["self_test_launcher_layout"]
+
+[[permission]]
+identifier = "deny-self-test-launcher-layout"
+description = "Denies the self_test_launcher_layout command without any pre-configured scope."
+commands.deny = ["self_test_launcher_layout"]

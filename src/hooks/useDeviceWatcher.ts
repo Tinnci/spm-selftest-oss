@@ -1,13 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
+import type { DeviceTopologyEvent } from "@/api/self_test";
 import { desktop } from "@/api/transport";
 
-export interface DeviceTopologyEvent {
-  comPorts: number[];
-  adbDevices: string[];
-  fastbootSerials: string[];
-  timestampMs: number;
-}
+export type { DeviceTopologyEvent };
 
 export interface UseDeviceWatcherOptions {
   enabled: boolean;
@@ -15,6 +11,9 @@ export interface UseDeviceWatcherOptions {
   onChange: () => void | Promise<void>;
   fallbackIntervalMs?: number;
   debounceMs?: number;
+  listenDeviceTopology?: (
+    cb: (event: DeviceTopologyEvent) => void,
+  ) => Promise<() => void>;
 }
 
 export interface UseDeviceWatcherResult {
@@ -35,6 +34,7 @@ export function useDeviceWatcher({
   onChange,
   fallbackIntervalMs = 5000,
   debounceMs = 250,
+  listenDeviceTopology,
 }: UseDeviceWatcherOptions): UseDeviceWatcherResult {
   const [watching, setWatching] = useState(false);
   const [lastEventAt, setLastEventAt] = useState<number | null>(null);
@@ -101,17 +101,27 @@ export function useDeviceWatcher({
       }
     };
 
-    if (desktop()) {
-      void listen<DeviceTopologyEvent>("device-topology-changed", (event) => {
-        if (cancelled) return;
-        setLastEventAt(event.payload?.timestampMs ?? Date.now());
-        if (pausedRef.current) return;
-        if (document.visibilityState !== "visible") {
-          missedWhileHiddenRef.current = true;
-          return;
-        }
-        triggerDebounced();
-      })
+    const handleTopologyEvent = (payload?: DeviceTopologyEvent) => {
+      if (cancelled) return;
+      setLastEventAt(payload?.timestampMs ?? Date.now());
+      if (pausedRef.current) return;
+      if (document.visibilityState !== "visible") {
+        missedWhileHiddenRef.current = true;
+        return;
+      }
+      triggerDebounced();
+    };
+
+    const subscribe = listenDeviceTopology
+      ? listenDeviceTopology((payload) => handleTopologyEvent(payload))
+      : desktop()
+        ? listen<DeviceTopologyEvent>("device-topology-changed", (event) => {
+            handleTopologyEvent(event.payload);
+          })
+        : null;
+
+    if (subscribe) {
+      void subscribe
         .then((stop) => {
           if (cancelled) {
             safeUnlisten(stop);
@@ -147,7 +157,7 @@ export function useDeviceWatcher({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       safeUnlisten(unlisten);
     };
-  }, [enabled]);
+  }, [enabled, listenDeviceTopology]);
 
   useEffect(() => {
     if (!enabled || paused || effectiveFallbackIntervalMs <= 0) return;

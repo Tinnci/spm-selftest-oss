@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-self-test-backup-import"
+description = "Enables the self_test_backup_import command without any pre-configured scope."
+commands.allow = ["self_test_backup_import"]
+
+[[permission]]
+identifier = "deny-self-test-backup-import"
+description = "Denies the self_test_backup_import command without any pre-configured scope."
+commands.deny = ["self_test_backup_import"]

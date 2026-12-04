@@ -1,13 +1,8 @@
 import { useEffect, useState } from "react";
-import {
-  selfTestRun,
-  type AdbDevice,
-  type SelfTestRecord,
-  type TestType,
-} from "@/api/self_test";
-import { desktop } from "@/api/transport";
+import type { AdbDevice, SelfTestRecord, TestType } from "@/api/self_test";
 import { localDate } from "@/selftest/date";
 import { errorText } from "@/selftest/errors";
+import { useSelfTestHost } from "@/selftest/host-context";
 import { useAdbEnv } from "./useAdbEnv";
 
 export function useSelfTestCollection({
@@ -23,6 +18,7 @@ export function useSelfTestCollection({
   onCaptured: (record: SelfTestRecord, fromDialog: boolean) => Promise<void>;
   onDeviceConnected?: (device: AdbDevice) => void;
 }) {
+  const { client, transport } = useSelfTestHost();
   const [open, setOpen] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [error, setError] = useState("");
@@ -44,7 +40,7 @@ export function useSelfTestCollection({
   const busy = collecting || adb.scanning || adb.adbBusy || adb.waiting;
 
   useEffect(() => {
-    if (desktop()) void adb.scanEnv("");
+    if (transport.isDesktop()) void adb.scanEnv("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -53,7 +49,7 @@ export function useSelfTestCollection({
     setCollecting(true);
     setError("");
     try {
-      const record = await selfTestRun({
+      const record = await client.run({
         ...draft,
         adbPath: adb.adbPath,
         serial: adb.serial,

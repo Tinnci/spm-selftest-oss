@@ -1,0 +1,21 @@
+[package]
+name = "spm-selftest-core"
+version = "0.1.57"
+edition = "2024"
+license = "Apache-2.0"
+description = "Pure Rust core for SPM Android device self-test collection, checks, review, diff, storage, and export"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+encoding_rs = "0.8"
+quick-xml = "0.42"
+regex = "1"
+rust_xlsxwriter = "0.104"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["io-util", "process", "time", "sync", "rt", "macros"] }
+zip = { version = "9.8", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

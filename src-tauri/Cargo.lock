@@ -4002,16 +4002,35 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "spm-selftest-core",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-process",
+ "tauri-plugin-spm-selftest",
  "tauri-plugin-updater",
  "tokio",
  "webview2-com",
  "windows",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
+name = "spm-selftest-core"
+version = "0.1.57"
+dependencies = [
+ "chrono",
+ "encoding_rs",
+ "quick-xml 0.42.0",
+ "regex",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tokio",
  "windows-sys 0.61.2",
  "zip",
 ]
@@ -4471,6 +4490,20 @@ checksum = "74ae3d8549ae564c0397377373e262f340908eb23a5b9fbe03f2a00007dc0038"
 dependencies = [
  "tauri",
  "tauri-plugin",
+]
+
+[[package]]
+name = "tauri-plugin-spm-selftest"
+version = "0.1.57"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "spm-selftest-core",
+ "tauri",
+ "tauri-plugin",
+ "tauri-plugin-dialog",
+ "tokio",
 ]
 
 [[package]]

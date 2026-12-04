@@ -10,6 +10,7 @@ export default [
   {
     ignores: [
       "dist/",
+      "packages/*/dist/",
       "node_modules/",
       "src-tauri/target/",
       "src-tauri/gen/",

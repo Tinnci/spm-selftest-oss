@@ -659,7 +659,7 @@ pub async fn lookup_overlay_resource(
     resource: &str,
 ) -> Result<String, String> {
     let serial = serial.trim();
-    if serial.is_empty() || !crate::device_probe::is_token(serial) {
+    if serial.is_empty() || !super::is_token(serial) {
         return Err("Invalid ADB serial.".into());
     }
     let (pkg, full_spec) = normalize_overlay_lookup_args(package, resource)?;

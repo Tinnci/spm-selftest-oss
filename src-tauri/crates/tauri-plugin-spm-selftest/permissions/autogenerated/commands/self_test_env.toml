@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-self-test-env"
+description = "Enables the self_test_env command without any pre-configured scope."
+commands.allow = ["self_test_env"]
+
+[[permission]]
+identifier = "deny-self-test-env"
+description = "Denies the self_test_env command without any pre-configured scope."
+commands.deny = ["self_test_env"]
