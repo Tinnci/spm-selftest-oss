@@ -181,6 +181,19 @@ function AppShell() {
       .catch(() => {});
   }, []);
 
+  const uiReadyLoggedRef = useRef(false);
+  useEffect(() => {
+    if (uiReadyLoggedRef.current || !version) return;
+    const settled =
+      !update.enabled ||
+      update.checkState !== null ||
+      update.status === "current" ||
+      update.status === "checkFailed";
+    if (!settled) return;
+    uiReadyLoggedRef.current = true;
+    void appendAppLog("INFO", "app", "ui_ready");
+  }, [version, update.enabled, update.checkState, update.status]);
+
   const chooseTheme = useCallback((theme: Theme) => {
     setTheme(theme);
     setCurrentTheme(theme);

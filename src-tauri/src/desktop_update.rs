@@ -837,6 +837,10 @@ fn portable_target_name() -> &'static str {
     }
 }
 
+fn smoke_test_enabled() -> bool {
+    std::env::var("SPM_SELFTEST_SMOKE_TEST").is_ok_and(|value| value == "1")
+}
+
 #[tauri::command]
 pub async fn check_desktop_update(
     webview: Webview,
@@ -849,6 +853,29 @@ pub async fn check_desktop_update(
     }
     let endpoint =
         Url::parse(resolved_channel.manifest_url()).map_err(|error| error.to_string())?;
+
+    if smoke_test_enabled() {
+        ensure_tls_provider();
+        let _client = http_client(Client::builder())
+            .timeout(CHECK_TIMEOUT)
+            .build()
+            .map_err(|error| error.to_string())?;
+        let updater = webview
+            .updater_builder()
+            .endpoints(vec![endpoint])
+            .map_err(|error| error.to_string())?
+            .configure_client(http_client)
+            .build()
+            .map_err(|error| error.to_string())?;
+        let synthetic_manifest = serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "notes": "",
+            "pub_date": "2026-01-01T00:00:00Z",
+            "platforms": {}
+        });
+        let _ = updater.restore_update(synthetic_manifest);
+        return Ok(empty_check_result(resolved_channel));
+    }
 
     if let Ok(root) = updates_root_dir() {
         cleanup_old_staged_updates(&root, env!("CARGO_PKG_VERSION"));
@@ -1296,6 +1323,17 @@ mod tests {
         ensure_tls_provider();
         assert!(
             http_client(Client::builder())
+                .timeout(CHECK_TIMEOUT)
+                .build()
+                .is_ok()
+        );
+        let mirror = Mirror {
+            host: "ghproxy.net".to_owned(),
+            addresses: vec!["1.1.1.1:443".parse().unwrap()],
+        };
+        assert!(
+            mirror
+                .configure(Client::builder())
                 .timeout(CHECK_TIMEOUT)
                 .build()
                 .is_ok()

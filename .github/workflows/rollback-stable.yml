@@ -1,0 +1,47 @@
+name: Rollback Stable Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bad_tag:
+        description: "Broken stable release tag to demote (e.g. v0.1.55)"
+        required: true
+        type: string
+      restore_tag:
+        description: "Previous good stable release tag to restore as Latest (e.g. v0.1.54)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  rollback:
+    name: Demote bad release and restore Latest pointer
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate releases and switch Latest pointer
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          BAD_TAG: ${{ inputs.bad_tag }}
+          RESTORE_TAG: ${{ inputs.restore_tag }}
+        run: |
+          if [ "$BAD_TAG" = "$RESTORE_TAG" ]; then
+            echo "::error::bad_tag and restore_tag must be different."
+            exit 1
+          fi
+          gh release view "$BAD_TAG" >/dev/null
+          gh release view "$RESTORE_TAG" >/dev/null
+          gh release edit "$BAD_TAG" --prerelease --latest=false
+          gh release edit "$RESTORE_TAG" --prerelease=false --latest
+
+          work_dir="$(mktemp -d)"
+          if gh release download dev-latest --pattern 'latest.json' --dir "$work_dir/dev" >/dev/null 2>&1; then
+            dev_ver="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version ?? ""' "$work_dir/dev/latest.json" 2>/dev/null || true)"
+            if [ "$dev_ver" = "${BAD_TAG#v}" ]; then
+              if gh release download "$RESTORE_TAG" --pattern 'latest.json' --dir "$work_dir/restore" >/dev/null 2>&1; then
+                gh release upload dev-latest "$work_dir/restore/latest.json" --clobber
+              fi
+            fi
+          fi

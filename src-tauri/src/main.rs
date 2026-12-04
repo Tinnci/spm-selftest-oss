@@ -9,12 +9,69 @@ mod flashing;
 mod vendor_flash;
 
 use spm_selftest::{app_log, self_test};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use tauri::Manager;
 
+fn smoke_test_enabled() -> bool {
+    std::env::var("SPM_SELFTEST_SMOKE_TEST").is_ok_and(|value| value == "1")
+}
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let payload = info
+            .payload()
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("unknown panic");
+        let thread_name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_owned();
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let line = format!(
+            "version={} thread={} location={} message={}",
+            env!("CARGO_PKG_VERSION"),
+            thread_name,
+            location,
+            payload
+        );
+        eprintln!("ERROR [panic] {line}");
+        if let Ok(path) = app_log::app_log_file_path()
+            && app_log::append_log_to(&path, "ERROR", "panic", &line).is_err()
+        {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = writeln!(file, "ERROR [panic] {line}");
+                let _ = file.flush();
+            }
+        }
+    }));
+}
+
 #[tauri::command]
-fn app_log_append(level: String, scope: String, message: String) -> Result<(), String> {
+fn app_log_append(
+    app: tauri::AppHandle,
+    level: String,
+    scope: String,
+    message: String,
+) -> Result<(), String> {
     let path = app_log::app_log_file_path()?;
-    app_log::append_log_to(&path, &level, &scope, &message)
+    let result = app_log::append_log_to(&path, &level, &scope, &message);
+    if smoke_test_enabled() && scope == "app" && message.starts_with("ui_ready") {
+        let _ = app_log::append_log_to(&path, "INFO", "smoke", "passed");
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            app.exit(0);
+        });
+    }
+    result
 }
 
 #[tauri::command]
@@ -233,6 +290,7 @@ fn log_job_memory(stage: &str) {
 }
 
 fn main() {
+    install_panic_hook();
     desktop_update::ensure_tls_provider();
     attach_process_job_object();
     app_log::log_event(
@@ -266,6 +324,14 @@ fn main() {
                 });
             }
             device_watcher::start(app.handle().clone());
+            if smoke_test_enabled() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(25));
+                    app_log::log_event("ERROR", "smoke", "timeout waiting for ui_ready");
+                    handle.exit(2);
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

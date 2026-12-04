@@ -590,6 +590,13 @@ test("dual-channel workflows keep dev, promote-stable, and dev-latest pointer wi
   assert.match(release, /gh release upload dev-latest/);
   assert.match(release, /generate-release-notes\.mjs/);
   assert.match(release, /--promoted-from/);
+  assert.match(release, /smoke-test-runner\.mjs/);
+  assert.match(ci, /ci-frontend-dist/);
+  assert.match(ci, /smoke-test-runner\.mjs/);
+
+  const rollback = readWorkflow("rollback-stable.yml");
+  assert.match(rollback, /bad_tag:/);
+  assert.match(rollback, /restore_tag:/);
 });
 
 test("release notes generator filters release noise and prepare-update-manifest embeds metadata", async (t) => {

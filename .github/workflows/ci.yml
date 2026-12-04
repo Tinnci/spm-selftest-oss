@@ -66,10 +66,16 @@ jobs:
       - run: npm run format:check
       - run: npm run build
       - run: npm test
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-frontend-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
 
   native:
     name: Native checks and build (${{ matrix.os }})
-    needs: changes
+    needs: [changes, frontend]
     if: ${{ needs.changes.outputs.native == 'true' }}
     strategy:
       fail-fast: false
@@ -85,15 +91,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Prepare frontend dist placeholder
-        shell: bash
-        run: mkdir -p dist && printf '' > dist/index.html
+      - uses: actions/download-artifact@v8
+        with:
+          name: ci-frontend-dist
+          path: dist/
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
 
       - name: Install Tauri system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb
 
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -117,6 +128,16 @@ jobs:
 
       - name: Build desktop and CLI
         run: cargo build --locked --manifest-path src-tauri/Cargo.toml --bins
+
+      - name: Desktop startup smoke test
+        run: node scripts/smoke-test-runner.mjs --bin "src-tauri/target/debug/spm-selftest${{ matrix.extension }}" --cli "src-tauri/target/debug/spm-selftest-cli${{ matrix.extension }}" --log-out "smoke-app-${{ matrix.os }}.log"
+
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-app-log-${{ matrix.os }}
+          path: smoke-app-${{ matrix.os }}.log
+          if-no-files-found: ignore
 
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
