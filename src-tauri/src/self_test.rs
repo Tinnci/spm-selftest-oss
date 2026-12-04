@@ -384,7 +384,18 @@ pub async fn self_test_adb_restart(adb_path: Option<String>) -> SelfTestEnv {
         };
     };
     let _ = run_adb(&adb, &["kill-server"]).await;
-    let _ = run_adb(&adb, &["start-server"]).await;
+    let adb_for_start = adb.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(&adb_for_start);
+        cmd.arg("start-server")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Ok((mut child, _)) = crate::cmd_util::spawn_detached_console(&mut cmd) {
+            let _ = child.wait();
+        }
+    })
+    .await;
     self_test_env(adb_path).await
 }
 

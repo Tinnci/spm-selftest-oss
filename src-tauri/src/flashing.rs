@@ -61,9 +61,9 @@ pub fn flash_tools(app: AppHandle) -> FlashTools {
 #[tauri::command]
 pub fn launch_flash_vendor(app: AppHandle, vendor: String) -> Result<(), String> {
     let path = vendor_tool(&app, &vendor).ok_or("Vendor flasher was not found on the desktop.")?;
-    std::process::Command::new(&path)
-        .current_dir(path.parent().ok_or("Missing vendor tool directory.")?)
-        .spawn()
+    let mut cmd = std::process::Command::new(&path);
+    cmd.current_dir(path.parent().ok_or("Missing vendor tool directory.")?);
+    spm_selftest::cmd_util::spawn_detached_gui(&mut cmd)
         .map(|_| ())
         .map_err(|err| err.to_string())
 }

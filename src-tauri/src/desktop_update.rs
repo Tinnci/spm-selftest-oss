@@ -531,6 +531,121 @@ fn replace_portable_exe(exe_path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateHandoffMarker {
+    from_version: String,
+    target_version: String,
+    mode: String,
+    installer_path: String,
+    launched_at: String,
+    pid: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum HandoffOutcome {
+    None,
+    Completed,
+    Incomplete,
+    Invalid,
+}
+
+#[cfg(any(windows, test))]
+fn handoff_marker_path(root: &Path) -> PathBuf {
+    root.join("pending-update.json")
+}
+
+#[cfg(any(windows, test))]
+fn write_handoff_marker(root: &Path, marker: &UpdateHandoffMarker) -> Result<(), String> {
+    fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let dest = handoff_marker_path(root);
+    let tmp = root.join(format!(".pending-update.json.tmp-{}", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(marker).map_err(|error| error.to_string())?;
+    {
+        let mut file = File::create(&tmp).map_err(|error| error.to_string())?;
+        if let Err(error) = file.write_all(&bytes) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error.to_string());
+        }
+        if let Err(error) = file.sync_all() {
+            let _ = fs::remove_file(&tmp);
+            return Err(error.to_string());
+        }
+    }
+    #[cfg(windows)]
+    if dest.exists() {
+        let _ = fs::remove_file(&dest);
+    }
+    fs::rename(&tmp, &dest).map_err(|error| {
+        let _ = fs::remove_file(&tmp);
+        error.to_string()
+    })
+}
+
+fn reconcile_handoff_marker(root: &Path, current_version: &str) -> HandoffOutcome {
+    let marker_path = root.join("pending-update.json");
+    if !marker_path.is_file() {
+        return HandoffOutcome::None;
+    }
+    let Ok(bytes) = fs::read(&marker_path) else {
+        let _ = fs::remove_file(&marker_path);
+        return HandoffOutcome::Invalid;
+    };
+    let Ok(marker) = serde_json::from_slice::<UpdateHandoffMarker>(&bytes) else {
+        spm_selftest::app_log::log_event("WARN", "update", "handoff_marker_invalid");
+        let _ = fs::remove_file(&marker_path);
+        return HandoffOutcome::Invalid;
+    };
+    let completed = match (
+        Version::parse(current_version.trim()),
+        Version::parse(marker.target_version.trim()),
+    ) {
+        (Ok(cur), Ok(target)) => cur >= target,
+        _ => current_version.trim() == marker.target_version.trim(),
+    };
+    let _ = fs::remove_file(&marker_path);
+    if completed {
+        spm_selftest::app_log::log_event(
+            "INFO",
+            "update",
+            &format!(
+                "completed from={} to={} target={} mode={} launched_at={}",
+                marker.from_version,
+                current_version,
+                marker.target_version,
+                marker.mode,
+                marker.launched_at
+            ),
+        );
+        cleanup_old_staged_updates(root, current_version);
+        HandoffOutcome::Completed
+    } else {
+        let staged_exists = Path::new(&marker.installer_path).is_file();
+        spm_selftest::app_log::log_event(
+            "WARN",
+            "update",
+            &format!(
+                "handoff_incomplete from={} target={} current={} mode={} pid={} installer_path={} launched_at={} staged_exists={}",
+                marker.from_version,
+                marker.target_version,
+                current_version,
+                marker.mode,
+                marker.pid,
+                marker.installer_path,
+                marker.launched_at,
+                staged_exists
+            ),
+        );
+        HandoffOutcome::Incomplete
+    }
+}
+
+pub fn verify_pending_update_handoff() {
+    if let Ok(root) = updates_root_dir() {
+        let _ = reconcile_handoff_marker(&root, env!("CARGO_PKG_VERSION"));
+    }
+}
+
 fn cleanup_old_staged_updates(root: &Path, current_version: &str) {
     let Ok(current) = Version::parse(current_version.trim()) else {
         return;
@@ -1023,12 +1138,58 @@ pub async fn install_desktop_update(
             .map_err(|error| error.to_string())??;
 
             let (result_path, swapped) = result;
-            let launched = if swapped {
+            let result_path_str = result_path.display().to_string();
+            let mut launched = false;
+            let mut broke_away = true;
+            if swapped {
                 emit_progress(&webview, "launching", 0, None);
-                Command::new(&result_path).spawn().is_ok()
-            } else {
-                false
-            };
+                let mut cmd = Command::new(&result_path);
+                match spm_selftest::cmd_util::spawn_detached_gui(&mut cmd) {
+                    Ok((child, detached)) => {
+                        launched = true;
+                        broke_away = detached;
+                        let pid = child.id();
+                        spm_selftest::app_log::log_event(
+                            "INFO",
+                            "update",
+                            &format!(
+                                "handoff_launched from={} target={} mode=portable pid={} broke_away={} path={}",
+                                env!("CARGO_PKG_VERSION"),
+                                pending.update.version,
+                                pid,
+                                detached,
+                                result_path_str
+                            ),
+                        );
+                        if let Ok(updates_root) = updates_root_dir() {
+                            let marker = UpdateHandoffMarker {
+                                from_version: env!("CARGO_PKG_VERSION").to_owned(),
+                                target_version: pending.update.version.clone(),
+                                mode: "portable".to_owned(),
+                                installer_path: result_path_str.clone(),
+                                launched_at: chrono::Utc::now().to_rfc3339(),
+                                pid,
+                            };
+                            if let Err(err) = write_handoff_marker(&updates_root, &marker) {
+                                spm_selftest::app_log::log_event(
+                                    "WARN",
+                                    "update",
+                                    &format!("handoff_marker_write_failed error={err}"),
+                                );
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        spm_selftest::app_log::log_event(
+                            "ERROR",
+                            "update",
+                            &format!(
+                                "handoff_spawn_failed mode=portable path={result_path_str} error={err}"
+                            ),
+                        );
+                    }
+                }
+            }
             webview
                 .resources_table()
                 .close(id)
@@ -1037,17 +1198,26 @@ pub async fn install_desktop_update(
                 let app = webview.app_handle().clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(200)).await;
+                    if !broke_away {
+                        let disarmed = crate::disarm_process_job_kill_on_close();
+                        spm_selftest::app_log::log_event(
+                            "WARN",
+                            "update",
+                            &format!("breakaway_denied_disarmed_job={disarmed}"),
+                        );
+                    }
                     app.exit(0);
                 });
             }
             return Ok(InstallOutcome {
                 mode: "portable".to_owned(),
-                installer_path: Some(result_path.display().to_string()),
+                installer_path: Some(result_path_str),
                 launched,
             });
         }
 
         let root = updates_root_dir()?;
+        let target_version = version.clone();
         let installer_path =
             tokio::task::spawn_blocking(move || stage_installer_bytes(&root, &version, &bytes))
                 .await
@@ -1058,7 +1228,51 @@ pub async fn install_desktop_update(
         if !pending.portable {
             command.args(["/P", "/UPDATE", "/R"]);
         }
-        let launched = command.spawn().is_ok();
+        let mut launched = false;
+        let mut broke_away = true;
+        match spm_selftest::cmd_util::spawn_detached_gui(&mut command) {
+            Ok((child, detached)) => {
+                launched = true;
+                broke_away = detached;
+                let pid = child.id();
+                spm_selftest::app_log::log_event(
+                    "INFO",
+                    "update",
+                    &format!(
+                        "handoff_launched from={} target={} mode=installer pid={} broke_away={} path={}",
+                        env!("CARGO_PKG_VERSION"),
+                        target_version,
+                        pid,
+                        detached,
+                        path_string
+                    ),
+                );
+                if let Ok(updates_root) = updates_root_dir() {
+                    let marker = UpdateHandoffMarker {
+                        from_version: env!("CARGO_PKG_VERSION").to_owned(),
+                        target_version,
+                        mode: "installer".to_owned(),
+                        installer_path: path_string.clone(),
+                        launched_at: chrono::Utc::now().to_rfc3339(),
+                        pid,
+                    };
+                    if let Err(err) = write_handoff_marker(&updates_root, &marker) {
+                        spm_selftest::app_log::log_event(
+                            "WARN",
+                            "update",
+                            &format!("handoff_marker_write_failed error={err}"),
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                spm_selftest::app_log::log_event(
+                    "ERROR",
+                    "update",
+                    &format!("handoff_spawn_failed mode=installer path={path_string} error={err}"),
+                );
+            }
+        }
         webview
             .resources_table()
             .close(id)
@@ -1067,6 +1281,14 @@ pub async fn install_desktop_update(
             let app = webview.app_handle().clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(250)).await;
+                if !broke_away {
+                    let disarmed = crate::disarm_process_job_kill_on_close();
+                    spm_selftest::app_log::log_event(
+                        "WARN",
+                        "update",
+                        &format!("breakaway_denied_disarmed_job={disarmed}"),
+                    );
+                }
                 app.exit(0);
             });
         }
@@ -1338,5 +1560,51 @@ mod tests {
                 .build()
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn reconciles_update_handoff_markers_across_outcomes() {
+        let root = std::env::temp_dir().join(format!("spm_handoff_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(
+            reconcile_handoff_marker(&root, "0.1.56"),
+            HandoffOutcome::None
+        );
+
+        let staged = stage_installer_bytes(&root, "0.1.57", b"MZ-setup").unwrap();
+        let marker = UpdateHandoffMarker {
+            from_version: "0.1.56".to_owned(),
+            target_version: "0.1.57".to_owned(),
+            mode: "installer".to_owned(),
+            installer_path: staged.display().to_string(),
+            launched_at: "2026-12-04T03:00:00Z".to_owned(),
+            pid: 4242,
+        };
+        write_handoff_marker(&root, &marker).unwrap();
+        assert_eq!(
+            reconcile_handoff_marker(&root, "0.1.56"),
+            HandoffOutcome::Incomplete
+        );
+        assert!(!handoff_marker_path(&root).exists());
+        assert!(staged.is_file());
+
+        write_handoff_marker(&root, &marker).unwrap();
+        assert_eq!(
+            reconcile_handoff_marker(&root, "0.1.57"),
+            HandoffOutcome::Completed
+        );
+        assert!(!handoff_marker_path(&root).exists());
+        assert!(!staged.exists());
+
+        fs::create_dir_all(&root).unwrap();
+        fs::write(handoff_marker_path(&root), b"{not-json").unwrap();
+        assert_eq!(
+            reconcile_handoff_marker(&root, "0.1.57"),
+            HandoffOutcome::Invalid
+        );
+        assert!(!handoff_marker_path(&root).exists());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

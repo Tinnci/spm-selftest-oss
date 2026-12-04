@@ -1,6 +1,10 @@
 ﻿!macro NSIS_HOOK_POSTINSTALL
   IfFileExists "$INSTDIR\skills\spm-selftest-cli\SKILL.md" 0 spm_agent_done
   IfSilent spm_agent_silent
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Goto spm_agent_silent
+  ${EndIf}
   StrCmp $LANGUAGE 2052 spm_agent_prompt_zh
   MessageBox MB_YESNO|MB_ICONQUESTION "Install spm-selftest-cli to your user PATH ($INSTDIR\bin) and install the AI agent skill to $PROFILE\.agents\skills\spm-selftest-cli?$\r$\n$\r$\nThis lets AI assistants run diagnostics, self-tests, and safe dry-run firmware checks directly." IDYES spm_agent_install IDNO spm_agent_done
 spm_agent_prompt_zh:

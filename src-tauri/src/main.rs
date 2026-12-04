@@ -120,6 +120,7 @@ mod process_job {
     const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS: u32 = 1;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
 
     #[repr(C)]
     #[derive(Default)]
@@ -188,6 +189,7 @@ mod process_job {
         ) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn GetCurrentProcess() -> *mut c_void;
+        fn GetLastError() -> u32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
@@ -197,10 +199,16 @@ mod process_job {
         let _ = JOB_HANDLE.get_or_init(|| unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
             if job.is_null() {
+                crate::app_log::log_event(
+                    "WARN",
+                    "app",
+                    &format!("process_job_create_failed err={}", GetLastError()),
+                );
                 return 0;
             }
             let mut info = JobObjectExtendedLimitInformation::default();
-            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            info.basic_limit_information.limit_flags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
             let configured = SetInformationJobObject(
                 job,
                 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
@@ -208,16 +216,45 @@ mod process_job {
                 std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
             );
             if configured == 0 {
+                crate::app_log::log_event(
+                    "WARN",
+                    "app",
+                    &format!("process_job_configure_failed err={}", GetLastError()),
+                );
                 CloseHandle(job);
                 return 0;
             }
             let assigned = AssignProcessToJobObject(job, GetCurrentProcess());
             if assigned == 0 {
+                crate::app_log::log_event(
+                    "WARN",
+                    "app",
+                    &format!("process_job_assign_failed err={}", GetLastError()),
+                );
                 CloseHandle(job);
                 return 0;
             }
             job as usize
         });
+    }
+
+    pub fn disarm_kill_on_close() -> bool {
+        let Some(&raw) = JOB_HANDLE.get() else {
+            return false;
+        };
+        if raw == 0 {
+            return false;
+        }
+        let job = raw as *mut c_void;
+        unsafe {
+            let info = JobObjectExtendedLimitInformation::default();
+            SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&raw const info).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            ) != 0
+        }
     }
 
     pub fn peak_memory_mb() -> Option<(u64, u32)> {
@@ -277,6 +314,16 @@ pub fn job_peak_memory_mb() -> Option<(u64, u32)> {
     None
 }
 
+#[cfg(windows)]
+pub fn disarm_process_job_kill_on_close() -> bool {
+    process_job::disarm_kill_on_close()
+}
+
+#[cfg(not(windows))]
+pub fn disarm_process_job_kill_on_close() -> bool {
+    false
+}
+
 fn log_job_memory(stage: &str) {
     if let Some((peak_mb, total_processes)) = job_peak_memory_mb() {
         app_log::log_event(
@@ -304,6 +351,7 @@ fn main() {
         ),
     );
     log_job_memory("startup");
+    desktop_update::verify_pending_update_handoff();
     desktop_update::cleanup_stale_portable_binary();
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default()
@@ -411,4 +459,122 @@ fn main() {
                 log_job_memory("shutdown");
             }
         });
+}
+
+#[cfg(all(test, windows))]
+mod job_tests {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const WAIT_TIMEOUT: u32 = 258;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(job_attributes: *const c_void, name: *const u16) -> *mut c_void;
+        fn SetInformationJobObject(
+            job: *mut c_void,
+            info_class: u32,
+            info: *const c_void,
+            info_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    #[test]
+    fn disarming_kill_on_job_close_preserves_assigned_child_process() {
+        let mut child = Command::new("cmd")
+            .args(["/C", "ping -n 15 127.0.0.1 >nul"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .expect("spawn ping child");
+
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            assert!(!job.is_null());
+
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags =
+                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            assert_ne!(
+                SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&raw const info).cast::<c_void>(),
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                ),
+                0
+            );
+            assert_ne!(
+                AssignProcessToJobObject(job, child.as_raw_handle().cast::<c_void>()),
+                0
+            );
+
+            let disarmed = JobObjectExtendedLimitInformation::default();
+            assert_ne!(
+                SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&raw const disarmed).cast::<c_void>(),
+                    std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+                ),
+                0
+            );
+            CloseHandle(job);
+
+            assert_eq!(
+                WaitForSingleObject(child.as_raw_handle().cast::<c_void>(), 300),
+                WAIT_TIMEOUT
+            );
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
