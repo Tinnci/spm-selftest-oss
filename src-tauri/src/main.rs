@@ -233,6 +233,7 @@ fn log_job_memory(stage: &str) {
 }
 
 fn main() {
+    desktop_update::ensure_tls_provider();
     attach_process_job_object();
     app_log::log_event(
         "INFO",

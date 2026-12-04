@@ -3987,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "spm-selftest"
-version = "0.1.56-dev.1"
+version = "0.1.56"
 dependencies = [
  "chrono",
  "clap",
@@ -3997,6 +3997,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rust_xlsxwriter",
+ "rustls",
  "semver",
  "serde",
  "serde_json",
