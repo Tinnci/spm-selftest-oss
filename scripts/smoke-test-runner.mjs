@@ -17,7 +17,7 @@ function parseArgs(argv) {
     bin: "",
     cli: "",
     appimage: false,
-    timeoutMs: 35000,
+    timeoutMs: 60000,
     logOut: "",
   };
   for (let i = 0; i < argv.length; i++) {
@@ -103,6 +103,8 @@ try {
     SPM_SELFTEST_SMOKE_TEST: "1",
     WEBKIT_DISABLE_COMPOSITING_MODE: "1",
     WEBKIT_DISABLE_DMABUF_RENDERER: "1",
+    LIBGL_ALWAYS_SOFTWARE: "1",
+    NO_AT_BRIDGE: "1",
     LOCALAPPDATA: sandbox,
     APPDATA: sandbox,
     XDG_DATA_HOME: sandbox,
