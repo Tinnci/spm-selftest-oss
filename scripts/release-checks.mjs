@@ -226,11 +226,18 @@ test("bump-release supports dev channel prerelease sequence and stable promotion
   const base = JSON.parse(
     readFileSync(join(dir, "package.json"), "utf8"),
   ).version;
-  const [major, minor, patch] = base.split(/[.-]/).map(Number);
-  const expectedDev1 = `${major}.${minor}.${patch + 1}-dev.1`;
-  const expectedDev2 = `${major}.${minor}.${patch + 1}-dev.2`;
-  const expectedStable = `${major}.${minor}.${patch + 1}`;
-  const expectedNextDev = `${major}.${minor}.${patch + 2}-dev.1`;
+  const match = base.match(/^(\d+)\.(\d+)\.(\d+)(?:-dev\.(\d+))?$/);
+  assert.ok(match, `Unexpected version format: ${base}`);
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  const devNum = match[4] ? Number(match[4]) : null;
+  const targetPatch = devNum === null ? patch + 1 : patch;
+  const startDev = devNum === null ? 1 : devNum + 1;
+  const expectedDev1 = `${major}.${minor}.${targetPatch}-dev.${startDev}`;
+  const expectedDev2 = `${major}.${minor}.${targetPatch}-dev.${startDev + 1}`;
+  const expectedStable = `${major}.${minor}.${targetPatch}`;
+  const expectedNextDev = `${major}.${minor}.${targetPatch + 1}-dev.1`;
 
   const dev1 = run(dir, "bump-release.mjs", "dev");
   assert.equal(dev1.status, 0, dev1.stderr);
