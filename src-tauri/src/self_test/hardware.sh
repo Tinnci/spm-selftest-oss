@@ -163,6 +163,12 @@ for name in name manfid prv fwrev life_time pre_eol_info; do
     node "emmc_$name" "/sys/class/block/mmcblk0/device/$name"
 done
 node emmc_size_sectors /sys/class/block/mmcblk0/size
+if [ ! -e /sys/class/block/mmcblk0/size ] && [ -e /sys/class/block/sda/size ]; then
+    for name in vendor model rev; do
+        node "ufs_$name" "/sys/class/block/sda/device/$name"
+    done
+    node ufs_size_sectors /sys/class/block/sda/size
+fi
 for name in technology charge_full_design; do
     node "battery_$name" "/sys/class/power_supply/battery/$name"
 done

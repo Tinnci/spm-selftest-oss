@@ -128,6 +128,11 @@ const CHECK_FIELD: Record<string, string> = {
   fingerprint_unchanged_user_build: "fingerprint",
   build_type_user: "buildtype",
   build_tags_release: "tags",
+  selinux_permissive: "selinux",
+  verified_boot_not_green: "verified_boot",
+  bootloader_unlocked: "flash_locked",
+  oem_unlock_enabled: "oem_unlock_allowed",
+  widevine_downgrade: "widevine_level",
 };
 
 export function SelfTestPage({

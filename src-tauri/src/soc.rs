@@ -8,14 +8,19 @@ pub const UNKNOWN: &str = "Unknown";
 
 const MANUFACTURER_KEYS: &[&str] = &[
     "ro.soc.manufacturer",
+    "ro.hardware",
+    "ro.board.platform",
+    "ro.mediatek.platform",
     "ro.soc.vendor",
     "ro.board.vendor",
-    "ro.product.manufacturer",
 ];
 
 const MODEL_KEYS: &[&str] = &[
     "ro.soc.model",
+    "ro.vendor.qti.soc_model",
+    "ro.mediatek.platform",
     "ro.board.platform",
+    "ro.hardware.chipname",
     "ro.product.board",
     "ro.hardware",
     "ro.boot.hardware",
@@ -63,21 +68,20 @@ fn is_unisoc_token(token: &str) -> bool {
     token.starts_with("ums")
         || token.starts_with("sc98")
         || token.starts_with("sc96")
-        || token.starts_with("t6")
-            && matches!(
-                token,
-                "t606"
-                    | "t610"
-                    | "t612"
-                    | "t616"
-                    | "t618"
-                    | "t619"
-                    | "t760"
-                    | "t765"
-                    | "t770"
-                    | "t820"
-                    | "t910"
-            )
+        || matches!(
+            token,
+            "t606"
+                | "t610"
+                | "t612"
+                | "t616"
+                | "t618"
+                | "t619"
+                | "t760"
+                | "t765"
+                | "t770"
+                | "t820"
+                | "t910"
+        )
 }
 
 fn is_mediatek_token(token: &str) -> bool {
@@ -257,6 +261,20 @@ mod tests {
         assert_eq!(
             from_props(&props(&[("ro.board.platform", "foo-platform")])).0,
             UNKNOWN
+        );
+    }
+
+    #[test]
+    fn detects_unisoc_t7xx_t8xx_mtk_and_qcom_modern_props() {
+        assert_eq!(from_props(&props(&[("ro.soc.model", "t760")])).0, UNISOC);
+        assert_eq!(from_props(&props(&[("ro.soc.model", "t820")])).0, UNISOC);
+        assert_eq!(
+            from_props(&props(&[("ro.mediatek.platform", "MT6765")])),
+            (MEDIATEK.to_owned(), "MT6765".to_owned())
+        );
+        assert_eq!(
+            from_props(&props(&[("ro.vendor.qti.soc_model", "SM8650")])),
+            (QUALCOMM.to_owned(), "SM8650".to_owned())
         );
     }
 }

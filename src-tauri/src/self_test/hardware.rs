@@ -259,7 +259,7 @@ async fn collect_mmi(adb: &Path, serial: &str, board: &str, snapshot: &mut Hardw
     let activity = match original {
         Some(activity) => activity,
         None => {
-            let package = if board.starts_with("mt") {
+            let package = if board.to_ascii_lowercase().starts_with("mt") {
                 "com.mtk.qti.qmmicustom"
             } else {
                 "com.sprd.validationtools"

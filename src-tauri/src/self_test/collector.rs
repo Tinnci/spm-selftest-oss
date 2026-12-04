@@ -2,19 +2,215 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+pub struct FieldSpec {
+    pub id: &'static str,
+    pub keys: &'static [&'static str],
+    pub stem_hints: &'static [&'static str],
+}
+
+pub struct UnmappedPropCandidate {
+    pub field: String,
+    pub candidates: Vec<String>,
+}
+
+pub const FIELD_SPECS: &[FieldSpec] = &[
+    FieldSpec {
+        id: "build",
+        keys: &[
+            "ro.build.display.id",
+            "ro.build.version.incremental",
+            "ro.build.id",
+        ],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "buildtype",
+        keys: &["ro.build.type"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "tags",
+        keys: &["ro.build.tags"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "debuggable",
+        keys: &["ro.debuggable"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "adb_secure",
+        keys: &["ro.adb.secure"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "android",
+        keys: &["ro.build.version.release"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "sdk",
+        keys: &["ro.build.version.sdk"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "firstapi",
+        keys: &[
+            "ro.product.first_api_level",
+            "ro.board.first_api_level",
+            "ro.vendor.build.version.sdk",
+        ],
+        stem_hints: &["first_api_level"],
+    },
+    FieldSpec {
+        id: "board_api_level",
+        keys: &[
+            "ro.board.api_level",
+            "ro.board.first_api_level",
+            "ro.vendor.api_level",
+        ],
+        stem_hints: &["board.api_level", "vendor.api_level"],
+    },
+    FieldSpec {
+        id: "baseband",
+        keys: &[
+            "gsm.version.baseband",
+            "ro.build.expect.baseband",
+            "ro.vendor.build.version.baseband",
+            "ro.baseband",
+            "ro.boot.baseband",
+        ],
+        stem_hints: &["baseband"],
+    },
+    FieldSpec {
+        id: "gms",
+        keys: &["ro.com.google.gmsversion"],
+        stem_hints: &["gmsversion"],
+    },
+    FieldSpec {
+        id: "patch",
+        keys: &["ro.build.version.security_patch"],
+        stem_hints: &["build.version.security_patch"],
+    },
+    FieldSpec {
+        id: "vpatch",
+        keys: &[
+            "ro.vendor.build.security_patch",
+            "ro.vendor.build.version.security_patch",
+        ],
+        stem_hints: &[
+            "vendor.build.security_patch",
+            "vendor.build.version.security_patch",
+        ],
+    },
+    FieldSpec {
+        id: "bpatch",
+        keys: &[
+            "ro.bootimage.build.security_patch",
+            "ro.boot.build.security_patch",
+            "ro.boot.security_patch",
+            "ro.boot.vbmeta.security_patch",
+        ],
+        stem_hints: &["bootimage.build.security_patch", "boot.security_patch"],
+    },
+    FieldSpec {
+        id: "fingerprint",
+        keys: &["ro.build.fingerprint", "ro.system.build.fingerprint"],
+        stem_hints: &["build.fingerprint"],
+    },
+    FieldSpec {
+        id: "vfingerprint",
+        keys: &["ro.vendor.build.fingerprint"],
+        stem_hints: &["vendor.build.fingerprint"],
+    },
+    FieldSpec {
+        id: "baseos",
+        keys: &[
+            "ro.build.version.base_os",
+            "ro.vendor.build.version.base_os",
+        ],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "vendor",
+        keys: &["ro.vendor.build.version.incremental", "ro.vendor.build.id"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "verified_boot",
+        keys: &["ro.boot.verifiedbootstate"],
+        stem_hints: &["verifiedboot"],
+    },
+    FieldSpec {
+        id: "flash_locked",
+        keys: &["ro.boot.flash.locked"],
+        stem_hints: &["flash.locked"],
+    },
+    FieldSpec {
+        id: "vbmeta_state",
+        keys: &["ro.boot.vbmeta.device_state"],
+        stem_hints: &["vbmeta.device_state"],
+    },
+    FieldSpec {
+        id: "oem_unlock_allowed",
+        keys: &["sys.oem_unlock_allowed"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "model",
+        keys: &["ro.product.model", "ro.product.vendor.model"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "device",
+        keys: &["ro.product.device"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "manufacturer",
+        keys: &["ro.product.manufacturer"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "builddate",
+        keys: &["ro.build.date"],
+        stem_hints: &[],
+    },
+];
+
 pub fn parse_getprop_map(raw: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
+    let mut pending_key: Option<String> = None;
+    let mut pending_val = String::new();
+
     for line in raw.lines() {
-        let trimmed = line.trim();
+        let trimmed_end = line.trim_end_matches('\r');
+        if let Some(key) = pending_key.take() {
+            if let Some(prefix) = trimmed_end.strip_suffix(']') {
+                pending_val.push('\n');
+                pending_val.push_str(prefix);
+                map.insert(key, std::mem::take(&mut pending_val));
+            } else {
+                pending_val.push('\n');
+                pending_val.push_str(trimmed_end);
+                pending_key = Some(key);
+            }
+            continue;
+        }
+
+        let trimmed = trimmed_end.trim();
         if let Some(rest) = trimmed.strip_prefix('[')
             && let Some((key, val_part)) = rest.split_once("]:")
         {
-            let val_trimmed = val_part.trim();
-            if let Some(inner) = val_trimmed
-                .strip_prefix('[')
-                .and_then(|s| s.strip_suffix(']'))
-            {
-                map.insert(key.to_owned(), inner.to_owned());
+            let val_trimmed = val_part.trim_start();
+            if let Some(after_open) = val_trimmed.strip_prefix('[') {
+                if let Some(inner) = after_open.strip_suffix(']') {
+                    map.insert(key.to_owned(), inner.to_owned());
+                } else {
+                    pending_key = Some(key.to_owned());
+                    pending_val.clear();
+                    pending_val.push_str(after_open);
+                }
             }
         }
     }
@@ -22,82 +218,10 @@ pub fn parse_getprop_map(raw: &str) -> BTreeMap<String, String> {
 }
 
 pub fn extract_key_fields(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let defs: &[(&str, &[&str])] = &[
-        (
-            "build",
-            &[
-                "ro.build.display.id",
-                "ro.build.version.incremental",
-                "ro.build.id",
-            ],
-        ),
-        ("buildtype", &["ro.build.type"]),
-        ("tags", &["ro.build.tags"]),
-        ("debuggable", &["ro.debuggable"]),
-        ("adb_secure", &["ro.adb.secure"]),
-        ("android", &["ro.build.version.release"]),
-        ("sdk", &["ro.build.version.sdk"]),
-        (
-            "firstapi",
-            &[
-                "ro.product.first_api_level",
-                "ro.board.first_api_level",
-                "ro.vendor.build.version.sdk",
-            ],
-        ),
-        (
-            "baseband",
-            &[
-                "gsm.version.baseband",
-                "ro.build.expect.baseband",
-                "ro.vendor.build.version.baseband",
-                "ro.baseband",
-                "ro.boot.baseband",
-            ],
-        ),
-        ("gms", &["ro.com.google.gmsversion"]),
-        ("patch", &["ro.build.version.security_patch"]),
-        (
-            "vpatch",
-            &[
-                "ro.vendor.build.security_patch",
-                "ro.vendor.build.version.security_patch",
-            ],
-        ),
-        (
-            "bpatch",
-            &[
-                "ro.boot.build.security_patch",
-                "ro.bootimage.build.security_patch",
-                "ro.boot.security_patch",
-                "ro.boot.vbmeta.security_patch",
-            ],
-        ),
-        (
-            "fingerprint",
-            &["ro.build.fingerprint", "ro.system.build.fingerprint"],
-        ),
-        ("vfingerprint", &["ro.vendor.build.fingerprint"]),
-        (
-            "baseos",
-            &[
-                "ro.build.version.base_os",
-                "ro.vendor.build.version.base_os",
-            ],
-        ),
-        (
-            "vendor",
-            &["ro.vendor.build.version.incremental", "ro.vendor.build.id"],
-        ),
-        ("model", &["ro.product.model", "ro.product.vendor.model"]),
-        ("device", &["ro.product.device"]),
-        ("manufacturer", &["ro.product.manufacturer"]),
-        ("builddate", &["ro.build.date"]),
-    ];
-
     let mut out = BTreeMap::new();
-    for (id, keys) in defs {
-        let val = keys
+    for spec in FIELD_SPECS {
+        let val = spec
+            .keys
             .iter()
             .find_map(|k| {
                 props
@@ -107,13 +231,110 @@ pub fn extract_key_fields(props: &BTreeMap<String, String>) -> BTreeMap<String, 
                     .map(str::to_owned)
             })
             .unwrap_or_else(|| "(not set)".to_owned());
-        out.insert((*id).to_owned(), val);
+        out.insert(spec.id.to_owned(), val);
     }
 
     let (soc_vendor, soc_model) = crate::soc::from_props(props);
     out.insert("soc_vendor".to_owned(), soc_vendor);
     out.insert("soc_model".to_owned(), soc_model);
     out
+}
+
+pub fn audit_unmapped_props(
+    props: &BTreeMap<String, String>,
+    fields: &BTreeMap<String, String>,
+) -> Vec<UnmappedPropCandidate> {
+    let mapped: std::collections::HashSet<&str> = FIELD_SPECS
+        .iter()
+        .flat_map(|spec| spec.keys.iter().copied())
+        .collect();
+    let mut findings = Vec::new();
+    for spec in FIELD_SPECS {
+        if spec.stem_hints.is_empty() {
+            continue;
+        }
+        if fields.get(spec.id).map(String::as_str) != Some("(not set)") {
+            continue;
+        }
+        let candidates = props
+            .iter()
+            .filter(|(key, val)| {
+                !val.trim().is_empty()
+                    && !mapped.contains(key.as_str())
+                    && spec.stem_hints.iter().any(|hint| key.contains(hint))
+            })
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>();
+        if !candidates.is_empty() {
+            findings.push(UnmappedPropCandidate {
+                field: spec.id.to_owned(),
+                candidates,
+            });
+        }
+    }
+    findings
+}
+
+pub fn parse_widevine_info(
+    dumpsys_media_drm: &str,
+    props: &BTreeMap<String, String>,
+) -> (String, String) {
+    let mut in_widevine = false;
+    let mut level = String::new();
+    let mut version = String::new();
+
+    for line in dumpsys_media_drm.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.contains("uuid") || lower.contains("plugin") || lower.starts_with("drm") {
+            if lower.contains("widevine") || lower.contains("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
+            {
+                in_widevine = true;
+            } else if lower.contains("clearkey") || lower.contains("playready") {
+                in_widevine = false;
+            }
+        }
+        if !in_widevine && lower.contains("widevine") {
+            in_widevine = true;
+        }
+        if !in_widevine {
+            continue;
+        }
+        if level.is_empty() && (lower.contains("securitylevel") || lower.contains("security_level"))
+        {
+            if let Some((_, val)) = trimmed.split_once(':').or_else(|| trimmed.split_once('=')) {
+                let candidate = val.trim().trim_matches('"');
+                if !candidate.is_empty() {
+                    level = candidate.to_owned();
+                }
+            }
+        } else if version.is_empty()
+            && (lower.starts_with("version") || lower.contains("plugin version"))
+            && let Some((_, val)) = trimmed.split_once(':').or_else(|| trimmed.split_once('='))
+        {
+            let candidate = val.trim().trim_matches('"');
+            if !candidate.is_empty() {
+                version = candidate.to_owned();
+            }
+        }
+        if !level.is_empty() && !version.is_empty() {
+            break;
+        }
+    }
+
+    if level.is_empty()
+        && let Some(prop_val) = props
+            .get("ro.vendor.widevine.oemcrypto.level")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+    {
+        level = prop_val.to_owned();
+    }
+
+    (level, version)
 }
 
 pub fn is_drm_line(line: &str) -> bool {
@@ -123,7 +344,7 @@ pub fn is_drm_line(line: &str) -> bool {
         "widevine",
         "playready",
         "clearkey",
-        "marvin",
+        "marlin",
         "hdcp",
         "oemcrypto",
     ]
@@ -136,7 +357,8 @@ pub fn clean_list_lines(raw: &str, prefix: &str) -> Vec<String> {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('*'))
-        .map(|l| l.strip_prefix(prefix).unwrap_or(l).trim().to_owned())
+        .filter_map(|l| l.strip_prefix(prefix).map(|rest| rest.trim().to_owned()))
+        .filter(|l| !l.is_empty())
         .collect::<Vec<_>>();
     lines.sort();
     lines.dedup();

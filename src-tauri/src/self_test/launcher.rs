@@ -118,7 +118,20 @@ pub fn parse_wm_density(raw: &str) -> String {
 
 fn extract_attr(line: &str, key: &str) -> Option<String> {
     let needle = format!("{key}=");
-    let pos = line.find(&needle)?;
+    let mut offset = 0;
+    let pos = loop {
+        let rel = line[offset..].find(&needle)?;
+        let candidate = offset + rel;
+        let boundary_ok = candidate == 0
+            || line[..candidate]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ch.is_whitespace() || matches!(ch, ',' | '(' | '{' | '[' | ';'));
+        if boundary_ok {
+            break candidate;
+        }
+        offset = candidate + 1;
+    };
     let rest = &line[pos + needle.len()..];
     if let Some(after_quote) = rest.strip_prefix('"') {
         let end = after_quote.find('"')?;
@@ -722,7 +735,7 @@ async fn collect_launcher_overlay_resources(
         })
         .collect::<Vec<_>>()
         .join("; ");
-    match run_adb(adb, &["-s", serial, "shell", "sh", "-c", &script]).await {
+    match run_adb(adb, &["-s", serial, "shell", &script]).await {
         Ok(raw) => parse_overlay_lookup_batch(&raw),
         Err(_) => BTreeMap::new(),
     }
@@ -1091,5 +1104,17 @@ mod tests {
                 "expected error for ({pkg:?}, {res:?})"
             );
         }
+    }
+
+    #[test]
+    fn extract_attr_respects_word_boundaries() {
+        assert_eq!(
+            extract_attr("ItemInfo(uid=1000 pid=99 id=42 container=-100)", "id"),
+            Some("42".to_owned())
+        );
+        assert_eq!(
+            extract_attr("ItemInfo(uid=1000 pid=99 container=-100)", "id"),
+            None
+        );
     }
 }

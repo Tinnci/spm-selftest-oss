@@ -6,7 +6,7 @@ use crate::review::{self, Artifacts, ReviewLedger};
 
 mod adb;
 mod archive;
-mod collector;
+pub mod collector;
 mod diff;
 mod exporter;
 mod hardware;
@@ -454,7 +454,7 @@ pub async fn self_test_run(
     if prop_map.is_empty() {
         return Err(SelfTestError::new("collect_failed"));
     }
-    let fields = extract_key_fields(&prop_map);
+    let mut fields = extract_key_fields(&prop_map);
 
     let pkg_raw = run_adb(&adb, &["-s", &serial, "shell", "pm", "list", "package"])
         .await
@@ -510,6 +510,16 @@ pub async fn self_test_run(
 
     if let Ok(dumpsys_raw) = run_adb(&adb, &["-s", &serial, "shell", "dumpsys", "media.drm"]).await
     {
+        let (widevine_level, widevine_version) = parse_widevine_info(&dumpsys_raw, &prop_map);
+        if !widevine_level.is_empty() {
+            drm_facts.push(format!("Widevine securityLevel: {widevine_level}"));
+            fields.insert("widevine_level".to_owned(), widevine_level);
+        } else {
+            fields.insert("widevine_level".to_owned(), "(not set)".to_owned());
+        }
+        if !widevine_version.is_empty() {
+            drm_facts.push(format!("Widevine version: {widevine_version}"));
+        }
         let lines = dumpsys_raw
             .lines()
             .map(str::trim_end)
@@ -535,6 +545,16 @@ pub async fn self_test_run(
                 lines,
             });
         }
+    } else {
+        let (widevine_level, _) = parse_widevine_info("", &prop_map);
+        fields.insert(
+            "widevine_level".to_owned(),
+            if widevine_level.is_empty() {
+                "(not set)".to_owned()
+            } else {
+                widevine_level
+            },
+        );
     }
 
     if let Ok(lib_raw) = run_adb(&adb, &["-s", &serial, "shell", "pm", "list", "libraries"]).await {
@@ -553,7 +573,22 @@ pub async fn self_test_run(
     }
 
     let launcher_layout = Some(collect_launcher_layout(&adb, &serial).await);
-    let hardware = Some(collect_hardware(&adb, &serial, &prop_map).await);
+    let hardware_snapshot = collect_hardware(&adb, &serial, &prop_map).await;
+    let selinux = hardware_snapshot
+        .active
+        .get("selinux")
+        .and_then(|read| read.values.first())
+        .map(|val| val.trim().to_owned())
+        .filter(|val| !val.is_empty() && val != "(not set)")
+        .or_else(|| {
+            prop_map
+                .get("ro.boot.selinux")
+                .map(|val| val.trim().to_owned())
+                .filter(|val| !val.is_empty())
+        })
+        .unwrap_or_else(|| "(not set)".to_owned());
+    fields.insert("selinux".to_owned(), selinux);
+    let hardware = Some(hardware_snapshot);
 
     let build_date_utc = prop_map
         .get("ro.build.date.utc")

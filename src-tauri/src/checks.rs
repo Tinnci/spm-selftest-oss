@@ -289,12 +289,12 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
                 Some(base) => {
                     let base_baseos = field(base, "baseos");
                     let base_fp = field(base, "fingerprint");
-                    let matches = if present(base_baseos) {
-                        base_baseos.eq_ignore_ascii_case(baseos)
+                    let (expected_baseos, matches) = if present(base_baseos) {
+                        (base_baseos, base_baseos.eq_ignore_ascii_case(baseos))
                     } else if present(base_fp) {
-                        base_fp.eq_ignore_ascii_case(field(record, "fingerprint"))
+                        (base_fp, base_fp.eq_ignore_ascii_case(baseos))
                     } else {
-                        false
+                        ("", false)
                     };
                     if !present(base_baseos) && !present(base_fp) {
                         checks.push(check("warn", "baseline_missing_values"));
@@ -306,7 +306,7 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
                             "baseos_mismatch",
                             [
                                 ("current", baseos.to_owned()),
-                                ("baseline", base_baseos.to_owned()),
+                                ("baseline", expected_baseos.to_owned()),
                             ],
                         ));
                     }
@@ -373,6 +373,46 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
                     ],
                 ));
             }
+        }
+    }
+
+    let is_user_build = build_type.eq_ignore_ascii_case("user");
+    let selinux = field(record, "selinux");
+    if is_user_build && selinux.eq_ignore_ascii_case("permissive") {
+        checks.push(with(
+            "error",
+            "selinux_permissive",
+            [("value", selinux.to_owned())],
+        ));
+    }
+    let verified_boot = field(record, "verified_boot");
+    if is_user_build && present(verified_boot) && !verified_boot.eq_ignore_ascii_case("green") {
+        checks.push(with(
+            "warn",
+            "verified_boot_not_green",
+            [("value", verified_boot.to_owned())],
+        ));
+    }
+    let flash_locked = field(record, "flash_locked");
+    let vbmeta_state = field(record, "vbmeta_state");
+    if is_user_build && (flash_locked == "0" || vbmeta_state.eq_ignore_ascii_case("unlocked")) {
+        checks.push(check("warn", "bootloader_unlocked"));
+    }
+    if is_user_build && field(record, "oem_unlock_allowed") == "1" {
+        checks.push(check("warn", "oem_unlock_enabled"));
+    }
+    if let Some(base) = baseline {
+        let cur_wv = field(record, "widevine_level");
+        let base_wv = field(base, "widevine_level");
+        if base_wv.eq_ignore_ascii_case("L1") && cur_wv.eq_ignore_ascii_case("L3") {
+            checks.push(with(
+                "error",
+                "widevine_downgrade",
+                [
+                    ("baseline", base_wv.to_owned()),
+                    ("current", cur_wv.to_owned()),
+                ],
+            ));
         }
     }
 
@@ -788,5 +828,65 @@ mod tests {
             historical_reference_date(&rec),
             NaiveDate::from_ymd_opt(2026, 11, 19).expect("valid date")
         );
+    }
+
+    #[test]
+    fn smr_baseos_compares_against_baseline_fingerprint_and_flags_p0_regressions() {
+        let mut base = record("IR");
+        base.fields
+            .insert("fingerprint".into(), "brand/dev/rel1".into());
+        base.fields.insert("widevine_level".into(), "L1".into());
+
+        let mut valid_smr = record("SMR");
+        valid_smr
+            .fields
+            .insert("fingerprint".into(), "brand/dev/smr1".into());
+        valid_smr
+            .fields
+            .insert("baseos".into(), "brand/dev/rel1".into());
+        let valid_checks = evaluate(&valid_smr, Some(&base));
+        assert!(has(&valid_checks, "baseos_matches_baseline", "pass"));
+
+        let mut broken_smr = record("SMR");
+        broken_smr
+            .fields
+            .insert("fingerprint".into(), "brand/dev/rel1".into());
+        broken_smr
+            .fields
+            .insert("baseos".into(), "brand/dev/wrong".into());
+        broken_smr
+            .fields
+            .insert("selinux".into(), "Permissive".into());
+        broken_smr
+            .fields
+            .insert("verified_boot".into(), "orange".into());
+        broken_smr.fields.insert("flash_locked".into(), "0".into());
+        broken_smr
+            .fields
+            .insert("oem_unlock_allowed".into(), "1".into());
+        broken_smr
+            .fields
+            .insert("widevine_level".into(), "L3".into());
+        let broken_checks = evaluate(&broken_smr, Some(&base));
+        let mismatch = broken_checks
+            .iter()
+            .find(|c| c.code == "baseos_mismatch")
+            .unwrap();
+        assert_eq!(
+            mismatch.params.get("baseline").map(String::as_str),
+            Some("brand/dev/rel1")
+        );
+        for expected in [
+            "selinux_permissive",
+            "verified_boot_not_green",
+            "bootloader_unlocked",
+            "oem_unlock_enabled",
+            "widevine_downgrade",
+        ] {
+            assert!(
+                broken_checks.iter().any(|c| c.code == expected),
+                "missing {expected}"
+            );
+        }
     }
 }
