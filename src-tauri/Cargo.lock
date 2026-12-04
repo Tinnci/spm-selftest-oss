@@ -3987,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "spm-selftest"
-version = "0.1.56"
+version = "0.1.57-dev.1"
 dependencies = [
  "chrono",
  "clap",
