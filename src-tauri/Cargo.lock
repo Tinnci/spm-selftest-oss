@@ -3997,6 +3997,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rust_xlsxwriter",
+ "rustls",
  "semver",
  "serde",
  "serde_json",

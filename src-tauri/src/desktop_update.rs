@@ -5,7 +5,7 @@ use std::{
     fs,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{LazyLock, Once},
     time::Duration,
 };
 #[cfg(any(windows, test))]
@@ -172,7 +172,15 @@ impl Mirror {
     }
 }
 
+pub fn ensure_tls_provider() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 fn http_client(builder: ClientBuilder) -> ClientBuilder {
+    ensure_tls_provider();
     builder
         .https_only(true)
         .connect_timeout(CHECK_TIMEOUT)
@@ -1280,6 +1288,17 @@ mod tests {
         assert_eq!(
             trusted_release_url(Some("https://evil.example.com/releases/tag/v0.1.54")),
             None
+        );
+    }
+
+    #[test]
+    fn builds_https_client_with_rustls_crypto_provider() {
+        ensure_tls_provider();
+        assert!(
+            http_client(Client::builder())
+                .timeout(CHECK_TIMEOUT)
+                .build()
+                .is_ok()
         );
     }
 }
