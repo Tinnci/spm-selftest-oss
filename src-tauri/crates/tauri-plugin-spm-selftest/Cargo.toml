@@ -13,7 +13,7 @@ tauri-plugin = { version = "2.7.4", features = ["build"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-spm-selftest-core = { path = "../spm-selftest-core", version = "0.1.57" }
+spm-selftest-core = { path = "../spm-selftest-core" }
 tauri = { version = "2.11.6", features = [] }
 tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["sync", "rt"] }
