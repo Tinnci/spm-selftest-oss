@@ -362,6 +362,7 @@ fn main() {
         .plugin(
             tauri_plugin_spm_selftest::Builder::new()
                 .adb_resolver(spm_selftest::device_probe::resolve_adb)
+                .adb_watcher(false)
                 .build(),
         );
     let builder = if context.config().plugins.0.contains_key("updater") {

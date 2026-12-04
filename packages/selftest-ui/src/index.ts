@@ -23,7 +23,10 @@ export {
   type RecordTagVisibility,
   type XlsxPreferences,
 } from "../../../src/preferences";
-export { FIELD_ORDER } from "../../../src/selftest/report";
+export {
+  FIELD_ORDER,
+  formatBackupImportMessage,
+} from "../../../src/selftest/report";
 export type { ContextAction } from "../../../src/components/context-menu";
 export type {
   ToastAction,

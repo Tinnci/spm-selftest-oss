@@ -5,6 +5,7 @@ use spm_selftest_core::self_test::{self, AdbResolverFn, StorageConfig};
 use tauri::plugin::{Builder as PluginBuilder, TauriPlugin};
 use tauri::{Manager, Runtime};
 
+mod adb_watcher;
 mod commands;
 mod dialog_util;
 
@@ -25,11 +26,22 @@ pub struct PluginState {
     pub on_op: Option<OpHook>,
 }
 
-#[derive(Default)]
 pub struct Builder {
     storage: StorageConfig,
     adb_resolver: Option<AdbResolverFn>,
     on_op: Option<OpHook>,
+    adb_watcher: bool,
+}
+
+impl Default for Builder {
+    fn default() -> Self {
+        Self {
+            storage: StorageConfig::default(),
+            adb_resolver: None,
+            on_op: None,
+            adb_watcher: true,
+        }
+    }
 }
 
 impl Builder {
@@ -68,10 +80,16 @@ impl Builder {
         self
     }
 
+    pub fn adb_watcher(mut self, enabled: bool) -> Self {
+        self.adb_watcher = enabled;
+        self
+    }
+
     pub fn build<R: Runtime>(self) -> TauriPlugin<R> {
         let storage = self.storage;
         let adb_resolver = self.adb_resolver;
         let on_op = self.on_op;
+        let adb_watcher = self.adb_watcher;
 
         PluginBuilder::new("spm-selftest")
             .invoke_handler(tauri::generate_handler![
@@ -102,6 +120,9 @@ impl Builder {
                 self_test::configure_storage(storage);
                 if let Some(resolver) = adb_resolver {
                     self_test::set_adb_resolver(resolver);
+                }
+                if adb_watcher {
+                    adb_watcher::start(app.clone());
                 }
                 app.manage(PluginState { on_op });
                 Ok(())
