@@ -57,7 +57,22 @@ pub fn extract_key_fields(props: &BTreeMap<String, String>) -> BTreeMap<String, 
         ),
         ("gms", &["ro.com.google.gmsversion"]),
         ("patch", &["ro.build.version.security_patch"]),
-        ("vpatch", &["ro.vendor.build.version.security_patch"]),
+        (
+            "vpatch",
+            &[
+                "ro.vendor.build.security_patch",
+                "ro.vendor.build.version.security_patch",
+            ],
+        ),
+        (
+            "bpatch",
+            &[
+                "ro.boot.build.security_patch",
+                "ro.bootimage.build.security_patch",
+                "ro.boot.security_patch",
+                "ro.boot.vbmeta.security_patch",
+            ],
+        ),
         (
             "fingerprint",
             &["ro.build.fingerprint", "ro.system.build.fingerprint"],
@@ -188,5 +203,37 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
             .filter(|value| value.as_str() != "(not set)")
             .cloned()
             .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_standard_vendor_and_boot_security_patches() {
+        let raw = "\
+[ro.build.version.security_patch]: [2026-11-05]
+[ro.vendor.build.security_patch]: [2026-11-05]
+[ro.vendor.build.version.security_patch]: [2026-09-01]
+[ro.bootimage.build.security_patch]: [2026-11-01]
+";
+        let props = parse_getprop_map(raw);
+        let fields = extract_key_fields(&props);
+        assert_eq!(fields.get("patch").map(String::as_str), Some("2026-11-05"));
+        assert_eq!(fields.get("vpatch").map(String::as_str), Some("2026-11-05"));
+        assert_eq!(fields.get("bpatch").map(String::as_str), Some("2026-11-01"));
+
+        let legacy_only =
+            parse_getprop_map("[ro.vendor.build.version.security_patch]: [2026-08-05]\n");
+        let legacy_fields = extract_key_fields(&legacy_only);
+        assert_eq!(
+            legacy_fields.get("vpatch").map(String::as_str),
+            Some("2026-08-05")
+        );
+        assert_eq!(
+            legacy_fields.get("bpatch").map(String::as_str),
+            Some("(not set)")
+        );
     }
 }

@@ -373,7 +373,7 @@ jobs:
             if (-not $setup) { throw "Missing NSIS setup.exe for smoke test" }
             Start-Process -FilePath $setup -ArgumentList "/S" -Wait
             $reg = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SPM Self-Test" -ErrorAction SilentlyContinue
-            $installDir = if ($reg -and $reg.InstallLocation) { $reg.InstallLocation } else { Join-Path $env:LOCALAPPDATA "SPM Self-Test" }
+            $installDir = if ($reg -and $reg.InstallLocation) { $reg.InstallLocation.Trim('"').Trim() } else { Join-Path $env:LOCALAPPDATA "SPM Self-Test" }
             $installedExe = Join-Path $installDir "spm-selftest.exe"
             $installedCli = Join-Path $installDir "bin/spm-selftest-cli.exe"
             node scripts/smoke-test-runner.mjs --bin $installedExe --cli $installedCli --log-out "smoke-app-$env:ARCH_LABEL-nsis.log"

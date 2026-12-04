@@ -371,6 +371,7 @@
   "selftest.field.gms": "GMS version",
   "selftest.field.patch": "Security patch",
   "selftest.field.vpatch": "Vendor patch",
+  "selftest.field.bpatch": "Boot patch",
   "selftest.field.fingerprint": "Fingerprint",
   "selftest.field.vfingerprint": "Vendor fingerprint",
   "selftest.field.baseos": "BaseOS",

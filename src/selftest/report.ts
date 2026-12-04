@@ -30,6 +30,7 @@ export const FIELD_ORDER = [
   "gms",
   "patch",
   "vpatch",
+  "bpatch",
   "fingerprint",
   "vfingerprint",
   "baseos",

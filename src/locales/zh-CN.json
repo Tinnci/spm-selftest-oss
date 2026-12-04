@@ -371,6 +371,7 @@
   "selftest.field.gms": "GMS 版本",
   "selftest.field.patch": "安全补丁",
   "selftest.field.vpatch": "Vendor 补丁",
+  "selftest.field.bpatch": "Boot 补丁",
   "selftest.field.fingerprint": "系统指纹",
   "selftest.field.vfingerprint": "Vendor 指纹",
   "selftest.field.baseos": "BaseOS",
