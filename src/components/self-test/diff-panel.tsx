@@ -383,11 +383,16 @@ export function DiffPanel({
                             query={diffFilter}
                           />
                         </dt>
-                        <dd>
+                        <dd className="selftest-diff-dd">
                           <span className="quiet">
                             <HighlightText text={c.left} query={diffFilter} />
-                          </span>{" "}
-                          →{" "}
+                          </span>
+                          <span
+                            className="selftest-diff-sep"
+                            aria-hidden="true"
+                          >
+                            →
+                          </span>
                           <strong>
                             <HighlightText text={c.right} query={diffFilter} />
                           </strong>
@@ -411,14 +416,19 @@ export function DiffPanel({
                         <dt>
                           <HighlightText text={c.key} query={diffFilter} />
                         </dt>
-                        <dd>
+                        <dd className="selftest-diff-dd">
                           <span className="quiet">
                             <HighlightText
                               text={c.left || "-"}
                               query={diffFilter}
                             />
-                          </span>{" "}
-                          →{" "}
+                          </span>
+                          <span
+                            className="selftest-diff-sep"
+                            aria-hidden="true"
+                          >
+                            →
+                          </span>
                           <strong>
                             <HighlightText
                               text={c.right || "-"}
