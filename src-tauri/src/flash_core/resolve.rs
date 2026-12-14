@@ -43,6 +43,8 @@ fn is_critical_mtk_partition(name: &str) -> bool {
     matches!(
         name.trim().to_ascii_lowercase().as_str(),
         "preloader"
+            | "preloader_a"
+            | "preloader_b"
             | "userdata"
             | "nvram"
             | "nvdata"
@@ -52,6 +54,34 @@ fn is_critical_mtk_partition(name: &str) -> bool {
             | "sec1"
             | "seccfg"
     )
+}
+
+pub fn normalize_lexical_path(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn normalize_zip_relative_path(base_file_rel: &str, target_rel: &str) -> String {
+    let base_dir = Path::new(base_file_rel)
+        .parent()
+        .unwrap_or_else(|| Path::new(""));
+    let joined = base_dir.join(target_rel.replace('\\', "/"));
+    normalize_lexical_path(&joined)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 fn is_critical_fastboot_partition(name: &str) -> bool {
@@ -369,7 +399,27 @@ pub fn small_text_file(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
+fn is_v2_scatter_text(text: &str) -> bool {
+    text.lines().any(|line| {
+        let Some((key, value)) = line.trim().split_once(':') else {
+            return false;
+        };
+        key.trim().trim_start_matches('-').trim() == "config_version"
+            && value
+                .trim()
+                .trim_matches(['"', '\''])
+                .to_ascii_uppercase()
+                .starts_with("V2.")
+    })
+}
+
 pub fn parse_scatter_summary(text: &str) -> Result<(String, &'static str), String> {
+    if is_v2_scatter_text(text) {
+        return Err(
+            "MTK V2.x scatter files require SP Flash Tool V6 (select download_agent/flash.xml or the firmware folder)."
+                .into(),
+        );
+    }
     let field = |name: &str| {
         text.lines().find_map(|line| {
             let (key, value) = line.trim().split_once(':')?;
@@ -450,8 +500,213 @@ pub fn find_mtk_companion_files(
     (da_path, auth_path)
 }
 
-fn is_v6_xml_text(text: &str) -> bool {
+pub struct FlashModeInfo {
+    pub project: Option<String>,
+    pub dagent: Option<String>,
+    pub scatter: Option<String>,
+    pub build_version: Option<String>,
+}
+
+pub fn is_v6_cflashtool_config_text(text: &str) -> bool {
     text.contains("<cflashtool-config")
+}
+
+pub fn is_v6_flash_mode_xml_text(text: &str) -> bool {
+    text.contains("<flash-mode") && text.contains("<scatter")
+}
+
+fn is_v6_xml_text(text: &str) -> bool {
+    is_v6_cflashtool_config_text(text) || is_v6_flash_mode_xml_text(text)
+}
+
+pub fn parse_flash_mode_info(xml: &str) -> Result<FlashModeInfo, String> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut current_tag: Option<String> = None;
+    let mut in_flash_mode = false;
+    let mut info = FlashModeInfo {
+        project: None,
+        dagent: None,
+        scatter: None,
+        build_version: None,
+    };
+    loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            quick_xml::events::Event::Start(tag) => {
+                let name = tag.name().as_ref().to_owned();
+                if name == "flash-mode" {
+                    in_flash_mode = true;
+                } else if in_flash_mode {
+                    current_tag = Some(name);
+                }
+            }
+            quick_xml::events::Event::End(tag) => {
+                if tag.name().as_ref() == "flash-mode" {
+                    in_flash_mode = false;
+                }
+                current_tag = None;
+            }
+            quick_xml::events::Event::Text(text) if in_flash_mode => {
+                let Some(tag) = current_tag.as_deref() else {
+                    continue;
+                };
+                let value = text
+                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
+                    .trim()
+                    .to_owned();
+                if value.is_empty() {
+                    continue;
+                }
+                match tag {
+                    "project" => info.project = Some(value),
+                    "dagent" => info.dagent = Some(value),
+                    "scatter" => info.scatter = Some(value),
+                    "build_version" => info.build_version = Some(value),
+                    _ => {}
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    if info.scatter.is_none() {
+        return Err("MTK V6 flash.xml is missing <scatter>.".into());
+    }
+    Ok(info)
+}
+
+pub fn parse_scatter_xml_summary(xml: &str) -> Result<(String, &'static str), String> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut current_tag: Option<String> = None;
+    let mut chip = String::new();
+    let mut storage_raw = String::new();
+    let mut has_partition = false;
+    loop {
+        match reader.read_event().map_err(|error| error.to_string())? {
+            quick_xml::events::Event::Start(tag) => {
+                let name = tag.name().as_ref().to_owned();
+                if name == "partition_index" {
+                    has_partition = true;
+                } else if name == "storage_type" && storage_raw.is_empty() {
+                    for attr in tag.attributes().flatten() {
+                        if attr.key.as_ref() == "name"
+                            && let Ok(val) =
+                                attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        {
+                            storage_raw = val.into_owned();
+                        }
+                    }
+                }
+                current_tag = Some(name);
+            }
+            quick_xml::events::Event::End(_) => {
+                current_tag = None;
+            }
+            quick_xml::events::Event::Text(text) => {
+                let Some(tag) = current_tag.as_deref() else {
+                    continue;
+                };
+                let value = text
+                    .xml_content(quick_xml::XmlVersion::Implicit1_0)
+                    .trim()
+                    .to_owned();
+                match tag {
+                    "platform" if chip.is_empty() => chip = value,
+                    "storage" if storage_raw.is_empty() => storage_raw = value,
+                    _ => {}
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !regex::Regex::new(r"^(MT\d{4}[A-Z]?|ELBRUS)$")
+        .expect("static chip pattern")
+        .is_match(&chip)
+    {
+        return Err("Unsupported or missing MediaTek platform in the scatter XML.".into());
+    }
+    let storage = match storage_raw.as_str() {
+        "EMMC" | "HW_STORAGE_EMMC" => "EMMC",
+        "UFS" | "HW_STORAGE_UFS" => "UFS",
+        "NAND" | "HW_STORAGE_NAND" => "NAND",
+        _ => return Err("Unsupported or missing storage type in the scatter XML.".into()),
+    };
+    if !has_partition {
+        return Err("The scatter XML has no partitions.".into());
+    }
+    Ok((chip, storage))
+}
+
+pub fn parse_scatter_xml_partition_table(
+    xml: &str,
+    base_dir: Option<&Path>,
+) -> Vec<FirmwarePartitionInfo> {
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut table = Vec::new();
+    let mut in_partition = false;
+    let mut current_tag: Option<String> = None;
+    let mut name = String::new();
+    let mut file_name = String::new();
+    let mut is_download = true;
+    let mut region: Option<String> = None;
+
+    while let Ok(event) = reader.read_event() {
+        match event {
+            quick_xml::events::Event::Start(tag) => {
+                let tag_name = tag.name().as_ref().to_owned();
+                if tag_name == "partition_index" {
+                    in_partition = true;
+                    name.clear();
+                    file_name.clear();
+                    is_download = true;
+                    region = None;
+                } else if in_partition {
+                    current_tag = Some(tag_name);
+                }
+            }
+            quick_xml::events::Event::End(tag) => {
+                if tag.name().as_ref() == "partition_index" && in_partition {
+                    in_partition = false;
+                    if !name.is_empty()
+                        && !file_name.is_empty()
+                        && !file_name.eq_ignore_ascii_case("NONE")
+                    {
+                        let size_bytes = base_dir
+                            .and_then(|dir| fs::metadata(dir.join(&file_name)).ok())
+                            .map(|meta| meta.len());
+                        let critical = is_critical_mtk_partition(&name);
+                        table.push(FirmwarePartitionInfo {
+                            name: name.clone(),
+                            file_name: file_name.clone(),
+                            size_bytes,
+                            default_enabled: is_download,
+                            selectable: true,
+                            critical,
+                            region: region.clone(),
+                        });
+                    }
+                }
+                current_tag = None;
+            }
+            quick_xml::events::Event::Text(text) if in_partition => {
+                let Some(tag) = current_tag.as_deref() else {
+                    continue;
+                };
+                let decoded = text.xml_content(quick_xml::XmlVersion::Implicit1_0);
+                let val = decoded.trim();
+                match tag {
+                    "partition_name" => name = val.to_owned(),
+                    "file_name" => file_name = val.to_owned(),
+                    "is_download" => is_download = !val.eq_ignore_ascii_case("false"),
+                    "region" if !val.is_empty() => region = Some(val.to_owned()),
+                    _ => {}
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    table
 }
 
 fn inspect_single_file(
@@ -505,20 +760,52 @@ fn inspect_single_file(
     }
     if lower.ends_with(".xml") {
         let text = small_text_file(path)?;
-        if !is_v6_xml_text(&text) {
-            return Err("XML file is not an MTK V6 cflashtool-config file.".into());
+        if is_v6_cflashtool_config_text(&text) {
+            let partition_table = parse_v6_partition_table(&text);
+            return Ok(SingleFileDetails {
+                engine: FlashEngine::MtkV6,
+                summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
+                package_product: None,
+                package_chip: None,
+                da_path: None,
+                auth_path: None,
+                partitions: Vec::new(),
+                partition_table,
+            });
         }
-        let partition_table = parse_v6_partition_table(&text);
-        return Ok(SingleFileDetails {
-            engine: FlashEngine::MtkV6,
-            summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
-            package_product: None,
-            package_chip: None,
-            da_path: None,
-            auth_path: None,
-            partitions: Vec::new(),
-            partition_table,
-        });
+        if is_v6_flash_mode_xml_text(&text) {
+            let info = parse_flash_mode_info(&text)?;
+            let parent = path.parent().unwrap_or(path);
+            let scatter_rel = info.scatter.as_deref().unwrap_or_default();
+            let scatter_path = normalize_lexical_path(&parent.join(scatter_rel));
+            let scatter_text = small_text_file(&scatter_path)?;
+            let (chip, storage) = parse_scatter_xml_summary(&scatter_text)?;
+            let partition_table =
+                parse_scatter_xml_partition_table(&scatter_text, scatter_path.parent());
+            let da_path = info
+                .dagent
+                .as_deref()
+                .map(|rel| normalize_lexical_path(&parent.join(rel)))
+                .filter(|p| p.is_file());
+            let (_, auth_path) = find_mtk_companion_files(parent, desktop_dir);
+            return Ok(SingleFileDetails {
+                engine: FlashEngine::MtkV6,
+                summary: Some(format!("{chip} · {storage} · MTK V6")),
+                package_product: info.project,
+                package_chip: Some(chip),
+                da_path,
+                auth_path,
+                partitions: Vec::new(),
+                partition_table,
+            });
+        }
+        if text.contains("MTK_PLATFORM_CFG") {
+            return Err(
+                "Scatter XML requires download_agent/flash.xml (MTK V6). Select download_agent/flash.xml or the firmware folder."
+                    .into(),
+            );
+        }
+        return Err("XML file is not an MTK V6 flash.xml or cflashtool-config file.".into());
     }
     if lower.ends_with(".img") {
         let partition = partition_from_img_name(file_name).unwrap_or("boot");
@@ -637,12 +924,21 @@ fn inspect_zip_entries(archive_path: &Path) -> Result<InspectedPackageEntries, S
                 .is_ok()
                 && is_v6_xml_text(&text)
             {
+                let summary = if is_v6_flash_mode_xml_text(&text) {
+                    parse_flash_mode_info(&text)
+                        .ok()
+                        .and_then(|info| info.project)
+                        .map(|project| format!("{project} · MTK V6"))
+                        .unwrap_or_else(|| "MTK V6 · flash.xml".into())
+                } else {
+                    "MTK V6 · WRITE-PARTITIONS".into()
+                };
                 candidates.push(FirmwareCandidate {
                     name: file_name,
                     relative_path: rel_str,
                     engine: FlashEngine::MtkV6,
                     bytes: Some(size),
-                    summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
+                    summary: Some(summary),
                 });
             }
         } else if let Some(partition) = partition_from_img_name(&file_name) {
@@ -733,12 +1029,21 @@ fn inspect_directory(dir: &Path) -> Result<InspectedPackageEntries, String> {
             if let Ok(text) = small_text_file(&path)
                 && is_v6_xml_text(&text)
             {
+                let summary = if is_v6_flash_mode_xml_text(&text) {
+                    parse_flash_mode_info(&text)
+                        .ok()
+                        .and_then(|info| info.project)
+                        .map(|project| format!("{project} · MTK V6"))
+                        .unwrap_or_else(|| "MTK V6 · flash.xml".into())
+                } else {
+                    "MTK V6 · WRITE-PARTITIONS".into()
+                };
                 candidates.push(FirmwareCandidate {
                     name,
                     relative_path: rel,
                     engine: FlashEngine::MtkV6,
                     bytes: Some(bytes),
-                    summary: Some("MTK V6 · WRITE-PARTITIONS".into()),
+                    summary: Some(summary),
                 });
             }
         } else if let Some(partition) = partition_from_img_name(&name) {
@@ -903,7 +1208,7 @@ fn build_bundle_resolution(
         None
     };
 
-    if let Some(chosen) = picked {
+    if let Some(mut chosen) = picked {
         let mut package_product = None;
         let mut package_chip = None;
         if let Some(summary) = &chosen.summary {
@@ -923,7 +1228,7 @@ fn build_bundle_resolution(
                     .map(str::to_owned);
             }
         }
-        let (da_path, auth_path) = if chosen.engine == FlashEngine::MtkV5 && !is_archive {
+        let (mut da_path, auth_path) = if chosen.engine == FlashEngine::MtkV5 && !is_archive {
             let pkg_dir = normalized
                 .join(&chosen.relative_path)
                 .parent()
@@ -947,15 +1252,67 @@ fn build_bundle_resolution(
                 }
             }
             FlashEngine::MtkV6 => {
-                if is_archive {
+                let xml_text = if is_archive {
                     read_zip_text_entry(&normalized, &chosen.relative_path)
-                        .map(|text| parse_v6_partition_table(&text))
-                        .unwrap_or_default()
                 } else {
-                    let xml_path = normalized.join(&chosen.relative_path);
-                    small_text_file(&xml_path)
-                        .map(|text| parse_v6_partition_table(&text))
-                        .unwrap_or_default()
+                    small_text_file(&normalized.join(&chosen.relative_path)).ok()
+                };
+                match xml_text {
+                    Some(text) if is_v6_flash_mode_xml_text(&text) => {
+                        if let Ok(info) = parse_flash_mode_info(&text) {
+                            package_product = info.project.clone();
+                            let scatter_rel = info.scatter.as_deref().unwrap_or_default();
+                            if is_archive {
+                                let scatter_zip_rel =
+                                    normalize_zip_relative_path(&chosen.relative_path, scatter_rel);
+                                if let Some(scatter_text) =
+                                    read_zip_text_entry(&normalized, &scatter_zip_rel)
+                                {
+                                    if let Ok((chip, storage)) =
+                                        parse_scatter_xml_summary(&scatter_text)
+                                    {
+                                        package_chip = Some(chip.clone());
+                                        chosen.summary =
+                                            Some(format!("{chip} · {storage} · MTK V6"));
+                                    }
+                                    parse_scatter_xml_partition_table(&scatter_text, None)
+                                } else {
+                                    Vec::new()
+                                }
+                            } else {
+                                let flash_xml_path = normalized.join(&chosen.relative_path);
+                                let flash_dir = flash_xml_path.parent().unwrap_or(&normalized);
+                                if let Some(dagent) = info.dagent.as_deref() {
+                                    let candidate_da =
+                                        normalize_lexical_path(&flash_dir.join(dagent));
+                                    if candidate_da.is_file() {
+                                        da_path = Some(candidate_da);
+                                    }
+                                }
+                                let scatter_path =
+                                    normalize_lexical_path(&flash_dir.join(scatter_rel));
+                                if let Ok(scatter_text) = small_text_file(&scatter_path) {
+                                    if let Ok((chip, storage)) =
+                                        parse_scatter_xml_summary(&scatter_text)
+                                    {
+                                        package_chip = Some(chip.clone());
+                                        chosen.summary =
+                                            Some(format!("{chip} · {storage} · MTK V6"));
+                                    }
+                                    parse_scatter_xml_partition_table(
+                                        &scatter_text,
+                                        scatter_path.parent(),
+                                    )
+                                } else {
+                                    Vec::new()
+                                }
+                            }
+                        } else {
+                            Vec::new()
+                        }
+                    }
+                    Some(text) => parse_v6_partition_table(&text),
+                    None => Vec::new(),
                 }
             }
             FlashEngine::Unisoc => {

@@ -12,8 +12,9 @@ use super::device_cmd::{
 use super::logs::append_flash_log_lines;
 use super::ports::{list_com_ports, matches_engine_port, wait_for_com_port};
 use super::resolve::{
-    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard, filter_v5_scatter,
-    filter_v6_partitions, find_mtk_companion_files, normalize_path, parse_scatter_summary,
+    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard,
+    build_v6_console_config_from_flash_mode, filter_v5_scatter, filter_v6_partitions,
+    find_mtk_companion_files, is_v6_flash_mode_xml_text, normalize_path, parse_scatter_summary,
     resolve_adb, resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port,
     small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot,
     validate_fastboot_images, validate_scatter_images, validate_v6,
@@ -542,16 +543,27 @@ fn execute_mtk_v6_target(
     let exe = resolve_vendor_engine(FlashEngine::MtkV6, params.desktop_dir)
         .ok_or("SP Flash Tool V6 was not found.")?;
     let raw_xml = small_text_file(&xml_path)?;
-    let mapping = if resolved.needs_staging && resolved.normalized_path.is_dir() {
-        Some((resolved.normalized_path.as_path(), local_root))
+    let console_xml = if is_v6_flash_mode_xml_text(&raw_xml) {
+        let v6_log_dir = staging.path().join(format!("v6-logs{suffix}"));
+        fs::create_dir_all(&v6_log_dir).map_err(|error| error.to_string())?;
+        build_v6_console_config_from_flash_mode(
+            &xml_path,
+            &raw_xml,
+            &v6_log_dir,
+            params.selected_partitions.is_some(),
+        )?
     } else {
-        None
+        let mapping = if resolved.needs_staging && resolved.normalized_path.is_dir() {
+            Some((resolved.normalized_path.as_path(), local_root))
+        } else {
+            None
+        };
+        v6_rebase_paths(&raw_xml, mapping)?
     };
-    let rebased = v6_rebase_paths(&raw_xml, mapping)?;
     let filtered = if let Some(selected) = params.selected_partitions {
-        filter_v6_partitions(&rebased, selected)?
+        filter_v6_partitions(&console_xml, selected)?
     } else {
-        rebased
+        console_xml
     };
     let command_xml = v6_reboot(&filtered, params.reset)?;
     let preflight_xml = rewrite_v6_port(&command_xml, "COM1")?;

@@ -4,8 +4,10 @@ use std::path::{Component, Path, PathBuf};
 use crate::self_test;
 
 use super::resolve::{
-    active_scatter_partitions, is_remote_path, resolve_vendor_engine, scatter_partition_field,
-    small_text_file,
+    active_scatter_partitions, find_mtk_companion_files, is_remote_path,
+    is_v6_cflashtool_config_text, is_v6_flash_mode_xml_text, normalize_lexical_path,
+    parse_flash_mode_info, parse_scatter_xml_partition_table, resolve_vendor_engine,
+    scatter_partition_field, small_text_file,
 };
 use super::types::{FlashEngine, ResolvedFirmware};
 
@@ -287,6 +289,9 @@ pub fn v6_reboot_action_note(
     }
     let xml_path = resolved_local_package_file(resolved)?;
     let xml = small_text_file(&xml_path).ok()?;
+    if !is_v6_cflashtool_config_text(&xml) {
+        return None;
+    }
     let action = v6_effective_reboot_action(&xml, true)?;
     if action == "DISCONNECT" {
         Some(if chinese {
@@ -788,6 +793,44 @@ pub fn package_storage_summary(
         Some(FlashEngine::MtkV6) => {
             let xml_path = resolved_local_package_file(resolved)?;
             let text = small_text_file(&xml_path).ok()?;
+            if is_v6_flash_mode_xml_text(&text) {
+                let info = parse_flash_mode_info(&text).ok()?;
+                let scatter_rel = info.scatter.as_deref()?;
+                let scatter_path = normalize_lexical_path(
+                    &xml_path
+                        .parent()
+                        .unwrap_or(xml_path.as_path())
+                        .join(scatter_rel),
+                );
+                let scatter_text = small_text_file(&scatter_path).ok()?;
+                let parts = parse_scatter_xml_partition_table(&scatter_text, scatter_path.parent());
+                let active: Vec<String> = parts
+                    .into_iter()
+                    .filter(|p| p.default_enabled)
+                    .filter(|p| {
+                        let lower = p.name.to_ascii_lowercase();
+                        lower == "userdata" || lower == "metadata"
+                    })
+                    .map(|p| p.name)
+                    .collect();
+                return Some(if !active.is_empty() {
+                    if chinese {
+                        format!(
+                            "存储摘要：MTK V6 包含 {}（可能覆盖用户数据）",
+                            active.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "Storage: MTK V6 includes {} (may overwrite user data)",
+                            active.join(", ")
+                        )
+                    }
+                } else if chinese {
+                    "存储摘要：MTK V6 未启用 userdata/metadata".into()
+                } else {
+                    "Storage: MTK V6 does not enable userdata/metadata".into()
+                });
+            }
             Some(summarize_v6_xml_storage(&text, chinese))
         }
         _ => None,
@@ -856,6 +899,196 @@ pub fn filter_v5_scatter(scatter_text: &str, selected: &[String]) -> Result<Stri
         return Err("None of the selected partitions matched the scatter file.".into());
     }
     Ok(output)
+}
+
+pub fn build_v6_console_config_from_flash_mode(
+    flash_xml_path: &Path,
+    flash_xml_text: &str,
+    v6_log_dir: &Path,
+    include_disabled_with_file: bool,
+) -> Result<String, String> {
+    use quick_xml::{
+        Writer,
+        events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event},
+    };
+
+    let info = parse_flash_mode_info(flash_xml_text)?;
+    let flash_dir = flash_xml_path
+        .parent()
+        .ok_or("MTK V6 flash.xml has no parent directory.")?;
+    let scatter_rel = info
+        .scatter
+        .as_deref()
+        .ok_or("MTK V6 flash.xml is missing <scatter>.")?;
+    let scatter_path = normalize_lexical_path(&flash_dir.join(scatter_rel));
+    if !scatter_path.is_file() {
+        return Err(format!(
+            "MTK V6 scatter XML referenced by flash.xml was not found: {}",
+            scatter_path.display()
+        ));
+    }
+    let scatter_dir = scatter_path
+        .parent()
+        .ok_or("MTK V6 scatter XML has no parent directory.")?;
+    let scatter_text = small_text_file(&scatter_path)?;
+    let partitions = parse_scatter_xml_partition_table(&scatter_text, Some(scatter_dir));
+    let mut pt_entries: Vec<(String, PathBuf)> = Vec::new();
+    for part in partitions {
+        if !include_disabled_with_file && !part.default_enabled {
+            continue;
+        }
+        let img_path = normalize_lexical_path(&scatter_dir.join(&part.file_name));
+        if !img_path.is_file() {
+            if part.default_enabled {
+                return Err(format!(
+                    "Missing image '{}' for partition '{}' in {}",
+                    part.file_name,
+                    part.name,
+                    scatter_dir.display()
+                ));
+            }
+            continue;
+        }
+        pt_entries.push((part.name, img_path));
+    }
+    if pt_entries.is_empty() {
+        return Err("No downloadable partitions found in MTK V6 scatter XML.".into());
+    }
+
+    let (_, auth_path) = find_mtk_companion_files(flash_dir, None);
+    let auth_str = auth_path
+        .map(|p| normalize_lexical_path(&p).to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let flash_xml_str = normalize_lexical_path(flash_xml_path)
+        .to_string_lossy()
+        .into_owned();
+    let scatter_str = scatter_path.to_string_lossy().into_owned();
+    let log_dir_str = normalize_lexical_path(v6_log_dir)
+        .to_string_lossy()
+        .into_owned();
+    let system_os = if cfg!(target_os = "windows") {
+        "WINDOWS"
+    } else {
+        "LINUX"
+    };
+
+    let mut writer = Writer::new_with_indent(Vec::with_capacity(2048), b' ', 2);
+    writer
+        .write_event(Event::Decl(BytesDecl::new("1.0", Some("utf-8"), None)))
+        .map_err(|e| e.to_string())?;
+
+    let mut root = BytesStart::new("cflashtool-config");
+    root.push_attribute(("version", "2.0"));
+    writer
+        .write_event(Event::Start(root))
+        .map_err(|e| e.to_string())?;
+
+    writer
+        .write_event(Event::Start(BytesStart::new("general")))
+        .map_err(|e| e.to_string())?;
+
+    let mut connect = BytesStart::new("connect-args");
+    connect.push_attribute(("version", "2.0"));
+    connect.push_attribute(("com_port_name", ""));
+    connect.push_attribute(("timeout_ms", "60000"));
+    connect.push_attribute(("conn_stage", "brom"));
+    writer
+        .write_event(Event::Start(connect))
+        .map_err(|e| e.to_string())?;
+
+    for (tag, val) in [
+        ("flash-xml", flash_xml_str.as_str()),
+        ("auth-file", auth_str.as_str()),
+        ("cert-file", ""),
+    ] {
+        writer
+            .write_event(Event::Start(BytesStart::new(tag)))
+            .map_err(|e| e.to_string())?;
+        if !val.is_empty() {
+            writer
+                .write_event(Event::Text(BytesText::new(val)))
+                .map_err(|e| e.to_string())?;
+        }
+        writer
+            .write_event(Event::End(BytesEnd::new(tag)))
+            .map_err(|e| e.to_string())?;
+    }
+    writer
+        .write_event(Event::End(BytesEnd::new("connect-args")))
+        .map_err(|e| e.to_string())?;
+
+    let mut runtime = BytesStart::new("runtime-parameter");
+    runtime.push_attribute(("version", "2.0"));
+    runtime.push_attribute(("da_log_level", "INFO"));
+    runtime.push_attribute(("system_os", system_os));
+    runtime.push_attribute(("battery_status", "0"));
+    runtime.push_attribute(("log_channel", "UART"));
+    runtime.push_attribute(("checksum_level", "1"));
+    writer
+        .write_event(Event::Empty(runtime))
+        .map_err(|e| e.to_string())?;
+
+    let mut log_info = BytesStart::new("log-info");
+    log_info.push_attribute(("version", "2.0"));
+    log_info.push_attribute(("log_path", log_dir_str.as_str()));
+    log_info.push_attribute(("clean_hours", "2"));
+    writer
+        .write_event(Event::Empty(log_info))
+        .map_err(|e| e.to_string())?;
+
+    writer
+        .write_event(Event::End(BytesEnd::new("general")))
+        .map_err(|e| e.to_string())?;
+
+    writer
+        .write_event(Event::Start(BytesStart::new("commands")))
+        .map_err(|e| e.to_string())?;
+
+    let mut write_parts = BytesStart::new("WRITE-PARTITIONS");
+    write_parts.push_attribute(("version", "1.0"));
+    writer
+        .write_event(Event::Start(write_parts))
+        .map_err(|e| e.to_string())?;
+
+    let mut source_file = BytesStart::new("source-file");
+    source_file.push_attribute(("version", "1.0"));
+    source_file.push_attribute(("file_type", "LOCAL_FILE"));
+    source_file.push_attribute(("file_name", scatter_str.as_str()));
+    writer
+        .write_event(Event::Empty(source_file))
+        .map_err(|e| e.to_string())?;
+
+    writer
+        .write_event(Event::Start(BytesStart::new("flash_list")))
+        .map_err(|e| e.to_string())?;
+    for (name, img_path) in pt_entries {
+        let mut pt = BytesStart::new("pt");
+        pt.push_attribute(("name", name.as_str()));
+        writer
+            .write_event(Event::Start(pt))
+            .map_err(|e| e.to_string())?;
+        writer
+            .write_event(Event::Text(BytesText::new(&img_path.to_string_lossy())))
+            .map_err(|e| e.to_string())?;
+        writer
+            .write_event(Event::End(BytesEnd::new("pt")))
+            .map_err(|e| e.to_string())?;
+    }
+    writer
+        .write_event(Event::End(BytesEnd::new("flash_list")))
+        .map_err(|e| e.to_string())?;
+
+    writer
+        .write_event(Event::End(BytesEnd::new("WRITE-PARTITIONS")))
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_event(Event::End(BytesEnd::new("commands")))
+        .map_err(|e| e.to_string())?;
+    writer
+        .write_event(Event::End(BytesEnd::new("cflashtool-config")))
+        .map_err(|e| e.to_string())?;
+
+    String::from_utf8(writer.into_inner()).map_err(|e| e.to_string())
 }
 
 pub fn filter_v6_partitions(xml: &str, selected: &[String]) -> Result<String, String> {

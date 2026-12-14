@@ -1023,4 +1023,92 @@ Class Name:                 Ports
                 .contains("does not enable userdata/metadata")
         );
     }
+
+    #[test]
+    fn mtk_v6_flash_mode_package_resolves_and_builds_valid_console_xml() {
+        let base = std::env::temp_dir().join(format!("spm-v6-flash-mode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let da_dir = base.join("download_agent");
+        fs::create_dir_all(&da_dir).unwrap();
+        fs::write(da_dir.join("DA_BR.bin"), b"da").unwrap();
+        fs::write(base.join("boot.img"), b"boot").unwrap();
+        fs::write(base.join("userdata.img"), b"userdata").unwrap();
+        fs::write(
+            base.join("MT6835_Android_scatter.txt"),
+            "- general: MTK_PLATFORM_CFG\n  info:\n    - config_version: V2.2.0\n      platform: MT6835\n      project: P6720SKA17\n- storage_type: EMMC\n  description:\n    - general: MTK_STORAGE_CFG\n      info:\n        - storage: EMMC\n  - partition_index: SYS0\n    partition_name: boot_a\n    file_name: boot.img\n    is_download: true\n",
+        )
+        .unwrap();
+        fs::write(
+            base.join("MT6835_Android_scatter.xml"),
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <general name="MTK_PLATFORM_CFG">
+    <config_version name="V2.2.0">
+      <platform>MT6835</platform>
+      <project>P6720SKA17</project>
+    </config_version>
+  </general>
+  <storage_type name="EMMC">
+    <partition_index name="SYS0">
+      <partition_name>boot_a</partition_name>
+      <file_name>boot.img</file_name>
+      <is_download>true</is_download>
+      <region>EMMC_USER</region>
+    </partition_index>
+    <partition_index name="SYS1">
+      <partition_name>userdata</partition_name>
+      <file_name>userdata.img</file_name>
+      <is_download>true</is_download>
+      <region>EMMC_USER</region>
+    </partition_index>
+  </storage_type>
+</root>"#,
+        )
+        .unwrap();
+        let flash_xml_path = da_dir.join("flash.xml");
+        let flash_xml_text = r#"<?xml version="1.0" encoding="UTF-8" ?>
+<flash-mode>
+  <project>P6720SKA17</project>
+  <dagent>DA_BR.bin</dagent>
+  <scatter>../MT6835_Android_scatter.xml</scatter>
+</flash-mode>"#;
+        fs::write(&flash_xml_path, flash_xml_text).unwrap();
+
+        let resolved = resolve::resolve_version(&base.to_string_lossy(), None, None).unwrap();
+        assert_eq!(resolved.engine, Some(FlashEngine::MtkV6));
+        assert_eq!(
+            resolved.selected_file.as_deref(),
+            Some("download_agent/flash.xml")
+        );
+        assert_eq!(resolved.package_chip.as_deref(), Some("MT6835"));
+        assert_eq!(resolved.package_product.as_deref(), Some("P6720SKA17"));
+        assert_eq!(resolved.partition_table.len(), 2);
+
+        let v2_err = resolve::resolve_version(
+            &base.join("MT6835_Android_scatter.txt").to_string_lossy(),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(v2_err.contains("SP Flash Tool V6"));
+
+        let log_dir = base.join("v6-logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        let console = resolve::build_v6_console_config_from_flash_mode(
+            &flash_xml_path,
+            flash_xml_text,
+            &log_dir,
+            false,
+        )
+        .unwrap();
+        let with_reboot = resolve::v6_reboot(&console, true).unwrap();
+        let with_port = resolve::rewrite_v6_port(&with_reboot, "COM4").unwrap();
+        resolve::validate_v6(&with_port, "COM4").unwrap();
+        let filtered = resolve::filter_v6_partitions(&with_port, &["boot_a".into()]).unwrap();
+        resolve::validate_v6(&filtered, "COM4").unwrap();
+        assert!(filtered.contains(r#"name="boot_a""#));
+        assert!(!filtered.contains(r#"name="userdata""#));
+
+        fs::remove_dir_all(base).unwrap();
+    }
 }
