@@ -24,7 +24,7 @@ export function useSelfTestCollection({
   const [error, setError] = useState("");
   const [draft, setDraft] = useState({
     name: "",
-    testType: "IR" as TestType,
+    testType: "SMR" as TestType,
     modelCode: "",
     otaVersion: "",
     note: "",
