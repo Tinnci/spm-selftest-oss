@@ -992,7 +992,7 @@ pub fn build_v6_console_config_from_flash_mode(
     connect.push_attribute(("com_port_name", ""));
     connect.push_attribute(("com_port_type", "USB-PCIE"));
     connect.push_attribute(("timeout_ms", "60000"));
-    connect.push_attribute(("conn_stage", "brom"));
+    connect.push_attribute(("conn_stage", "2nd DA"));
     writer
         .write_event(Event::Start(connect))
         .map_err(|e| e.to_string())?;

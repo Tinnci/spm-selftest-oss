@@ -1107,10 +1107,47 @@ Class Name:                 Ports
         let filtered = resolve::filter_v6_partitions(&with_port, &["boot_a".into()]).unwrap();
         resolve::validate_v6(&filtered, "COM4").unwrap();
         assert!(filtered.contains(r#"<cflashtool-config version="1.0">"#));
+        assert!(filtered.contains(r#"conn_stage="2nd DA""#));
         assert!(!filtered.contains(r#"version="2.0""#));
         assert!(filtered.contains(r#"name="boot_a""#));
         assert!(!filtered.contains(r#"name="userdata""#));
 
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn scatter_xml_with_dual_storage_types_deduplicates_partitions() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <general name="MT6835">
+    <storage_type name="EMMC">
+      <partition_index name="SYS0">
+        <partition_name>boot_a</partition_name>
+        <file_name>boot.img</file_name>
+        <is_download>true</is_download>
+      </partition_index>
+      <partition_index name="SYS1">
+        <partition_name>super</partition_name>
+        <file_name>super.img</file_name>
+        <is_download>true</is_download>
+      </partition_index>
+    </storage_type>
+    <storage_type name="UFS">
+      <partition_index name="SYS0">
+        <partition_name>boot_a</partition_name>
+        <file_name>boot.img</file_name>
+        <is_download>true</is_download>
+      </partition_index>
+      <partition_index name="SYS1">
+        <partition_name>super</partition_name>
+        <file_name>super.img</file_name>
+        <is_download>true</is_download>
+      </partition_index>
+    </storage_type>
+  </general>
+</root>"#;
+        let table = resolve::parse_scatter_xml_partition_table(xml, None);
+        let names: Vec<&str> = table.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, vec!["boot_a", "super"]);
     }
 }

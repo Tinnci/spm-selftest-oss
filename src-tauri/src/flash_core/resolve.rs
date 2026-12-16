@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -643,6 +644,7 @@ pub fn parse_scatter_xml_partition_table(
 ) -> Vec<FirmwarePartitionInfo> {
     let mut reader = quick_xml::Reader::from_str(xml);
     let mut table = Vec::new();
+    let mut seen_names = HashSet::new();
     let mut in_partition = false;
     let mut current_tag: Option<String> = None;
     let mut name = String::new();
@@ -670,6 +672,7 @@ pub fn parse_scatter_xml_partition_table(
                     if !name.is_empty()
                         && !file_name.is_empty()
                         && !file_name.eq_ignore_ascii_case("NONE")
+                        && seen_names.insert(name.to_ascii_lowercase())
                     {
                         let size_bytes = base_dir
                             .and_then(|dir| fs::metadata(dir.join(&file_name)).ok())

@@ -81,6 +81,19 @@ pub struct VendorStreamParser {
     vendor_error_code: Option<String>,
 }
 
+fn extract_v6_sent_partition(line: &str) -> Option<String> {
+    let idx = line.find("of [")?;
+    let rest = &line[idx + 4..];
+    let end = rest.find("] data has been sent")?;
+    let inner = rest[..end].trim();
+    let name = inner.split_whitespace().next().unwrap_or(inner).trim();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_owned())
+    }
+}
+
 fn extract_com_port_label(line: &str) -> Option<String> {
     let upper = line.to_ascii_uppercase();
     let bytes = upper.as_bytes();
@@ -283,11 +296,15 @@ impl VendorStreamParser {
             self.vendor_error_code = Some("SCATTER_UNSUPPORTED".into());
             return None;
         }
-        if lower.starts_with("download failed") || lower.contains("status_download_exception") {
+        if lower.starts_with("download failed")
+            || lower.contains("status_download_exception")
+            || lower.contains("command execute failed")
+        {
             self.failed = true;
         }
         if lower.contains("searching user specified com port")
             || lower.contains("searching usb port")
+            || lower.contains("scan device start")
         {
             let msg = match &self.detected_port {
                 Some(port) => format!("Waiting for {port}"),
@@ -299,6 +316,7 @@ impl VendorStreamParser {
         if lower.contains("searchusbportpool failed")
             || lower.contains("search usb port timed out")
             || lower.contains("failed to find usb port")
+            || lower.contains("scan device com port failed")
             || lower.contains("open com port failed")
             || lower.contains("s_com_port_open_fail")
             || lower.contains("com port not found")
@@ -310,7 +328,10 @@ impl VendorStreamParser {
             return None;
         }
 
-        if lower.contains("usb port is obtained") || lower.contains("com port is obtained") {
+        if lower.contains("usb port is obtained")
+            || lower.contains("com port is obtained")
+            || lower.contains("scan device succeed")
+        {
             self.port_enumerated = true;
             let msg = match &self.detected_port {
                 Some(port) => format!("{port} detected · Connecting…"),
@@ -335,7 +356,7 @@ impl VendorStreamParser {
             return None;
         }
 
-        if lower.contains("brom connected") {
+        if lower.contains("brom connected") || lower.contains("connect brom successed") {
             self.port_enumerated = true;
             self.brom_connected = true;
             return Some(self.apply_update(
@@ -346,7 +367,10 @@ impl VendorStreamParser {
             ));
         }
 
-        if lower.contains("da connected") {
+        if lower.contains("da connected")
+            || lower.contains("enter 1st da mode successed")
+            || lower.contains("enter 2nd da mode successed")
+        {
             self.port_enumerated = true;
             self.da_connected = true;
             return Some(self.apply_update(
@@ -355,6 +379,41 @@ impl VendorStreamParser {
                 None,
                 Some("da_load"),
             ));
+        }
+
+        if let Some(part) = extract_v6_sent_partition(line) {
+            let changed = self.current_partition.as_deref() != Some(part.as_str());
+            if changed {
+                self.current_partition = Some(part.clone());
+                self.last_step_label = Some(part);
+                self.last_percent = None;
+            }
+            self.writes_started = true;
+            if let Some(pct) = parse_vendor_progress_percent(line) {
+                if self.last_percent == Some(pct) {
+                    return None;
+                }
+                let msg = self.format_write_progress(pct);
+                return Some(self.apply_update(
+                    FlashStage::Flashing,
+                    msg,
+                    Some(pct),
+                    Some("partition_write"),
+                ));
+            }
+            if changed {
+                let msg = format!(
+                    "Writing {}…",
+                    self.current_partition.as_deref().unwrap_or("firmware")
+                );
+                return Some(self.apply_update(
+                    FlashStage::Flashing,
+                    msg,
+                    None,
+                    Some("partition_write"),
+                ));
+            }
+            return None;
         }
 
         if lower.contains("write to partition") {
@@ -377,7 +436,11 @@ impl VendorStreamParser {
             ));
         }
 
-        if lower.contains("download succeeded") {
+        if lower.contains("download succeeded")
+            || lower.contains("all command exec done")
+            || lower.contains("cmd:write-partitions command execute successed")
+            || lower.contains("cmd:write-flash command execute successed")
+        {
             self.passed = true;
             return Some(self.apply_update(
                 FlashStage::Verifying,
@@ -387,8 +450,9 @@ impl VendorStreamParser {
             ));
         }
 
-        if lower.contains("watchdog")
-            && (lower.contains("succeed") || lower.contains("ok") || lower.contains("pass"))
+        if (lower.contains("watchdog")
+            && (lower.contains("succeed") || lower.contains("ok") || lower.contains("pass")))
+            || lower.contains("cmd:reboot command execute successed")
         {
             self.reset_reported = true;
             return None;
@@ -604,6 +668,7 @@ pub fn is_vendor_port_search_line(engine: FlashEngine, line: &str) -> bool {
             lower.contains("search usb")
                 || lower.contains("searching usb port")
                 || lower.contains("searching user specified com port")
+                || lower.contains("scan device start")
         }
         FlashEngine::Unisoc => {
             lower.contains("insert device") || lower.contains("waiting for device")
@@ -936,5 +1001,81 @@ mod tests {
             .unwrap();
         assert_eq!(p67.percent, Some(67));
         assert_eq!(p67.message, "Writing super · 67% of this image");
+    }
+
+    #[test]
+    fn replays_mtk_v6_console_mode_end_to_end_and_confirms_success() {
+        let log = Path::new("v6.log");
+        let mut parser = VendorStreamParser::new(FlashEngine::MtkV6);
+        let scan_line = "scan device START, timeout set as 60000 ms.";
+        assert!(super::is_vendor_port_search_line(
+            FlashEngine::MtkV6,
+            scan_line
+        ));
+        assert_eq!(
+            parser.observe(scan_line).unwrap().stage,
+            FlashStage::WaitingPort
+        );
+
+        let port_line = "scan device succeed, symbolic_link: COM://\\\\?\\usb#vid_0e8d&pid_2000@MediaTek PreLoader USB VCOM (Android) (COM46)";
+        let port_evt = parser.observe(port_line).unwrap();
+        assert_eq!(port_evt.substage.as_deref(), Some("brom_handshake"));
+        assert_eq!(parser.detected_port(), Some("COM46"));
+
+        assert_eq!(
+            parser
+                .observe("connect brom successed.")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("da_load")
+        );
+        assert_eq!(
+            parser
+                .observe("enter 1st DA mode successed.")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("da_load")
+        );
+        assert_eq!(
+            parser
+                .observe("enter 2nd DA mode successed.")
+                .unwrap()
+                .substage
+                .as_deref(),
+            Some("da_load")
+        );
+
+        let super_evt = parser
+            .observe("88% of [super [24/25]] data has been sent (about 4.46G)")
+            .unwrap();
+        assert_eq!(super_evt.percent, Some(88));
+        assert_eq!(super_evt.message, "Writing super · 88% of this image");
+        assert_eq!(super_evt.substage.as_deref(), Some("partition_write"));
+
+        let ud_evt = parser
+            .observe("100% of [userdata [25/25]] data has been sent (about 9.26M)")
+            .unwrap();
+        assert_eq!(ud_evt.percent, Some(100));
+        assert_eq!(ud_evt.message, "Writing userdata · 100% of this image");
+
+        let done_evt = parser
+            .observe("CMD:WRITE-PARTITIONS command execute successed.")
+            .unwrap();
+        assert_eq!(done_evt.stage, FlashStage::Verifying);
+        assert_eq!(done_evt.percent, Some(100));
+
+        assert!(
+            parser
+                .observe("CMD:REBOOT command execute successed.")
+                .is_none()
+        );
+        assert!(parser.reset_reported());
+        assert_eq!(
+            parser.observe("All command exec done!").unwrap().stage,
+            FlashStage::Verifying
+        );
+        assert!(parser.complete(ok_exit(), log).is_ok());
     }
 }
