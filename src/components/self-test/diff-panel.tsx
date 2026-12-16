@@ -1,10 +1,4 @@
-import {
-  ArrowLeftRight,
-  ArrowUpLeft,
-  CheckCircle2,
-  Copy,
-  Upload,
-} from "lucide-react";
+import { ArrowLeftRight, ArrowUpLeft, Copy, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -13,12 +7,14 @@ import type {
   SelfTestSummary,
 } from "@/api/self_test";
 import type { DiffJumpTarget } from "@/selftest/check-navigation";
+import { isFrozenCddProp } from "@/selftest/cdd-taxonomy";
 import { Button } from "@/components/ui/button";
 import { HighlightText } from "@/components/ui/highlight-text";
 import { SearchInput } from "@/components/ui/search-input";
 import { Spinner } from "@/components/ui/spinner";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
 import { formatIsoTimestamp } from "@/selftest/date";
+import { CddProgressiveView } from "./cdd-progressive-view";
 import {
   LegacySectionNotice,
   NewlyTrackedDiffGroup,
@@ -35,38 +31,6 @@ type DiffCounts = {
   features: number;
   drm: number;
 };
-
-const FROZEN_CDD_PROPS = new Set([
-  "ro.board.api_level",
-  "ro.board.first_api_level",
-  "ro.vendor.api_level",
-  "ro.product.first_api_level",
-  "ro.build.version.sdk",
-  "ro.build.version.release",
-  "ro.vndk.version",
-  "ro.sf.lcd_density",
-  "ro.product.brand",
-  "ro.product.model",
-  "ro.product.device",
-  "ro.product.name",
-  "ro.product.manufacturer",
-  "ro.product.cpu.abi",
-  "ro.product.cpu.abilist",
-  "ro.product.cpu.abilist64",
-  "ro.opengles.version",
-  "ro.treble.enabled",
-  "ro.boot.dynamic_partitions",
-  "ro.build.ab_update",
-]);
-
-function isCriticalCddProp(key: string): boolean {
-  return (
-    FROZEN_CDD_PROPS.has(key) ||
-    key.startsWith("ro.board.") ||
-    key.startsWith("ro.vendor.api") ||
-    key.startsWith("ro.product.first_api")
-  );
-}
 
 function DiffMonoList({
   items,
@@ -190,7 +154,7 @@ export function DiffPanel({
     if (
       activeJump.highlightProp &&
       frozenOnly &&
-      !isCriticalCddProp(activeJump.highlightProp)
+      !isFrozenCddProp(activeJump.highlightProp)
     ) {
       setFrozenOnly(false);
       return;
@@ -265,16 +229,18 @@ export function DiffPanel({
       )
         .slice()
         .sort((a, b) => {
-          const aCrit = isCriticalCddProp(a.key) ? 0 : 1;
-          const bCrit = isCriticalCddProp(b.key) ? 0 : 1;
+          const aCrit = isFrozenCddProp(a.key) ? 0 : 1;
+          const bCrit = isFrozenCddProp(b.key) ? 0 : 1;
           return aCrit - bCrit || a.key.localeCompare(b.key);
         })
     : [];
   const shownReadonlyCddProps = rawReadonlyCddProps.filter((c) => {
-    if (frozenOnly && !isCriticalCddProp(c.key)) return false;
     if (!diffTerm) return true;
     return `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm);
   });
+  const readonlySummaryProps = Object.fromEntries(
+    rawReadonlyCddProps.map((row) => [row.key, row.right || row.left]),
+  );
   const leftCddCount = cddLeftMissing ? 0 : rawReadonlyCddProps.length;
   const rightCddCount = cddRightMissing ? 0 : rawReadonlyCddProps.length;
   const cddCoverageStrip = cddUnavailable ? (
@@ -346,96 +312,20 @@ export function DiffPanel({
       <div className="selftest-cdd-readonly-wrap">
         {cddCoverageStrip}
         {rawReadonlyCddProps.length > 0 ? (
-          <>
-            <div className="selftest-cdd-readonly-bar">
-              <span className="quiet">
-                {t("selftest.legacy.cddReadonlyFooter", {
-                  count: rawReadonlyCddProps.length,
-                })}
-              </span>
-              <Button
-                type="button"
-                variant={frozenOnly ? "secondary" : "outline"}
-                size="sm"
-                aria-pressed={frozenOnly}
-                onClick={() => setFrozenOnly((v) => !v)}
-              >
-                <CheckCircle2 size={13} aria-hidden="true" />
-                {t("selftest.legacy.cddFrozenOnly")}
-              </Button>
-            </div>
-            <div className="selftest-table-scroll">
-              <table className="selftest-diff-table selftest-cdd-diff-table is-readonly">
-                <thead>
-                  <tr>
-                    <th scope="col">{t("selftest.diffPropColumn")}</th>
-                    <th scope="col">{t("selftest.diffCompareRef")}</th>
-                    <th scope="col">{t("selftest.diffTarget")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shownReadonlyCddProps.map((c) => {
-                    const frozen = isCriticalCddProp(c.key);
-                    const presentVal = c.right || c.left;
-                    const jumped = activeJump?.highlightProp === c.key;
-                    return (
-                      <tr
-                        key={c.key}
-                        data-cdd-prop={c.key}
-                        className={
-                          [
-                            frozen ? "is-cdd-frozen" : "",
-                            jumped
-                              ? `is-jump-highlight is-${activeJump.level}`
-                              : "",
-                          ]
-                            .filter(Boolean)
-                            .join(" ") || undefined
-                        }
-                      >
-                        <th scope="row">
-                          <button
-                            type="button"
-                            className="selftest-cdd-prop-btn"
-                            onClick={() =>
-                              copyWithToast(`${c.key}=${presentVal}`)
-                            }
-                          >
-                            <code className="selftest-cdd-prop-name">
-                              <HighlightText text={c.key} query={diffFilter} />
-                            </code>
-                            {frozen ? (
-                              <span className="selftest-cdd-frozen-tag">
-                                {t("selftest.legacy.cddFrozenBadge")}
-                              </span>
-                            ) : null}
-                          </button>
-                        </th>
-                        {cddLeftMissing ? (
-                          <td className="selftest-cdd-missing-cell">
-                            — {t("selftest.legacy.notInOlder")}
-                          </td>
-                        ) : (
-                          <td className="selftest-cdd-val is-after">
-                            <HighlightText text={c.left} query={diffFilter} />
-                          </td>
-                        )}
-                        {cddRightMissing ? (
-                          <td className="selftest-cdd-missing-cell">
-                            — {t("selftest.legacy.notInOlder")}
-                          </td>
-                        ) : (
-                          <td className="selftest-cdd-val is-after">
-                            <HighlightText text={c.right} query={diffFilter} />
-                          </td>
-                        )}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </>
+          <CddProgressiveView
+            recordKey={`${detail.id}:${compareId}:readonly`}
+            mode="readonly"
+            rows={shownReadonlyCddProps}
+            summaryProps={readonlySummaryProps}
+            filterQuery={diffFilter}
+            leftMissing={cddLeftMissing}
+            rightMissing={cddRightMissing}
+            jumpProp={activeJump?.highlightProp}
+            jumpLevel={activeJump?.level}
+            frozenOnly={frozenOnly}
+            onToggleFrozenOnly={() => setFrozenOnly((v) => !v)}
+            onCopy={(text) => void copyWithToast(text)}
+          />
         ) : (
           <LegacySectionNotice
             title={t("selftest.legacy.cddTitle")}
@@ -784,77 +674,16 @@ export function DiffPanel({
                       count: shownCddPropDiffs.length,
                     })}
                   </h4>
-                  <div className="selftest-table-scroll">
-                    <table className="selftest-diff-table selftest-cdd-diff-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">{t("selftest.diffPropColumn")}</th>
-                          <th scope="col">{t("selftest.diffCompareRef")}</th>
-                          <th scope="col">{t("selftest.diffTarget")}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {shownCddPropDiffs.map((c) => {
-                          const kind = !c.left
-                            ? "added"
-                            : !c.right
-                              ? "removed"
-                              : "changed";
-                          const critical = isCriticalCddProp(c.key);
-                          const jumped = activeJump?.highlightProp === c.key;
-                          return (
-                            <tr
-                              key={c.key}
-                              data-cdd-prop={c.key}
-                              className={`is-changed${critical ? " is-cdd-critical" : ""}${jumped ? ` is-jump-highlight is-${activeJump.level}` : ""}`}
-                            >
-                              <th scope="row">
-                                <button
-                                  type="button"
-                                  className="selftest-cdd-prop-btn"
-                                  onClick={() =>
-                                    copyWithToast(
-                                      `${c.key}: ${c.left || "(not set)"} -> ${c.right || "(not set)"}`,
-                                    )
-                                  }
-                                >
-                                  <span
-                                    className={`selftest-cdd-kind is-${kind}`}
-                                  >
-                                    {t(
-                                      kind === "added"
-                                        ? "selftest.diffKindAdded"
-                                        : kind === "removed"
-                                          ? "selftest.diffKindRemoved"
-                                          : "selftest.diffKindChanged",
-                                    )}
-                                  </span>
-                                  <code className="selftest-cdd-prop-name">
-                                    <HighlightText
-                                      text={c.key}
-                                      query={diffFilter}
-                                    />
-                                  </code>
-                                </button>
-                              </th>
-                              <td className="selftest-cdd-val">
-                                <HighlightText
-                                  text={c.left || "(not set)"}
-                                  query={diffFilter}
-                                />
-                              </td>
-                              <td className="selftest-cdd-val is-after">
-                                <HighlightText
-                                  text={c.right || "(not set)"}
-                                  query={diffFilter}
-                                />
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                  <CddProgressiveView
+                    recordKey={`${detail.id}:${compareId}:diff`}
+                    mode="diff"
+                    rows={shownCddPropDiffs}
+                    summaryProps={detail.cdd_props ?? {}}
+                    filterQuery={diffFilter}
+                    jumpProp={activeJump?.highlightProp}
+                    jumpLevel={activeJump?.level}
+                    onCopy={(text) => void copyWithToast(text)}
+                  />
                 </div>
               ) : null}
 

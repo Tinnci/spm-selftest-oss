@@ -448,6 +448,17 @@ const SMR_CDD_FROZEN_PROPS: &[&str] = &[
     "ro.build.ab_update",
 ];
 
+const SMR_CDD_OPTIONAL_FROZEN_PROPS: &[&str] = &[
+    "ro.config.low_ram",
+    "ro.build.characteristics",
+    "ro.build.version.media_performance_class",
+    "ro.com.google.clientidbase",
+    "cdd.display.size",
+    "cdd.display.density",
+    "cdd.vintf.target_fcm_level",
+    "cdd.kernel.release",
+];
+
 fn is_valid_baseos_value(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -505,6 +516,18 @@ fn evaluate_cdd_checks(
             "warn",
             "crypto_not_encrypted",
             [("value", crypto_state.clone())],
+        ));
+    }
+
+    if is_user_build
+        && let Some(preview_sdk) = record.cdd_props.get("ro.build.version.preview_sdk")
+        && present(preview_sdk)
+        && preview_sdk.trim() != "0"
+    {
+        checks.push(with(
+            "error",
+            "preview_sdk_nonzero",
+            [("value", preview_sdk.trim().to_owned())],
         ));
     }
 
@@ -595,6 +618,32 @@ fn evaluate_cdd_checks(
                     "smr_cdd_prop_changed",
                     [
                         ("prop", (*key).to_owned()),
+                        ("baseline", display_prop(left_val)),
+                        ("current", display_prop(right_val)),
+                    ],
+                ));
+            }
+        }
+
+        let mut opt_keys: BTreeSet<String> = SMR_CDD_OPTIONAL_FROZEN_PROPS
+            .iter()
+            .map(|k| (*k).to_owned())
+            .collect();
+        for key in base.cdd_props.keys().chain(record.cdd_props.keys()) {
+            if key.starts_with("ro.com.google.clientidbase") {
+                opt_keys.insert(key.clone());
+            }
+        }
+        for key in opt_keys {
+            let left_val = base.cdd_props.get(&key).map(String::as_str).unwrap_or("");
+            let right_val = record.cdd_props.get(&key).map(String::as_str).unwrap_or("");
+            if !left_val.is_empty() && !right_val.is_empty() && left_val != right_val {
+                had_smr_violation = true;
+                checks.push(with(
+                    "error",
+                    "smr_cdd_prop_changed",
+                    [
+                        ("prop", key),
                         ("baseline", display_prop(left_val)),
                         ("current", display_prop(right_val)),
                     ],

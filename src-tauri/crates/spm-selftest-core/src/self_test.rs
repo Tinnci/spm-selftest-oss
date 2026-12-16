@@ -601,6 +601,69 @@ pub async fn self_test_run(
 
     let launcher_layout = Some(collect_launcher_layout(&adb, &serial).await);
     let hardware_snapshot = collect_hardware(&adb, &serial, &prop_map).await;
+    let mut cdd_props = extract_cdd_props(&prop_map);
+    if let Some(layout) = &launcher_layout {
+        let size = layout.display_size.trim();
+        if !size.is_empty() && size != "(not set)" {
+            cdd_props.insert("cdd.display.size".to_owned(), size.to_owned());
+        }
+        let density = layout.display_density.trim();
+        if !density.is_empty() && density != "(not set)" {
+            cdd_props.insert("cdd.display.density".to_owned(), density.to_owned());
+        }
+    }
+    if let Ok(kernel_raw) = run_adb(&adb, &["-s", &serial, "shell", "uname", "-r"]).await {
+        let k = kernel_raw.trim();
+        if !k.is_empty() {
+            cdd_props.insert("cdd.kernel.release".to_owned(), k.to_owned());
+        }
+    }
+    if let Ok(vintf_raw) = run_adb(
+        &adb,
+        &[
+            "-s",
+            &serial,
+            "shell",
+            "cat /vendor/etc/vintf/manifest.xml /odm/etc/vintf/manifest.xml 2>/dev/null",
+        ],
+    )
+    .await
+        && let Some(level) = parse_vintf_target_level(&vintf_raw)
+    {
+        cdd_props.insert("cdd.vintf.target_fcm_level".to_owned(), level);
+    }
+    if let Ok(mem_raw) = run_adb(&adb, &["-s", &serial, "shell", "head -n 3 /proc/meminfo"]).await
+        && let Some(mb) = parse_memtotal_mb(&mem_raw)
+    {
+        cdd_props.insert("cdd.memory.total_mb".to_owned(), mb);
+    }
+    if let Ok(apex_raw) = run_adb(
+        &adb,
+        &["-s", &serial, "shell", "pm", "list", "packages", "--apex-only"],
+    )
+    .await
+    {
+        let apex_count = clean_list_lines(&apex_raw, "package:").len();
+        if apex_count > 0 {
+            cdd_props.insert("cdd.apex.count".to_owned(), apex_count.to_string());
+        }
+    }
+    if let Ok(ver_raw) = run_adb(
+        &adb,
+        &[
+            "-s",
+            &serial,
+            "shell",
+            "pm",
+            "list",
+            "packages",
+            "--show-versioncode",
+        ],
+    )
+    .await
+    {
+        cdd_props.extend(parse_key_package_versions(&ver_raw));
+    }
     let selinux = hardware_snapshot
         .active
         .get("selinux")
@@ -649,7 +712,7 @@ pub async fn self_test_run(
             .unwrap_or(crate::checks::DEFAULT_PATCH_VALID_DAYS),
         checks: Vec::new(),
         fields,
-        cdd_props: extract_cdd_props(&prop_map),
+        cdd_props,
         drm_facts,
         drm_sections,
         packages,

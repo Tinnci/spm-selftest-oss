@@ -248,8 +248,20 @@ pub const CDD_EXACT_PROPS: &[&str] = &[
     "ro.build.version.sdk",
     "ro.build.version.release",
     "ro.build.version.codename",
+    "ro.build.version.preview_sdk",
+    "ro.build.version.media_performance_class",
     "ro.vndk.version",
+    "ro.product.vndk.version",
+    "ro.vendor.build.version.sdk",
+    "ro.vendor.build.version.release",
+    "ro.odm.build.version.sdk",
     "ro.treble.enabled",
+    "ro.config.low_ram",
+    "ro.build.characteristics",
+    "ro.com.google.gmsversion",
+    "ro.com.google.clientidbase",
+    "ro.soc.manufacturer",
+    "ro.soc.model",
     "ro.product.brand",
     "ro.product.model",
     "ro.product.device",
@@ -265,6 +277,27 @@ pub const CDD_EXACT_PROPS: &[&str] = &[
     "ro.product.vendor.manufacturer",
     "ro.product.vendor.model",
     "ro.product.vendor.name",
+    "ro.product.odm.brand",
+    "ro.product.odm.device",
+    "ro.product.odm.manufacturer",
+    "ro.product.odm.model",
+    "ro.product.odm.name",
+    "ro.product.product.brand",
+    "ro.product.product.device",
+    "ro.product.product.manufacturer",
+    "ro.product.product.model",
+    "ro.product.product.name",
+    "ro.product.system_ext.brand",
+    "ro.product.system_ext.device",
+    "ro.product.system_ext.manufacturer",
+    "ro.product.system_ext.model",
+    "ro.product.system_ext.name",
+    "ro.system.build.fingerprint",
+    "ro.vendor.build.fingerprint",
+    "ro.product.build.fingerprint",
+    "ro.odm.build.fingerprint",
+    "ro.system_ext.build.fingerprint",
+    "ro.bootimage.build.fingerprint",
     "ro.sf.lcd_density",
     "ro.opengles.version",
     "ro.product.cpu.abi",
@@ -281,6 +314,12 @@ pub const CDD_EXACT_PROPS: &[&str] = &[
     "ro.crypto.type",
     "ro.boot.dynamic_partitions",
     "ro.build.ab_update",
+    "ro.boot.vbmeta.avb_version",
+    "ro.boot.verifiedbootstate",
+    "ro.boot.flash.locked",
+    "ro.boot.veritymode",
+    "ro.hardware.keystore",
+    "ro.hardware.gatekeeper",
     "ro.build.type",
     "ro.build.tags",
     "ro.debuggable",
@@ -292,6 +331,63 @@ pub fn is_cdd_tracked_prop(key: &str) -> bool {
         || key.starts_with("ro.board.")
         || key.starts_with("ro.vendor.api")
         || key.starts_with("ro.product.first_api")
+        || key.starts_with("ro.com.google.clientidbase")
+        || key.starts_with("cdd.")
+}
+
+pub fn parse_vintf_target_level(xml: &str) -> Option<String> {
+    let idx = xml.find("target-level=")?;
+    let rest = &xml[idx + "target-level=".len()..];
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let inner = &rest[1..];
+    let end = inner.find(quote)?;
+    let val = inner[..end].trim();
+    if val.is_empty() {
+        None
+    } else {
+        Some(val.to_owned())
+    }
+}
+
+pub fn parse_memtotal_mb(meminfo: &str) -> Option<String> {
+    for line in meminfo.lines() {
+        if let Some(rest) = line.strip_prefix("MemTotal:") {
+            let kb: u64 = rest
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse().ok())?;
+            return Some((kb / 1024).to_string());
+        }
+    }
+    None
+}
+
+pub const CDD_KEY_PACKAGES: &[&str] = &[
+    "com.google.android.gms",
+    "com.android.vending",
+    "com.google.android.webview",
+];
+
+pub fn parse_key_package_versions(pm_version_raw: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for line in pm_version_raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("package:") else {
+            continue;
+        };
+        let Some((pkg, ver)) = rest.split_once(" versionCode:") else {
+            continue;
+        };
+        let pkg = pkg.trim();
+        let ver = ver.trim();
+        if CDD_KEY_PACKAGES.contains(&pkg) && !ver.is_empty() {
+            out.insert(format!("cdd.pkg.{pkg}"), ver.to_owned());
+        }
+    }
+    out
 }
 
 pub fn extract_cdd_props(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {

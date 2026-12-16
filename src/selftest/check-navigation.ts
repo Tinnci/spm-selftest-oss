@@ -77,6 +77,7 @@ const BASELINE_DIFF_FIELD_BY_CODE: Record<string, string> = {
 const SINGLE_CDD_PROP_BY_CODE: Record<string, string> = {
   vendor_baseos_format_invalid: "ro.vendor.build.version.base_os",
   crypto_not_encrypted: "ro.crypto.state",
+  preview_sdk_nonzero: "ro.build.version.preview_sdk",
 };
 
 const KNOWN_FIELD_SET = new Set<string>(FIELD_ORDER);

@@ -42,6 +42,7 @@ import { SelfTestWorkspace } from "./components/self-test/workspace";
 import { CollectionDialog } from "./components/self-test/collection-dialog";
 import { ChecksPanel } from "./components/self-test/checks-panel";
 import { DiffPanel } from "./components/self-test/diff-panel";
+import { CddProgressiveView } from "./components/self-test/cdd-progressive-view";
 import { LauncherLayoutPanel } from "./components/self-test/launcher-panel";
 import {
   ScrollableTabs,
@@ -238,6 +239,8 @@ export function SelfTestPage({
     nonce: number;
   } | null>(null);
   const [gmsCddOpen, setGmsCddOpen] = useState(false);
+  const [gmsCddFrozenOnly, setGmsCddFrozenOnly] = useState(false);
+  const gmsCddWrapRef = useRef<HTMLDetailsElement>(null);
   const [headerBaselineTarget, setHeaderBaselineTarget] = useState<{
     recordId: string;
     nonce: number;
@@ -248,7 +251,6 @@ export function SelfTestPage({
   } | null>(null);
   const jumpNonceRef = useRef(0);
   const checkFieldRef = useRef<HTMLDivElement>(null);
-  const gmsCddPropRef = useRef<HTMLTableRowElement>(null);
   const baselineBtnRef = useRef<HTMLButtonElement>(null);
   const testTypeSelectRef = useRef<HTMLSelectElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -1211,15 +1213,20 @@ export function SelfTestPage({
   }, [fieldTarget]);
 
   useEffect(() => {
-    if (!gmsCddPropTarget || !gmsCddPropRef.current) return;
-    const row = gmsCddPropRef.current;
-    const reduceMotion = window.matchMedia?.(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
-    row.scrollIntoView?.({
-      block: "center",
-      behavior: reduceMotion ? "auto" : "smooth",
-    });
+    if (!gmsCddPropTarget || !gmsCddOpen || !gmsCddWrapRef.current) return;
+    const esc = (v: string) => v.replace(/["\\]/g, "\\$&");
+    const row = gmsCddWrapRef.current.querySelector<HTMLElement>(
+      `[data-cdd-prop="${esc(gmsCddPropTarget.prop)}"]`,
+    );
+    if (row) {
+      const reduceMotion = window.matchMedia?.(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      row.scrollIntoView?.({
+        block: "center",
+        behavior: reduceMotion ? "auto" : "smooth",
+      });
+    }
     const timeout = window.setTimeout(() => setGmsCddPropTarget(null), 2400);
     return () => window.clearTimeout(timeout);
   }, [gmsCddPropTarget, gmsCddOpen]);
@@ -1628,6 +1635,7 @@ export function SelfTestPage({
               />
               {Object.keys(detail.cdd_props ?? {}).length > 0 ? (
                 <details
+                  ref={gmsCddWrapRef}
                   className="selftest-gms-cdd-details"
                   open={gmsCddOpen}
                   onToggle={(event) => setGmsCddOpen(event.currentTarget.open)}
@@ -1639,56 +1647,27 @@ export function SelfTestPage({
                       })}
                     </span>
                   </summary>
-                  <div className="selftest-table-scroll">
-                    <table className="selftest-diff-table selftest-cdd-diff-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">{t("selftest.diffPropColumn")}</th>
-                          <th scope="col">{t("selftest.diffTarget")}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {Object.entries(detail.cdd_props ?? {})
-                          .sort(([a], [b]) => a.localeCompare(b))
-                          .map(([propKey, propVal]) => {
-                            const jumped =
-                              gmsCddPropTarget?.prop === propKey &&
-                              gmsCddPropTarget.recordId === detail.id;
-                            return (
-                              <tr
-                                key={propKey}
-                                ref={jumped ? gmsCddPropRef : undefined}
-                                data-gms-cdd-prop={propKey}
-                                className={
-                                  jumped
-                                    ? "is-jump-highlight is-warn"
-                                    : undefined
-                                }
-                              >
-                                <th scope="row">
-                                  <button
-                                    type="button"
-                                    className="selftest-cdd-prop-btn"
-                                    onClick={() =>
-                                      void copyWithToast(
-                                        `${propKey}=${propVal}`,
-                                      )
-                                    }
-                                  >
-                                    <code className="selftest-cdd-prop-name">
-                                      {propKey}
-                                    </code>
-                                  </button>
-                                </th>
-                                <td className="selftest-cdd-val">
-                                  {propVal || "(not set)"}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                      </tbody>
-                    </table>
-                  </div>
+                  <CddProgressiveView
+                    recordKey={`${detail.id}:gms`}
+                    mode="single"
+                    rows={Object.entries(detail.cdd_props ?? {}).map(
+                      ([key, right]) => ({
+                        key,
+                        left: "",
+                        right,
+                      }),
+                    )}
+                    summaryProps={detail.cdd_props ?? {}}
+                    jumpProp={
+                      gmsCddPropTarget?.recordId === detail.id
+                        ? gmsCddPropTarget.prop
+                        : undefined
+                    }
+                    jumpLevel="warn"
+                    frozenOnly={gmsCddFrozenOnly}
+                    onToggleFrozenOnly={() => setGmsCddFrozenOnly((v) => !v)}
+                    onCopy={(text) => void copyWithToast(text)}
+                  />
                 </details>
               ) : null}
             </>

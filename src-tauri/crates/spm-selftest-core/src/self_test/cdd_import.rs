@@ -164,14 +164,21 @@ fn parse_feature_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> 
         return false;
     };
     for item in arr {
-        if let Some(name) = item
-            .as_object()
-            .and_then(|o| o.get("name"))
+        let Some(entry) = item.as_object() else {
+            continue;
+        };
+        if let Some(name) = entry
+            .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            parsed.features.insert(name.to_owned());
+            let version = entry.get("version").and_then(Value::as_i64).unwrap_or(0);
+            if version > 0 {
+                parsed.features.insert(format!("{name}={version}"));
+            } else {
+                parsed.features.insert(name.to_owned());
+            }
         }
     }
     true
@@ -185,17 +192,110 @@ fn parse_package_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> 
         return false;
     };
     for item in arr {
-        if let Some(name) = item
-            .as_object()
-            .and_then(|o| o.get("name"))
+        let Some(entry) = item.as_object() else {
+            continue;
+        };
+        if let Some(name) = entry
+            .get("name")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
             parsed.packages.insert(name.to_owned());
+            if CDD_KEY_PACKAGES.contains(&name)
+                && let Some(ver) = entry
+                    .get("long_version_code")
+                    .or_else(|| entry.get("version_code"))
+                    .and_then(value_as_string)
+            {
+                parsed.props.insert(format!("cdd.pkg.{name}"), ver);
+            }
         }
     }
     true
+}
+
+fn parse_display_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> bool {
+    let Some(obj) = root.as_object() else {
+        return false;
+    };
+    let mut matched = false;
+    if let (Some(w), Some(h)) = (
+        obj.get("width_pixels").and_then(value_as_string),
+        obj.get("height_pixels").and_then(value_as_string),
+    ) {
+        parsed
+            .props
+            .insert("cdd.display.size".to_owned(), format!("{w}x{h}"));
+        matched = true;
+    }
+    if let Some(dpi) = obj.get("density_dpi").and_then(value_as_string) {
+        parsed.props.insert("cdd.display.density".to_owned(), dpi.clone());
+        insert_if_absent(&mut parsed.props, "ro.sf.lcd_density", Some(dpi.as_str()));
+        matched = true;
+    }
+    matched
+}
+
+fn parse_vintf_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> bool {
+    let Some(obj) = root.as_object() else {
+        return false;
+    };
+    let mut matched = false;
+    if let Some(fcm) = obj
+        .get("target_fcm_version")
+        .or_else(|| obj.get("fcm_version"))
+        .and_then(value_as_string)
+    {
+        parsed
+            .props
+            .insert("cdd.vintf.target_fcm_level".to_owned(), fcm);
+        matched = true;
+    }
+    if let Some(kernel) = obj
+        .get("kernel_release")
+        .or_else(|| obj.get("kernel_version"))
+        .and_then(value_as_string)
+    {
+        parsed
+            .props
+            .insert("cdd.kernel.release".to_owned(), kernel);
+        matched = true;
+    }
+    matched
+}
+
+fn parse_memory_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> bool {
+    let Some(obj) = root.as_object() else {
+        return false;
+    };
+    if let Some(bytes) = obj.get("total_memory").and_then(Value::as_u64)
+        && bytes > 0
+    {
+        parsed.props.insert(
+            "cdd.memory.total_mb".to_owned(),
+            (bytes / (1024 * 1024)).to_string(),
+        );
+        return true;
+    }
+    false
+}
+
+fn parse_graphics_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> bool {
+    let Some(obj) = root.as_object() else {
+        return false;
+    };
+    if let Some(gl) = obj
+        .get("gl_version")
+        .or_else(|| obj.get("gles_version"))
+        .and_then(value_as_string)
+    {
+        parsed
+            .props
+            .insert("cdd.graphics.gles_version".to_owned(), gl);
+        return true;
+    }
+    false
 }
 
 fn parse_device_info_json(file_name: &str, bytes: &[u8], parsed: &mut ParsedCtsDeviceInfo) {
@@ -212,6 +312,14 @@ fn parse_device_info_json(file_name: &str, bytes: &[u8], parsed: &mut ParsedCtsD
         hit |= parse_feature_device_info(&root, parsed);
     } else if lower.contains("packagedeviceinfo") {
         hit |= parse_package_device_info(&root, parsed);
+    } else if lower.contains("displaydeviceinfo") {
+        hit |= parse_display_device_info(&root, parsed);
+    } else if lower.contains("vintfdeviceinfo") {
+        hit |= parse_vintf_device_info(&root, parsed);
+    } else if lower.contains("memorydeviceinfo") {
+        hit |= parse_memory_device_info(&root, parsed);
+    } else if lower.contains("graphicsdeviceinfo") {
+        hit |= parse_graphics_device_info(&root, parsed);
     } else {
         hit |= parse_property_device_info(&root, parsed);
         hit |= parse_generic_device_info(&root, parsed);
@@ -540,5 +648,154 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&store_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn imports_extended_cts_device_info_and_enforces_clientid_and_preview_sdk() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let store_dir = temp_dir("store_ext");
+        let cts_dir = temp_dir("cts_ext");
+        configure_storage(StorageConfig {
+            root_override: Some(store_dir.clone()),
+            auto_import_legacy: false,
+            ..Default::default()
+        });
+
+        let info_dir = cts_dir.join("device-info-files");
+        std::fs::create_dir_all(&info_dir).unwrap();
+        std::fs::write(
+            info_dir.join("PropertyDeviceInfo.deviceinfo.json"),
+            r#"{
+              "ro_property": [
+                {"name": "ro.product.model", "value": "GigaX_Y32"},
+                {"name": "ro.build.type", "value": "user"},
+                {"name": "ro.build.tags", "value": "release-keys"},
+                {"name": "ro.build.fingerprint", "value": "GDL/Y32/Y32:16/BP2A/1:user/release-keys"},
+                {"name": "ro.com.google.clientidbase", "value": "android-gdl"},
+                {"name": "ro.config.low_ram", "value": "false"},
+                {"name": "ro.build.version.preview_sdk", "value": "0"}
+              ]
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            info_dir.join("DisplayDeviceInfo.deviceinfo.json"),
+            r#"{"width_pixels": 720, "height_pixels": 1600, "density_dpi": 320}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            info_dir.join("VintfDeviceInfo.deviceinfo.json"),
+            r#"{"target_fcm_version": 8, "kernel_release": "6.1.75-android14"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            info_dir.join("MemoryDeviceInfo.deviceinfo.json"),
+            r#"{"total_memory": 4294967296}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            info_dir.join("GraphicsDeviceInfo.deviceinfo.json"),
+            r#"{"gl_version": "3.2"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            info_dir.join("FeatureDeviceInfo.deviceinfo.json"),
+            r#"{"feature": [{"name": "android.hardware.vulkan.version", "version": 4198400}, {"name": "android.hardware.camera"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            info_dir.join("PackageDeviceInfo.deviceinfo.json"),
+            r#"{"package": [{"name": "com.google.android.gms", "long_version_code": 250412000}]}"#,
+        )
+        .unwrap();
+
+        let imported = self_test_import_cts_device_info(
+            cts_dir.to_string_lossy().into_owned(),
+            None,
+            Some("E6765GDL".into()),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            imported.cdd_props.get("cdd.display.size").map(String::as_str),
+            Some("720x1600")
+        );
+        assert_eq!(
+            imported.cdd_props.get("cdd.display.density").map(String::as_str),
+            Some("320")
+        );
+        assert_eq!(
+            imported
+                .cdd_props
+                .get("cdd.vintf.target_fcm_level")
+                .map(String::as_str),
+            Some("8")
+        );
+        assert_eq!(
+            imported.cdd_props.get("cdd.kernel.release").map(String::as_str),
+            Some("6.1.75-android14")
+        );
+        assert_eq!(
+            imported.cdd_props.get("cdd.memory.total_mb").map(String::as_str),
+            Some("4096")
+        );
+        assert_eq!(
+            imported
+                .cdd_props
+                .get("cdd.graphics.gles_version")
+                .map(String::as_str),
+            Some("3.2")
+        );
+        assert_eq!(
+            imported
+                .cdd_props
+                .get("cdd.pkg.com.google.android.gms")
+                .map(String::as_str),
+            Some("250412000")
+        );
+        assert!(
+            imported
+                .features
+                .iter()
+                .any(|f| f == "android.hardware.vulkan.version=4198400")
+        );
+
+        let mut smr = imported.clone();
+        smr.id = "smr-ext".to_owned();
+        smr.test_type = "SMR".to_owned();
+        smr.fields.insert(
+            "baseos".to_owned(),
+            "GDL/Y32/Y32:16/BP2A/1:user/release-keys".to_owned(),
+        );
+        smr.cdd_props
+            .insert("ro.com.google.clientidbase".to_owned(), "android-other".to_owned());
+        smr.cdd_props
+            .insert("ro.build.version.preview_sdk".to_owned(), "1".to_owned());
+        let checks = crate::checks::evaluate(&smr, Some(&imported));
+        assert!(checks.iter().any(|c| {
+            c.code == "smr_cdd_prop_changed"
+                && c.params.get("prop").map(String::as_str) == Some("ro.com.google.clientidbase")
+        }));
+        assert!(checks.iter().any(|c| c.code == "preview_sdk_nonzero"));
+
+        assert_eq!(
+            parse_vintf_target_level(r#"<manifest version="1.0" type="device" target-level="8">"#),
+            Some("8".to_owned())
+        );
+        assert_eq!(
+            parse_memtotal_mb("MemTotal:        4194304 kB\n"),
+            Some("4096".to_owned())
+        );
+        let vers = parse_key_package_versions(
+            "package:com.google.android.gms versionCode:250412000\npackage:com.example.foo versionCode:1\n",
+        );
+        assert_eq!(
+            vers.get("cdd.pkg.com.google.android.gms").map(String::as_str),
+            Some("250412000")
+        );
+
+        let _ = std::fs::remove_dir_all(&store_dir);
+        let _ = std::fs::remove_dir_all(&cts_dir);
     }
 }

@@ -2470,6 +2470,150 @@
   margin-bottom: 8px;
 }
 
+.selftest-cdd-progressive {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.selftest-cdd-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+  gap: 8px;
+}
+
+.selftest-cdd-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+}
+
+.selftest-cdd-summary-card.is-alert {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  background: color-mix(in srgb, var(--danger) 5%, var(--card));
+}
+
+.selftest-cdd-summary-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.selftest-cdd-summary-val {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+  word-break: break-word;
+}
+
+.selftest-cdd-alert-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--danger);
+  flex: none;
+}
+
+.selftest-cdd-frozen-card {
+  border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--line));
+  border-left: 3px solid var(--danger);
+  border-radius: 10px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.selftest-cdd-frozen-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--danger) 8%, var(--card));
+  color: var(--danger-strong);
+  font-size: 12.5px;
+}
+
+.selftest-cdd-group {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  overflow: hidden;
+}
+
+.selftest-cdd-group.is-mismatch {
+  border-color: color-mix(in srgb, var(--warn) 44%, var(--line));
+}
+
+.selftest-cdd-group-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.selftest-cdd-group[open] > .selftest-cdd-group-summary {
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+}
+
+.selftest-cdd-group-title {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.selftest-cdd-group-count {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
+}
+
+.selftest-cdd-prop-stack {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  text-align: left;
+}
+
+.selftest-cdd-prop-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.selftest-cdd-mismatch-tag {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warning-strong);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.selftest-cdd-consistent-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .selftest-check-row.is-navigable,
   .selftest-check-jump-btn svg,
