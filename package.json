@@ -1,6 +1,6 @@
 {
   "name": "spm-selftest",
-  "version": "0.1.59-dev.10",
+  "version": "0.1.59-dev.11",
   "private": true,
   "type": "module",
   "workspaces": [
