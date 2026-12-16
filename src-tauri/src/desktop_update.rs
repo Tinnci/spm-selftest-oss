@@ -172,6 +172,7 @@ impl Mirror {
     }
 }
 
+#[allow(deprecated)]
 pub fn ensure_tls_provider() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
