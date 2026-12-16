@@ -132,6 +132,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    ImportCts {
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        model_code: Option<String>,
+        #[arg(long, value_enum)]
+        r#type: Option<TypeArg>,
+        #[arg(long)]
+        json: bool,
+    },
     Flash {
         path: String,
         #[arg(long)]
@@ -373,6 +384,7 @@ fn run() -> ExitCode {
                     "export",
                     "backup",
                     "import",
+                    "import-cts",
                     "launcher",
                     "flash",
                     "flash-history",
@@ -685,6 +697,39 @@ fn run() -> ExitCode {
                             summary.records,
                             summary.blobs,
                             summary.reviews
+                        );
+                        ExitCode::from(EXIT_OK)
+                    }
+                }
+                Err(error) => fail(error, EXIT_CAPTURE),
+            }
+        }
+        Commands::ImportCts {
+            path,
+            name,
+            model_code,
+            r#type,
+            json,
+        } => {
+            let result = spm_selftest_core::self_test::self_test_import_cts_device_info(
+                path.to_string_lossy().into_owned(),
+                name,
+                model_code,
+                r#type.map(|t| t.as_str().to_owned()),
+            );
+            match result {
+                Ok(record) => {
+                    if json {
+                        print_json(&record)
+                    } else {
+                        println!(
+                            "id={} name={} type={} cdd_props={} features={} packages={}",
+                            record.id,
+                            record.name,
+                            record.test_type,
+                            record.cdd_props.len(),
+                            record.features.len(),
+                            record.packages.len()
                         );
                         ExitCode::from(EXIT_OK)
                     }

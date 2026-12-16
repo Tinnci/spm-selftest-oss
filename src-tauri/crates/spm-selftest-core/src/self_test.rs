@@ -6,6 +6,7 @@ use crate::review::{self, Artifacts, ReviewLedger};
 
 mod adb;
 mod archive;
+mod cdd_import;
 pub mod collector;
 mod diff;
 mod exporter;
@@ -14,6 +15,7 @@ mod launcher;
 pub mod storage;
 pub use adb::*;
 pub use archive::*;
+pub use cdd_import::*;
 pub use collector::*;
 pub use diff::*;
 pub use exporter::*;
@@ -116,6 +118,8 @@ pub struct SelfTestRecord {
     #[serde(default)]
     pub checks: Vec<SelfTestCheck>,
     pub fields: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cdd_props: BTreeMap<String, String>,
     pub drm_facts: Vec<String>,
     pub drm_sections: Vec<DrmSection>,
     pub packages: Vec<String>,
@@ -178,6 +182,8 @@ struct StoredSelfTestRecord {
     #[serde(default)]
     pub checks: Vec<SelfTestCheck>,
     pub fields: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cdd_props: BTreeMap<String, String>,
     pub drm_facts: Vec<String>,
     pub drm_sections: Vec<DrmSection>,
     #[serde(default)]
@@ -285,6 +291,8 @@ pub struct SelfTestDiff {
     pub launcher_overlay_diffs: Vec<SelfTestFieldDiff>,
     #[serde(default)]
     pub newly_tracked_overlays: Vec<SelfTestFieldDiff>,
+    #[serde(default)]
+    pub cdd_prop_diffs: Vec<SelfTestFieldDiff>,
 }
 
 pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
@@ -635,6 +643,7 @@ pub async fn self_test_run(
             .unwrap_or(crate::checks::DEFAULT_PATCH_VALID_DAYS),
         checks: Vec::new(),
         fields,
+        cdd_props: extract_cdd_props(&prop_map),
         drm_facts,
         drm_sections,
         packages,
@@ -1063,6 +1072,7 @@ mod tests {
                     "brand/model:16/V14/user/release-keys".into(),
                 ),
             ]),
+            cdd_props: BTreeMap::new(),
             drm_facts: vec!["securityLevel=L1".into()],
             drm_sections: vec![DrmSection {
                 name: "services".into(),

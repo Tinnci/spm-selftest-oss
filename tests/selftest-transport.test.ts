@@ -74,9 +74,10 @@ describe("SelfTest plugin transport contract", () => {
     await client.adbRestart();
     await client.backupExport("en");
     await client.backupImport("en");
+    await client.importCtsDeviceInfo("en");
     await client.waitDevice(undefined, "SER1", 10);
 
-    expect(SELF_TEST_COMMANDS).toHaveLength(22);
+    expect(SELF_TEST_COMMANDS).toHaveLength(23);
     expect(invoked).toEqual(
       SELF_TEST_COMMANDS.map((cmd) => `plugin:spm-selftest|${cmd}`),
     );

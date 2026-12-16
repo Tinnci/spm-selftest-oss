@@ -22,6 +22,7 @@ Default permissions for SPM Self-Test plugin commands
 - `allow-self-test-storage`
 - `allow-self-test-backup-export`
 - `allow-self-test-backup-import`
+- `allow-self-test-import-cts-device-info`
 - `allow-self-test-review-plan`
 - `allow-self-test-review-status`
 - `allow-self-test-review-save`
@@ -240,6 +241,32 @@ Enables the self_test_get command without any pre-configured scope.
 <td>
 
 Denies the self_test_get command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-import-cts-device-info`
+
+</td>
+<td>
+
+Enables the self_test_import_cts_device_info command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-import-cts-device-info`
+
+</td>
+<td>
+
+Denies the self_test_import_cts_device_info command without any pre-configured scope.
 
 </td>
 </tr>

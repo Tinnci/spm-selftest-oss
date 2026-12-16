@@ -11,6 +11,7 @@ import type { i18n as I18nInstance } from "i18next";
 import {
   createSelfTestClient,
   exportSelfTestBackup,
+  importCtsDeviceInfo,
   importSelfTestBackup,
   selfTestAdbRestart,
   selfTestDelete,
@@ -109,6 +110,8 @@ const moduleDefaultClient: SelfTestClient = {
   backupExport: (language) => exportSelfTestBackup(language),
   backupImport: (language, overwrite, path) =>
     importSelfTestBackup(language, overwrite, path),
+  importCtsDeviceInfo: (language, options) =>
+    importCtsDeviceInfo(language, options),
   waitDevice: (adbPath, serial, timeoutSecs) =>
     selfTestWaitDevice(adbPath, serial, timeoutSecs),
 };

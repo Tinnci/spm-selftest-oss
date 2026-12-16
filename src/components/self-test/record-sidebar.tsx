@@ -96,6 +96,7 @@ export function RecordSidebar({
   onExportSelected,
   onBulkDelete,
   onImportBackup,
+  onImportCts,
   extraBulkActions,
 }: {
   recordTags: RecordTagVisibility;
@@ -140,6 +141,7 @@ export function RecordSidebar({
   onExportSelected?: (ids: string[]) => void;
   onBulkDelete?: (ids: string[]) => void;
   onImportBackup?: () => void;
+  onImportCts?: () => void;
   extraBulkActions?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -215,6 +217,24 @@ export function RecordSidebar({
                   }
                 />
                 <TooltipContent>{t("selftest.exportAllCsv")}</TooltipContent>
+              </Tooltip>
+            ) : null}
+            {onImportCts ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("settings.ctsImport")}
+                      disabled={loadingRecords}
+                      onClick={onImportCts}
+                    >
+                      <Upload aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <TooltipContent>{t("settings.ctsImport")}</TooltipContent>
               </Tooltip>
             ) : null}
             <Tooltip>
@@ -592,6 +612,14 @@ export function RecordSidebar({
                                 <Lock size={10} aria-hidden="true" />
                                 <ShieldCheck size={11} aria-hidden="true" />
                                 {t("selftest.baseline.lockedBadge")}
+                              </Badge>
+                            ) : null}
+                            {rec.tags?.includes("cts-deviceinfo") ? (
+                              <Badge
+                                variant="outline"
+                                className="selftest-cts-badge"
+                              >
+                                CTS
                               </Badge>
                             ) : null}
                             {compareId === rec.id ? (

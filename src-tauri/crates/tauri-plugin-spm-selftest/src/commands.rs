@@ -308,6 +308,65 @@ pub async fn self_test_backup_import<R: Runtime>(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
+pub async fn self_test_import_cts_device_info<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+    path: Option<String>,
+    name: Option<String>,
+    model_code: Option<String>,
+    test_type: Option<String>,
+    locale: Option<String>,
+) -> Result<Option<SelfTestRecord>, SelfTestError> {
+    let started = Instant::now();
+    let result = import_cts_inner(app, path, name, model_code, test_type, locale).await;
+    emit_op(
+        &state,
+        "selftest.import_cts",
+        started,
+        result.as_ref().err().map(|e| e.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
+}
+
+async fn import_cts_inner<R: Runtime>(
+    app: AppHandle<R>,
+    path: Option<String>,
+    name: Option<String>,
+    model_code: Option<String>,
+    test_type: Option<String>,
+    locale: Option<String>,
+) -> Result<Option<SelfTestRecord>, SelfTestError> {
+    let selected = if let Some(explicit) = path.filter(|s| !s.trim().is_empty()) {
+        explicit
+    } else {
+        let zh = locale.as_deref() != Some("en");
+        let title = if zh {
+            "导入 CTS DeviceInfo 基线 (ZIP / JSON)"
+        } else {
+            "Import CTS DeviceInfo baseline (ZIP / JSON)"
+        };
+        let Some(picked) = crate::dialog_util::pick_file(&app, |dialog| {
+            dialog
+                .set_title(title)
+                .add_filter("CTS DeviceInfo (ZIP / JSON)", &["zip", "json"])
+        })
+        .await
+        else {
+            return Ok(None);
+        };
+        picked.to_string_lossy().into_owned()
+    };
+    tokio::task::spawn_blocking(move || {
+        self_test::self_test_import_cts_device_info(selected, name, model_code, test_type)
+            .map(Some)
+    })
+    .await
+    .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
 pub async fn self_test_export_file<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, PluginState>,

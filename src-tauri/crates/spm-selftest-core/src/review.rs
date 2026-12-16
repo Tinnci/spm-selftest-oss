@@ -512,6 +512,7 @@ mod tests {
                 params: BTreeMap::new(),
             }],
             fields: BTreeMap::new(),
+            cdd_props: BTreeMap::new(),
             drm_facts: Vec::new(),
             drm_sections: Vec::new(),
             packages: Vec::new(),
@@ -546,6 +547,7 @@ mod tests {
             features_same: Vec::new(),
             launcher_overlay_diffs: Vec::new(),
             newly_tracked_overlays: Vec::new(),
+            cdd_prop_diffs: Vec::new(),
         }
     }
 

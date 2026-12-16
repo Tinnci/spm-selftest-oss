@@ -96,6 +96,7 @@ spm-selftest-cli export <ID> --format md|json|csv|xlsx|txt4 \
 
 spm-selftest-cli backup --out <FILE.zip> --json
 spm-selftest-cli import <FILE.zip> [--overwrite] --json
+spm-selftest-cli import-cts <DIR_OR_ZIP_OR_JSON> [--name <NAME>] [--model-code <CODE>] [--type ir|mr|smr|lr] --json
 ```
 
 ## Flashing Tool Discovery & Troubleshooting

@@ -378,6 +378,7 @@ mod tests {
             patch_valid_days: 90,
             checks: Vec::new(),
             fields: BTreeMap::new(),
+            cdd_props: BTreeMap::new(),
             drm_facts: Vec::new(),
             drm_sections: Vec::new(),
             packages: Vec::new(),

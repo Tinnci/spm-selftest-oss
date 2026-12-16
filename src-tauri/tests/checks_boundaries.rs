@@ -44,6 +44,7 @@ fn record(test_type: &str) -> SelfTestRecord {
         patch_valid_days: 90,
         checks: Vec::new(),
         fields,
+        cdd_props: BTreeMap::new(),
         drm_facts: Vec::new(),
         drm_sections: Vec::new(),
         packages: Vec::new(),

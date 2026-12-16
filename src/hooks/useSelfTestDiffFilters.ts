@@ -54,13 +54,15 @@ export function useSelfTestDiffFilters({
         fields:
           diff.field_changes.length +
           (diff.launcher_overlay_diffs?.length ?? 0),
+        cdd: diff.cdd_prop_diffs?.length ?? 0,
         packages: diff.packages_added.length + diff.packages_removed.length,
         features: diff.features_added.length + diff.features_removed.length,
         drm: diff.drm_facts_added.length + diff.drm_facts_removed.length,
       }
-    : { fields: 0, packages: 0, features: 0, drm: 0 };
+    : { fields: 0, cdd: 0, packages: 0, features: 0, drm: 0 };
   const diffTotal =
     diffCounts.fields +
+    diffCounts.cdd +
     diffCounts.packages +
     diffCounts.features +
     diffCounts.drm;

@@ -309,7 +309,7 @@ export function SelfTestPage({
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffFilter, setDiffFilter] = useState("");
   const [diffScope, setDiffScope] = useState<
-    "all" | "fields" | "packages" | "features" | "drm"
+    "all" | "fields" | "cdd" | "packages" | "features" | "drm"
   >("all");
   const [exportedPath, setExportedPath] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -1267,6 +1267,32 @@ export function SelfTestPage({
       }
       onBulkDelete={requestBulkDelete}
       onImportBackup={onImportBackup}
+      onImportCts={
+        isDesktop()
+          ? () => {
+              void client
+                .importCtsDeviceInfo(locale())
+                .then((record) => {
+                  if (!record) return;
+                  toast.success(
+                    t("settings.ctsImported", {
+                      name: record.name,
+                      props: Object.keys(record.cdd_props ?? {}).length,
+                    }),
+                    { timeout: 5000 },
+                  );
+                  void refreshList(record.id);
+                })
+                .catch((error) => {
+                  toast.error(
+                    t("settings.backupFailed", {
+                      message: errorText(error),
+                    }),
+                  );
+                });
+            }
+          : undefined
+      }
       extraBulkActions={renderBulkActions?.({ selectedIds, records })}
     />
   );

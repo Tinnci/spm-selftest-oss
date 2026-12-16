@@ -37,6 +37,7 @@ import type {
 } from "./api/host_perf";
 import {
   exportSelfTestBackup,
+  importCtsDeviceInfo,
   importSelfTestBackup,
   selfTestStorage,
 } from "./api/self_test";
@@ -108,9 +109,9 @@ export function SettingsDialog({
   const toast = useToast();
   const [storage, setStorage] = useState("");
   const [loadingStorage, setLoadingStorage] = useState(false);
-  const [backupAction, setBackupAction] = useState<"export" | "import" | null>(
-    null,
-  );
+  const [backupAction, setBackupAction] = useState<
+    "export" | "import" | "importCts" | null
+  >(null);
   const [backupOverwrite, setBackupOverwrite] = useState(false);
   const [backupStatus, setBackupStatus] = useState("");
 
@@ -167,6 +168,31 @@ export function SettingsDialog({
         if (res.imported > 0) {
           onBackupImported?.();
         }
+      }
+    } catch (error) {
+      const message = t("settings.backupFailed", {
+        message: formatErrorMessage(error),
+      });
+      setBackupStatus(message);
+      toast.error(message);
+    } finally {
+      setBackupAction(null);
+    }
+  }
+
+  async function handleImportCts() {
+    setBackupAction("importCts");
+    setBackupStatus("");
+    try {
+      const record = await importCtsDeviceInfo(language);
+      if (record) {
+        const message = t("settings.ctsImported", {
+          name: record.name,
+          props: Object.keys(record.cdd_props ?? {}).length,
+        });
+        setBackupStatus(message);
+        toast.success(message, { timeout: 5000 });
+        onBackupImported?.();
       }
     } catch (error) {
       const message = t("settings.backupFailed", {
@@ -409,6 +435,21 @@ export function SettingsDialog({
                         <Upload aria-hidden="true" />
                       )}
                       {t("settings.backupImport")}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        backupAction !== null || collecting || !desktop()
+                      }
+                      onClick={() => void handleImportCts()}
+                    >
+                      {backupAction === "importCts" ? (
+                        <Spinner aria-hidden="true" />
+                      ) : (
+                        <Upload aria-hidden="true" />
+                      )}
+                      {t("settings.ctsImport")}
                     </Button>
                   </div>
                   <label className="settings-check">

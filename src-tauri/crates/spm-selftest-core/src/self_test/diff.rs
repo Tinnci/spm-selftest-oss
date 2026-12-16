@@ -199,6 +199,24 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         }
     }
 
+    let mut cdd_prop_diffs = Vec::new();
+    if !left.cdd_props.is_empty() && !right.cdd_props.is_empty() {
+        let mut prop_keys = BTreeSet::new();
+        prop_keys.extend(left.cdd_props.keys().cloned());
+        prop_keys.extend(right.cdd_props.keys().cloned());
+        for key in prop_keys {
+            let l = left.cdd_props.get(&key).map(String::as_str).unwrap_or("");
+            let r = right.cdd_props.get(&key).map(String::as_str).unwrap_or("");
+            if l != r {
+                cdd_prop_diffs.push(SelfTestFieldDiff {
+                    key,
+                    left: l.to_owned(),
+                    right: r.to_owned(),
+                });
+            }
+        }
+    }
+
     SelfTestDiff {
         left_id: left.id.clone(),
         right_id: right.id.clone(),
@@ -217,5 +235,6 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         features_same,
         launcher_overlay_diffs,
         newly_tracked_overlays,
+        cdd_prop_diffs,
     }
 }

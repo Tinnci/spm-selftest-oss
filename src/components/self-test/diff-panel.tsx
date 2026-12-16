@@ -16,14 +16,27 @@ import {
   type NewlyTrackedRow,
 } from "./legacy-capture-notice";
 
-export type DiffScope = "all" | "fields" | "packages" | "features" | "drm";
+export type DiffScope =
+  "all" | "fields" | "cdd" | "packages" | "features" | "drm";
 
 type DiffCounts = {
   fields: number;
+  cdd?: number;
   packages: number;
   features: number;
   drm: number;
 };
+
+function isCriticalCddProp(key: string): boolean {
+  return (
+    key.startsWith("ro.board.") ||
+    key.startsWith("ro.vendor.api") ||
+    key.startsWith("ro.product.first_api") ||
+    key === "ro.sf.lcd_density" ||
+    key === "ro.build.version.sdk" ||
+    key === "ro.vndk.version"
+  );
+}
 
 function DiffMonoList({
   items,
@@ -129,11 +142,17 @@ export function DiffPanel({
       : diff.key_fields
     : [];
   const showFields = diffScope === "all" || diffScope === "fields";
+  const showCdd = diffScope === "all" || diffScope === "cdd";
   const showDrm = diffScope === "all" || diffScope === "drm";
   const showPackages = diffScope === "all" || diffScope === "packages";
   const showFeatures = diffScope === "all" || diffScope === "features";
   const diffTerm = diffFilter.trim().toLowerCase();
   const shownOverlayDiffs = (diff?.launcher_overlay_diffs ?? []).filter((c) =>
+    !diffTerm
+      ? true
+      : `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm),
+  );
+  const shownCddPropDiffs = (diff?.cdd_prop_diffs ?? []).filter((c) =>
     !diffTerm
       ? true
       : `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm),
@@ -168,6 +187,7 @@ export function DiffPanel({
   const hasScopeChanges =
     (showFields &&
       (shownFieldChanges.length > 0 || shownOverlayDiffs.length > 0)) ||
+    (showCdd && shownCddPropDiffs.length > 0) ||
     (showDrm && (shownDrmAdded.length > 0 || shownDrmRemoved.length > 0)) ||
     (showPackages &&
       (shownPkgsAdded.length > 0 || shownPkgsRemoved.length > 0)) ||
@@ -266,6 +286,11 @@ export function DiffPanel({
                   key: "fields",
                   label: t("selftest.diffScopeFields"),
                   count: diffCounts.fields,
+                },
+                {
+                  key: "cdd",
+                  label: t("selftest.diffScopeCdd"),
+                  count: diffCounts.cdd ?? 0,
                 },
                 {
                   key: "packages",
@@ -400,6 +425,85 @@ export function DiffPanel({
                       </div>
                     ))}
                   </dl>
+                </div>
+              ) : null}
+
+              {showCdd && shownCddPropDiffs.length ? (
+                <div>
+                  <h4>
+                    {t("selftest.diffCddProps", {
+                      count: shownCddPropDiffs.length,
+                    })}
+                  </h4>
+                  <div className="selftest-table-scroll">
+                    <table className="selftest-diff-table selftest-cdd-diff-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">{t("selftest.diffPropColumn")}</th>
+                          <th scope="col">{t("selftest.diffCompareRef")}</th>
+                          <th scope="col">{t("selftest.diffTarget")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {shownCddPropDiffs.map((c) => {
+                          const kind = !c.left
+                            ? "added"
+                            : !c.right
+                              ? "removed"
+                              : "changed";
+                          const critical = isCriticalCddProp(c.key);
+                          return (
+                            <tr
+                              key={c.key}
+                              className={`is-changed${critical ? " is-cdd-critical" : ""}`}
+                            >
+                              <th scope="row">
+                                <button
+                                  type="button"
+                                  className="selftest-cdd-prop-btn"
+                                  onClick={() =>
+                                    copyWithToast(
+                                      `${c.key}: ${c.left || "(not set)"} -> ${c.right || "(not set)"}`,
+                                    )
+                                  }
+                                >
+                                  <span
+                                    className={`selftest-cdd-kind is-${kind}`}
+                                  >
+                                    {t(
+                                      kind === "added"
+                                        ? "selftest.diffKindAdded"
+                                        : kind === "removed"
+                                          ? "selftest.diffKindRemoved"
+                                          : "selftest.diffKindChanged",
+                                    )}
+                                  </span>
+                                  <code className="selftest-cdd-prop-name">
+                                    <HighlightText
+                                      text={c.key}
+                                      query={diffFilter}
+                                    />
+                                  </code>
+                                </button>
+                              </th>
+                              <td className="selftest-cdd-val">
+                                <HighlightText
+                                  text={c.left || "(not set)"}
+                                  query={diffFilter}
+                                />
+                              </td>
+                              <td className="selftest-cdd-val is-after">
+                                <HighlightText
+                                  text={c.right || "(not set)"}
+                                  query={diffFilter}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               ) : null}
 

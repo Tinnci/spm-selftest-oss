@@ -240,6 +240,71 @@ pub fn extract_key_fields(props: &BTreeMap<String, String>) -> BTreeMap<String, 
     out
 }
 
+pub const CDD_EXACT_PROPS: &[&str] = &[
+    "ro.board.api_level",
+    "ro.board.first_api_level",
+    "ro.vendor.api_level",
+    "ro.product.first_api_level",
+    "ro.build.version.sdk",
+    "ro.build.version.release",
+    "ro.build.version.codename",
+    "ro.vndk.version",
+    "ro.treble.enabled",
+    "ro.product.brand",
+    "ro.product.model",
+    "ro.product.device",
+    "ro.product.name",
+    "ro.product.manufacturer",
+    "ro.product.system.brand",
+    "ro.product.system.device",
+    "ro.product.system.manufacturer",
+    "ro.product.system.model",
+    "ro.product.system.name",
+    "ro.product.vendor.brand",
+    "ro.product.vendor.device",
+    "ro.product.vendor.manufacturer",
+    "ro.product.vendor.model",
+    "ro.product.vendor.name",
+    "ro.sf.lcd_density",
+    "ro.opengles.version",
+    "ro.product.cpu.abi",
+    "ro.product.cpu.abilist",
+    "ro.product.cpu.abilist32",
+    "ro.product.cpu.abilist64",
+    "ro.product.locale",
+    "ro.build.version.base_os",
+    "ro.vendor.build.version.base_os",
+    "ro.build.version.security_patch",
+    "ro.vendor.build.security_patch",
+    "ro.bootimage.build.security_patch",
+    "ro.crypto.state",
+    "ro.crypto.type",
+    "ro.boot.dynamic_partitions",
+    "ro.build.ab_update",
+    "ro.build.type",
+    "ro.build.tags",
+    "ro.debuggable",
+    "ro.adb.secure",
+];
+
+pub fn is_cdd_tracked_prop(key: &str) -> bool {
+    CDD_EXACT_PROPS.contains(&key)
+        || key.starts_with("ro.board.")
+        || key.starts_with("ro.vendor.api")
+        || key.starts_with("ro.product.first_api")
+}
+
+pub fn extract_cdd_props(props: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (key, value) in props {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() && is_cdd_tracked_prop(key) {
+            out.insert(key.clone(), trimmed.to_owned());
+        }
+    }
+    out
+}
+
 pub fn audit_unmapped_props(
     props: &BTreeMap<String, String>,
     fields: &BTreeMap<String, String>,

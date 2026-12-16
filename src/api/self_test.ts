@@ -26,6 +26,7 @@ export const SELF_TEST_COMMANDS = [
   "self_test_adb_restart",
   "self_test_backup_export",
   "self_test_backup_import",
+  "self_test_import_cts_device_info",
   "self_test_wait_device",
 ] as const;
 
@@ -262,6 +263,7 @@ export type SelfTestRecord = {
   patch_valid_days: number;
   checks: SelfTestCheck[];
   fields: Record<string, string>;
+  cdd_props?: Record<string, string>;
   drm_facts: string[];
   drm_sections: DrmSection[];
   packages: string[];
@@ -315,6 +317,7 @@ export type SelfTestDiff = {
   key_fields: { key: string; left: string; right: string }[];
   launcher_overlay_diffs?: { key: string; left: string; right: string }[];
   newly_tracked_overlays?: { key: string; left: string; right: string }[];
+  cdd_prop_diffs?: { key: string; left: string; right: string }[];
   drm_facts_added: string[];
   drm_facts_removed: string[];
   packages_added: string[];
@@ -542,6 +545,23 @@ export function createSelfTestClient(transport: SelfTestTransport) {
         ...(path ? { path } : {}),
       });
     },
+    importCtsDeviceInfo(
+      language: Language,
+      options?: {
+        path?: string;
+        name?: string;
+        modelCode?: string;
+        testType?: TestType;
+      },
+    ): Promise<SelfTestRecord | null> {
+      return invoke<SelfTestRecord | null>("self_test_import_cts_device_info", {
+        locale: language,
+        ...(options?.path ? { path: options.path } : {}),
+        ...(options?.name ? { name: options.name } : {}),
+        ...(options?.modelCode ? { modelCode: options.modelCode } : {}),
+        ...(options?.testType ? { testType: options.testType } : {}),
+      });
+    },
     waitDevice(
       adbPath: string | undefined,
       serial: string,
@@ -693,6 +713,18 @@ export function importSelfTestBackup(
   path?: string,
 ): Promise<BackupArchiveSummary | null> {
   return defaultClient.backupImport(language, overwrite, path);
+}
+
+export function importCtsDeviceInfo(
+  language: Language,
+  options?: {
+    path?: string;
+    name?: string;
+    modelCode?: string;
+    testType?: TestType;
+  },
+): Promise<SelfTestRecord | null> {
+  return defaultClient.importCtsDeviceInfo(language, options);
 }
 
 export function selfTestWaitDevice(

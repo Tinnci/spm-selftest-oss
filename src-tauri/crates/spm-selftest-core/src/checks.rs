@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Local, NaiveDate};
 
@@ -417,8 +417,257 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
     }
 
     evaluate_gemini_placement(record, &mut checks);
+    evaluate_cdd_checks(record, baseline, &mut checks);
 
     checks
+}
+
+const SMR_API_LEVEL_PROPS: &[&str] = &[
+    "ro.board.api_level",
+    "ro.board.first_api_level",
+    "ro.vendor.api_level",
+    "ro.product.first_api_level",
+    "ro.build.version.sdk",
+    "ro.build.version.release",
+    "ro.vndk.version",
+];
+
+const SMR_CDD_FROZEN_PROPS: &[&str] = &[
+    "ro.sf.lcd_density",
+    "ro.product.brand",
+    "ro.product.model",
+    "ro.product.device",
+    "ro.product.name",
+    "ro.product.manufacturer",
+    "ro.product.cpu.abi",
+    "ro.product.cpu.abilist",
+    "ro.product.cpu.abilist64",
+    "ro.opengles.version",
+    "ro.treble.enabled",
+    "ro.boot.dynamic_partitions",
+    "ro.build.ab_update",
+];
+
+fn is_valid_baseos_value(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("DEFAULT")
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    if trimmed.contains(':') {
+        return trimmed.ends_with(":user/release-keys") || trimmed.ends_with("/user/release-keys");
+    }
+    true
+}
+
+fn is_api_level_prop(key: &str) -> bool {
+    SMR_API_LEVEL_PROPS.contains(&key)
+        || key.starts_with("ro.board.")
+        || key.starts_with("ro.vendor.api")
+        || key.starts_with("ro.product.first_api")
+}
+
+fn display_prop(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "(not set)".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn sample_changes(added: &[&str], removed: &[&str]) -> String {
+    let mut parts = Vec::new();
+    for name in added.iter().take(3) {
+        parts.push(format!("+{name}"));
+    }
+    for name in removed.iter().take(3usize.saturating_sub(parts.len())) {
+        parts.push(format!("-{name}"));
+    }
+    parts.join(", ")
+}
+
+fn evaluate_cdd_checks(
+    record: &SelfTestRecord,
+    baseline: Option<&SelfTestRecord>,
+    checks: &mut Vec<SelfTestCheck>,
+) {
+    let build_type = field(record, "buildtype");
+    let is_user_build = build_type.eq_ignore_ascii_case("user");
+    if is_user_build
+        && let Some(crypto_state) = record.cdd_props.get("ro.crypto.state")
+        && present(crypto_state)
+        && !crypto_state.eq_ignore_ascii_case("encrypted")
+    {
+        checks.push(with(
+            "warn",
+            "crypto_not_encrypted",
+            [("value", crypto_state.clone())],
+        ));
+    }
+
+    if is_smr(record) {
+        let baseos = field(record, "baseos");
+        if present(baseos) && !is_valid_baseos_value(baseos) {
+            checks.push(with(
+                "error",
+                "baseos_format_invalid",
+                [("value", baseos.trim().to_owned())],
+            ));
+        }
+        if let Some(vbaseos) = record.cdd_props.get("ro.vendor.build.version.base_os")
+            && present(vbaseos)
+            && !is_valid_baseos_value(vbaseos)
+        {
+            checks.push(with(
+                "error",
+                "vendor_baseos_format_invalid",
+                [("value", vbaseos.trim().to_owned())],
+            ));
+        }
+    }
+
+    let Some(base) = baseline else {
+        return;
+    };
+
+    if !is_smr(record)
+        && let (Some(left_dpi), Some(right_dpi)) = (
+            base.cdd_props.get("ro.sf.lcd_density"),
+            record.cdd_props.get("ro.sf.lcd_density"),
+        )
+        && left_dpi.trim() != right_dpi.trim()
+    {
+        checks.push(with(
+            "warn",
+            "lcd_density_changed",
+            [
+                ("baseline", left_dpi.trim().to_owned()),
+                ("current", right_dpi.trim().to_owned()),
+            ],
+        ));
+    }
+
+    if !is_smr(record) {
+        return;
+    }
+
+    let mut had_cdd_baseline = false;
+    let mut had_smr_violation = false;
+
+    if !base.cdd_props.is_empty() && !record.cdd_props.is_empty() {
+        had_cdd_baseline = true;
+        let mut api_keys = BTreeSet::new();
+        for key in SMR_API_LEVEL_PROPS {
+            api_keys.insert((*key).to_owned());
+        }
+        for key in base.cdd_props.keys().chain(record.cdd_props.keys()) {
+            if is_api_level_prop(key) {
+                api_keys.insert(key.clone());
+            }
+        }
+        for key in api_keys {
+            let left_val = base.cdd_props.get(&key).map(String::as_str).unwrap_or("");
+            let right_val = record.cdd_props.get(&key).map(String::as_str).unwrap_or("");
+            if left_val != right_val {
+                had_smr_violation = true;
+                checks.push(with(
+                    "error",
+                    "smr_api_level_prop_changed",
+                    [
+                        ("prop", key),
+                        ("baseline", display_prop(left_val)),
+                        ("current", display_prop(right_val)),
+                    ],
+                ));
+            }
+        }
+
+        for key in SMR_CDD_FROZEN_PROPS {
+            let left_val = base.cdd_props.get(*key).map(String::as_str).unwrap_or("");
+            let right_val = record.cdd_props.get(*key).map(String::as_str).unwrap_or("");
+            if left_val != right_val {
+                had_smr_violation = true;
+                checks.push(with(
+                    "error",
+                    "smr_cdd_prop_changed",
+                    [
+                        ("prop", (*key).to_owned()),
+                        ("baseline", display_prop(left_val)),
+                        ("current", display_prop(right_val)),
+                    ],
+                ));
+            }
+        }
+    } else {
+        for (field_key, prop_name) in [
+            ("firstapi", "ro.product.first_api_level"),
+            ("board_api_level", "ro.board.api_level"),
+            ("sdk", "ro.build.version.sdk"),
+        ] {
+            let left_val = field(base, field_key);
+            let right_val = field(record, field_key);
+            if present(left_val) && present(right_val) && left_val.trim() != right_val.trim() {
+                had_cdd_baseline = true;
+                had_smr_violation = true;
+                checks.push(with(
+                    "error",
+                    "smr_api_level_prop_changed",
+                    [
+                        ("prop", prop_name.to_owned()),
+                        ("baseline", left_val.trim().to_owned()),
+                        ("current", right_val.trim().to_owned()),
+                    ],
+                ));
+            }
+        }
+    }
+
+    if !base.features.is_empty() && !record.features.is_empty() {
+        had_cdd_baseline = true;
+        let left_set: BTreeSet<&str> = base.features.iter().map(String::as_str).collect();
+        let right_set: BTreeSet<&str> = record.features.iter().map(String::as_str).collect();
+        let added: Vec<&str> = right_set.difference(&left_set).copied().collect();
+        let removed: Vec<&str> = left_set.difference(&right_set).copied().collect();
+        if !added.is_empty() || !removed.is_empty() {
+            had_smr_violation = true;
+            checks.push(with(
+                "error",
+                "smr_features_changed",
+                [
+                    ("added", added.len().to_string()),
+                    ("removed", removed.len().to_string()),
+                    ("sample", sample_changes(&added, &removed)),
+                ],
+            ));
+        }
+    }
+
+    if !base.packages.is_empty() && !record.packages.is_empty() {
+        had_cdd_baseline = true;
+        let left_set: BTreeSet<&str> = base.packages.iter().map(String::as_str).collect();
+        let right_set: BTreeSet<&str> = record.packages.iter().map(String::as_str).collect();
+        let added: Vec<&str> = right_set.difference(&left_set).copied().collect();
+        let removed: Vec<&str> = left_set.difference(&right_set).copied().collect();
+        if !added.is_empty() || !removed.is_empty() {
+            had_smr_violation = true;
+            checks.push(with(
+                "warn",
+                "smr_packages_changed",
+                [
+                    ("added", added.len().to_string()),
+                    ("removed", removed.len().to_string()),
+                    ("sample", sample_changes(&added, &removed)),
+                ],
+            ));
+        }
+    }
+
+    if had_cdd_baseline && !had_smr_violation {
+        checks.push(check("pass", "smr_cdd_frozen_ok"));
+    }
 }
 
 fn is_gemini_item(item: &crate::self_test::LauncherItem) -> bool {
@@ -553,6 +802,7 @@ mod tests {
                 ("baseos".into(), "(not set)".into()),
                 ("model".into(), "Demo".into()),
             ]),
+            cdd_props: BTreeMap::new(),
             drm_facts: vec![],
             drm_sections: vec![],
             packages: vec![],
@@ -888,5 +1138,93 @@ mod tests {
                 "missing {expected}"
             );
         }
+    }
+
+    #[test]
+    fn smr_flags_added_board_api_level_while_mr_allows_it() {
+        let mut base = record("IR");
+        base.cdd_props.insert("ro.vendor.api_level".into(), "33".into());
+        base.cdd_props.insert("ro.sf.lcd_density".into(), "320".into());
+
+        let mut smr = record("SMR");
+        smr.fields.insert(
+            "baseos".into(),
+            "brand/model/dev:16/B1/1:user/release-keys".into(),
+        );
+        smr.cdd_props.insert("ro.vendor.api_level".into(), "33".into());
+        smr.cdd_props.insert("ro.board.api_level".into(), "33".into());
+        smr.cdd_props.insert("ro.sf.lcd_density".into(), "320".into());
+
+        let smr_checks = evaluate(&smr, Some(&base));
+        let api_err = smr_checks
+            .iter()
+            .find(|c| c.code == "smr_api_level_prop_changed")
+            .unwrap();
+        assert_eq!(api_err.level, "error");
+        assert_eq!(
+            api_err.params.get("prop").map(String::as_str),
+            Some("ro.board.api_level")
+        );
+        assert_eq!(
+            api_err.params.get("baseline").map(String::as_str),
+            Some("(not set)")
+        );
+        assert_eq!(
+            api_err.params.get("current").map(String::as_str),
+            Some("33")
+        );
+
+        let mut mr = record("MR");
+        mr.cdd_props = smr.cdd_props.clone();
+        let mr_checks = evaluate(&mr, Some(&base));
+        assert!(
+            !mr_checks
+                .iter()
+                .any(|c| c.code == "smr_api_level_prop_changed")
+        );
+    }
+
+    #[test]
+    fn smr_checks_baseos_typo_features_packages_and_passes_when_frozen() {
+        let mut base = record("IR");
+        base.fields.insert(
+            "fingerprint".into(),
+            "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys".into(),
+        );
+        base.cdd_props.insert("ro.vendor.api_level".into(), "33".into());
+        base.cdd_props.insert("ro.sf.lcd_density".into(), "320".into());
+        base.features = vec!["android.hardware.camera".into()];
+        base.packages = vec!["com.android.settings".into()];
+
+        let mut clean_smr = record("SMR");
+        clean_smr.fields.insert(
+            "baseos".into(),
+            "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys".into(),
+        );
+        clean_smr.cdd_props = base.cdd_props.clone();
+        clean_smr.features = base.features.clone();
+        clean_smr.packages = base.packages.clone();
+        assert!(has(
+            &evaluate(&clean_smr, Some(&base)),
+            "smr_cdd_frozen_ok",
+            "pass"
+        ));
+
+        let mut bad_smr = clean_smr.clone();
+        bad_smr.fields.insert(
+            "baseos".into(),
+            "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keyss".into(),
+        );
+        bad_smr.cdd_props.insert("ro.sf.lcd_density".into(), "360".into());
+        bad_smr
+            .features
+            .push("android.hardware.nfc".into());
+        bad_smr.packages.push("com.comm.sys.push".into());
+        let bad_checks = evaluate(&bad_smr, Some(&base));
+        assert!(has(&bad_checks, "baseos_format_invalid", "error"));
+        assert!(has(&bad_checks, "smr_cdd_prop_changed", "error"));
+        assert!(has(&bad_checks, "smr_features_changed", "error"));
+        assert!(has(&bad_checks, "smr_packages_changed", "warn"));
+        assert!(!bad_checks.iter().any(|c| c.code == "smr_cdd_frozen_ok"));
     }
 }

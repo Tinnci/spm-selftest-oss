@@ -25,6 +25,17 @@ const checkIcons = {
   warn: AlertTriangle,
   pass: CheckCircle2,
 };
+const CDD_CHECK_CODES = new Set([
+  "smr_api_level_prop_changed",
+  "smr_cdd_prop_changed",
+  "smr_features_changed",
+  "smr_packages_changed",
+  "smr_cdd_frozen_ok",
+  "baseos_format_invalid",
+  "vendor_baseos_format_invalid",
+  "crypto_not_encrypted",
+  "lcd_density_changed",
+]);
 
 export function ChecksPanel({
   ref,
@@ -218,12 +229,27 @@ export function ChecksPanel({
                 const Icon = checkIcons[level];
                 return groups[level].map((check, index) => {
                   const action = getAction(check);
+                  const isCdd = CDD_CHECK_CODES.has(check.code);
+                  const propName = check.params.prop;
                   return (
                     <li
                       key={`${level}-${check.code}-${index}`}
-                      className={`selftest-check-row is-${level}`}
+                      className={`selftest-check-row is-${level}${isCdd ? " is-cdd" : ""}`}
                     >
                       <Icon size={14} aria-hidden="true" />
+                      {isCdd ? (
+                        <Badge
+                          variant="outline"
+                          className={`selftest-cdd-tag is-${level}`}
+                        >
+                          CDD
+                        </Badge>
+                      ) : null}
+                      {propName ? (
+                        <code className="selftest-cdd-prop-chip">
+                          {propName}
+                        </code>
+                      ) : null}
                       <span className="selftest-check-text">
                         <span className="sr-only">
                           {t(`selftest.checkStatus.${level}`)}{" "}

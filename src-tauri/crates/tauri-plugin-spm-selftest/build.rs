@@ -17,6 +17,7 @@ const COMMANDS: &[&str] = &[
     "self_test_storage",
     "self_test_backup_export",
     "self_test_backup_import",
+    "self_test_import_cts_device_info",
     "self_test_review_plan",
     "self_test_review_status",
     "self_test_review_save",

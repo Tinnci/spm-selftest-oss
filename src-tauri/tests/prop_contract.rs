@@ -28,6 +28,7 @@ fn build_record(fields: BTreeMap<String, String>) -> SelfTestRecord {
         patch_valid_days: 90,
         checks: vec![],
         fields,
+        cdd_props: BTreeMap::new(),
         drm_facts: vec![],
         drm_sections: vec![],
         packages: vec![],

@@ -111,6 +111,7 @@ impl Builder {
                 commands::self_test_storage,
                 commands::self_test_backup_export,
                 commands::self_test_backup_import,
+                commands::self_test_import_cts_device_info,
                 commands::self_test_review_plan,
                 commands::self_test_review_status,
                 commands::self_test_review_save,
