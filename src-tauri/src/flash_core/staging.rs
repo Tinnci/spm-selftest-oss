@@ -22,29 +22,44 @@ pub fn is_prepare_cancelled() -> bool {
     PREPARE_CANCELLED.load(Ordering::SeqCst)
 }
 
-pub struct StagingDir(PathBuf);
+pub struct StagingDir {
+    dir: PathBuf,
+    lease: Option<cache::EntryLeaseGuard>,
+}
 
 impl StagingDir {
     pub fn create(cache_root: &Path) -> Result<Self, String> {
-        let base = cache_root.join("direct-flash");
+        let mut base = cache_root.join("direct-flash");
+        if cfg!(windows) {
+            let temp = std::env::temp_dir();
+            if temp.as_os_str().len() < base.as_os_str().len() {
+                base = temp
+            }
+            if let Ok(dir) = cache::resolve_cache_dir(&cache::load_cache_config())
+                && dir.join(".spm-short-v1").is_file()
+                && dir.as_os_str().len() < base.as_os_str().len()
+            {
+                base = dir;
+            }
+        }
         fs::create_dir_all(&base).map_err(|error| error.to_string())?;
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_nanos();
-        let dir = base.join(format!("{}-{stamp}", std::process::id()));
+        let dir = base.join(format!("spm-{:x}-{stamp:x}", std::process::id()));
         fs::create_dir(&dir).map_err(|error| error.to_string())?;
-        Ok(Self(dir))
+        Ok(Self { dir, lease: None })
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.dir
     }
 }
 
 impl Drop for StagingDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -185,7 +200,7 @@ fn copy_file_tracked(
     let _ = output.set_len(total);
     let mut buffer = vec![0_u8; 1024 * 1024];
     let mut copied = 0_u64;
-    let label = source.display().to_string();
+    let label = source.file_name().unwrap_or_default().to_string_lossy();
     loop {
         if is_prepare_cancelled() {
             return Err("Staging cancelled by user.".into());
@@ -286,6 +301,159 @@ fn extract_with_progress(
     })
 }
 
+fn compatibility_risk(path: &Path, engine: super::types::FlashEngine) -> bool {
+    let text = path.to_string_lossy();
+    let units = text.encode_utf16().count();
+    match engine {
+        super::types::FlashEngine::Fastboot => units >= 248,
+        _ => units >= 220 || !text.is_ascii(),
+    }
+}
+
+#[cfg(windows)]
+fn short_name(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut output = vec![0u16; 32768];
+    let len = unsafe { GetShortPathNameW(wide.as_ptr(), output.as_mut_ptr(), output.len() as u32) }
+        as usize;
+    if len == 0 || len >= output.len() {
+        return None;
+    }
+    let candidate = PathBuf::from(std::ffi::OsString::from_wide(&output[..len]));
+    (candidate != path && candidate.canonicalize().ok()? == path.canonicalize().ok()?)
+        .then_some(candidate)
+}
+
+fn target_paths(root: &Path, resolved: &ResolvedFirmware) -> Vec<PathBuf> {
+    if root.is_file() {
+        return vec![root.to_owned()];
+    }
+    resolved
+        .selected_file
+        .iter()
+        .map(|rel| root.join(rel))
+        .chain(
+            resolved
+                .partitions
+                .iter()
+                .map(|image| root.join(&image.relative_path)),
+        )
+        .chain(std::iter::once(root.to_owned()))
+        .collect()
+}
+
+pub fn execution_payload(
+    resolved: &ResolvedFirmware,
+    staging: &mut StagingDir,
+    on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
+) -> Result<PathBuf, String> {
+    let _input = cache::protect_path(&resolved.normalized_path);
+    let local = prepare_local_payload(resolved, staging, on_progress)?;
+    staging.lease = cache::protect_path(&local);
+    if !cfg!(windows) {
+        return Ok(local);
+    }
+    let engine = resolved.engine.ok_or("Missing flash engine.")?;
+    let paths = target_paths(&local, resolved);
+    if !paths.iter().any(|p| compatibility_risk(p, engine)) {
+        return Ok(local);
+    }
+    let single = local.is_file();
+    let package = if single {
+        local.parent().ok_or("Missing firmware directory.")?
+    } else {
+        local.as_path()
+    };
+    #[cfg(windows)]
+    let relative = if single {
+        Path::new(local.file_name().ok_or("Missing firmware filename.")?)
+    } else {
+        Path::new("")
+    };
+    let fits = |root: &Path| {
+        paths.iter().all(|p| {
+            p.strip_prefix(package)
+                .is_ok_and(|rel| root.join(rel).to_string_lossy().encode_utf16().count() < 260)
+        })
+    };
+    let ready = |path: PathBuf, progress: &mut (dyn FnMut(FlashProgressEvent) + Send)| {
+        emit_transfer_event(
+            progress,
+            FlashStage::Staging,
+            "Short path ready.".into(),
+            Some(100),
+            None,
+            None,
+        );
+        Ok(path)
+    };
+    #[cfg(windows)]
+    if let Some(short) = short_name(package)
+        && fits(&short)
+        && !compatibility_risk(&short, engine)
+    {
+        return ready(
+            if single { short.join(relative) } else { short },
+            on_progress,
+        );
+    }
+    let dest = staging.path().join("f");
+    let standalone = single
+        && matches!(
+            engine,
+            super::types::FlashEngine::Unisoc | super::types::FlashEngine::Fastboot
+        );
+    if !standalone && !fits(&dest) {
+        return Err("Firmware path too long.".into());
+    }
+    if !single
+        && staging
+            .path()
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .starts_with(package.canonicalize().map_err(|e| e.to_string())?)
+    {
+        return Err("Choose a staging directory outside the firmware package.".into());
+    }
+    #[cfg(windows)]
+    if !standalone && std::os::windows::fs::symlink_dir(package, &dest).is_ok() {
+        return ready(if single { dest.join(relative) } else { dest }, on_progress);
+    }
+    if single && !standalone {
+        return if paths
+            .iter()
+            .any(|p| p.to_string_lossy().encode_utf16().count() >= 260)
+        {
+            Err("Firmware path too long.".into())
+        } else {
+            Ok(local)
+        };
+    }
+    let bytes = if single {
+        fs::metadata(&local).map_err(|e| e.to_string())?.len()
+    } else {
+        dir_total_bytes(&local)
+    };
+    if cache::available_disk_bytes(staging.path()).is_some_and(|free| free < bytes) {
+        return Err("Insufficient space for short path staging.".into());
+    }
+    let result = if standalone {
+        let file = dest.with_extension(if engine == super::types::FlashEngine::Unisoc {
+            "pac"
+        } else {
+            "img"
+        });
+        copy_file_with_progress(&local, &file, on_progress)?;
+        file
+    } else {
+        copy_dir_tree(&local, &dest, on_progress)?;
+        dest
+    };
+    ready(result, on_progress)
+}
+
 pub fn prepare_local_payload(
     resolved: &ResolvedFirmware,
     staging: &StagingDir,
@@ -301,6 +469,38 @@ pub fn prepare_local_payload(
         } else {
             None
         };
+
+    let cache_identity = if resolved.is_archive
+        && cache_config.enabled
+        && let Ok(meta) = fs::metadata(&resolved.normalized_path)
+        && let Ok(modified) = meta.modified()
+    {
+        let size = meta.len();
+        let nanos = modified
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        let mtime_high = (nanos >> 32) as u32;
+        let mtime_low = nanos as u32;
+        let source_str = resolved.normalized_path.to_string_lossy().into_owned();
+        let key = cache::compute_cache_key("extracted", &source_str, size, mtime_high, mtime_low);
+        if let Some(hit) = cache::lookup_entry(&key)
+            && hit.payload_path.is_dir()
+        {
+            emit_transfer_event(
+                on_progress,
+                FlashStage::Extracting,
+                "Using cached extracted firmware…".into(),
+                None,
+                None,
+                None,
+            );
+            return Ok(hit.payload_path);
+        }
+        Some((key, source_str, size, modified, mtime_high, mtime_low))
+    } else {
+        None
+    };
 
     if resolved.needs_staging && cached_archive.is_none() {
         emit_transfer_event(
@@ -333,33 +533,12 @@ pub fn prepare_local_payload(
                     .map(|m| m.len().saturating_mul(2))
                     .unwrap_or(0)
             });
-        if cache_config.enabled
-            && let Ok(meta) = fs::metadata(&local_root)
-        {
-            let size = meta.len();
-            let nanos = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-            let mtime_high = (nanos >> 32) as u32;
-            let mtime_low = nanos as u32;
-            let source_str = local_root.to_string_lossy().into_owned();
-            let key =
-                cache::compute_cache_key("extracted", &source_str, size, mtime_high, mtime_low);
-            if let Some(hit) = cache::lookup_entry(&key)
-                && hit.payload_path.is_dir()
-            {
-                emit_transfer_event(
-                    on_progress,
-                    FlashStage::Extracting,
-                    "Using cached extracted firmware…".into(),
-                    None,
-                    None,
-                    None,
+        if let Some((key, source_str, size, modified, mtime_high, mtime_low)) = cache_identity {
+            let after = fs::metadata(&resolved.normalized_path).map_err(|e| e.to_string())?;
+            if after.len() != size || after.modified().ok() != Some(modified) {
+                return Err(
+                    "Firmware archive changed during staging. Inspect and try again.".into(),
                 );
-                return Ok(hit.payload_path);
             }
             cache::log_event(CacheLogEvent {
                 timestamp: cache::now_iso(),
@@ -382,7 +561,7 @@ pub fn prepare_local_payload(
             let started = Instant::now();
             let _input_lease = cache::protect_path(&local_root);
             let (root, partial_guard) = cache::prepare_partial_dir(&key, required_extract_bytes)?;
-            let payload_dir = partial_guard.path().join("payload");
+            let payload_dir = cache::payload_dir(&root, partial_guard.path());
             extract_with_progress(&local_root, &payload_dir, started, on_progress)?;
             let cached_bytes = cache::dir_size_bytes(&payload_dir);
             let file_name = local_root
@@ -444,6 +623,32 @@ mod tests {
     use super::{FlashStage, copy_dir_tree};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn checks_utf16_units_and_vendor_specific_path_risks() {
+        use crate::flash_core::FlashEngine::*;
+        use std::path::Path;
+        assert!(!super::compatibility_risk(
+            Path::new("D:/test/rom.pac"),
+            Unisoc
+        ));
+        assert!(super::compatibility_risk(
+            Path::new("D:/固件/rom.pac"),
+            Unisoc
+        ));
+        assert!(!super::compatibility_risk(
+            Path::new("D:/固件/image.img"),
+            Fastboot
+        ));
+        assert!(super::compatibility_risk(
+            Path::new(&"a".repeat(220)),
+            MtkV6
+        ));
+        assert!(super::compatibility_risk(
+            Path::new(&"🚀".repeat(124)),
+            Fastboot
+        ));
+    }
 
     #[test]
     fn stages_directory_with_overall_progress_and_eta() {

@@ -5,7 +5,9 @@ import { revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
 import { formatIsoTimestamp } from "@/selftest/date";
-import { compactPath } from "@/selftest/flash-i18n";
+import { vendorAdvice } from "@/selftest/flash-i18n";
+import { FlashFileDisplay, PathDisplay } from "./path-display";
+import { firmwareOrigin } from "@/selftest/firmware-path";
 import {
   classifyHistoryOutcome,
   stripLogPathSuffix,
@@ -125,6 +127,7 @@ export function FlashHistoryPanel({
         {visibleEntries.map((entry) => {
           const outcome = classifyHistoryOutcome(entry);
           const badgeProps = historyBadgeProps(outcome);
+          const advice = vendorAdvice(entry.error ?? "");
           const cleanError = entry.error
             ? stripLogPathSuffix(entry.error)
             : null;
@@ -134,7 +137,7 @@ export function FlashHistoryPanel({
               className="grid gap-1 px-3 py-2 hover:bg-muted/30"
             >
               <div className="flex flex-wrap items-center justify-between gap-1">
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                   <Badge
                     variant={badgeProps.variant}
                     className={badgeProps.className}
@@ -144,20 +147,25 @@ export function FlashHistoryPanel({
                   <Badge variant="outline">
                     {flashEngineLabel(entry.engine)}
                   </Badge>
-                  <span
-                    className="min-w-0 max-w-full truncate font-mono"
-                    title={entry.resolvedFile}
-                  >
-                    {compactPath(entry.resolvedFile, 48)}
-                  </span>
+                  <FlashFileDisplay
+                    source={entry.inputPath}
+                    file={entry.resolvedFile}
+                  />
                 </div>
                 <span className="text-muted-foreground">
                   {formatIsoTimestamp(entry.timestamp)}
                 </span>
               </div>
+              <PathDisplay
+                path={firmwareOrigin(entry.inputPath)}
+                label={t("fwPath.source")}
+              />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="min-w-0 flex-1 break-words text-muted-foreground">
                   {entry.targetLabel}
+                  {advice && (
+                    <span className="block text-foreground">{advice}</span>
+                  )}
                   {cleanError ? ` · ${cleanError}` : ""}
                 </span>
                 <div className="flex shrink-0 items-center gap-1">

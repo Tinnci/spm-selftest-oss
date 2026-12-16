@@ -4,6 +4,7 @@ import {
   useEffect,
   useMemo,
   type ReactNode,
+  type ComponentType,
 } from "react";
 import { I18nextProvider } from "react-i18next";
 import type { i18n as I18nInstance } from "i18next";
@@ -45,7 +46,14 @@ import {
 } from "@/components/ui/toast";
 import { i18n as defaultI18n, type Language } from "@/i18n";
 
+type AdbSetupComponent = ComponentType<{
+  path?: string;
+  disabled: boolean;
+  onConfigured: () => void;
+}>;
+
 export interface SelfTestHostAdapter {
+  adbSetup?: AdbSetupComponent;
   transport?: SelfTestTransport;
   i18n?: I18nInstance;
   language?: Language;
@@ -57,6 +65,7 @@ export interface SelfTestHostAdapter {
 }
 
 export interface ResolvedSelfTestHost {
+  adbSetup?: AdbSetupComponent;
   client: SelfTestClient;
   transport: SelfTestTransport;
   copyText: (text: string) => Promise<void>;
@@ -145,6 +154,7 @@ export function SelfTestProvider({
       : moduleDefaultClient;
     return {
       client,
+      adbSetup: adapter?.adbSetup,
       transport: adapter?.transport ?? fallbackTransport,
       copyText: adapter?.copyText ?? defaultCopyText,
       revealPath:
@@ -154,6 +164,7 @@ export function SelfTestProvider({
       sessionStorageKey: adapter?.sessionStorageKey,
     };
   }, [
+    adapter?.adbSetup,
     adapter?.transport,
     adapter?.copyText,
     adapter?.revealPath,

@@ -37,7 +37,7 @@ impl FlashToolKind {
         }
     }
 
-    fn exe_names(self) -> &'static [&'static str] {
+    pub fn exe_names(self) -> &'static [&'static str] {
         match self {
             Self::Adb => {
                 if cfg!(windows) {
@@ -117,6 +117,8 @@ pub struct FlashToolStatus {
 #[serde(rename_all = "camelCase")]
 pub struct FlashToolsOverview {
     pub tools: Vec<FlashToolStatus>,
+    #[serde(default)]
+    pub missing_from_path: Vec<FlashToolKind>,
     pub config_path: Option<PathBuf>,
     pub everything_available: bool,
 }
@@ -858,12 +860,23 @@ pub fn find_everything_cli() -> Option<PathBuf> {
 
 pub fn tools_overview(desktop_dir: Option<&Path>) -> FlashToolsOverview {
     let config = load_config();
-    let tools = FlashToolKind::ALL
+    let tools: Vec<_> = FlashToolKind::ALL
         .into_iter()
         .map(|kind| resolve_tool_with_config(kind, desktop_dir, &config))
         .collect();
+    let missing_from_path = tools
+        .iter()
+        .filter(|tool| tool.valid)
+        .map(|tool| tool.kind)
+        .filter(|kind| {
+            kind.exe_names()
+                .iter()
+                .all(|exe| crate::self_test::find_on_path(exe).is_none())
+        })
+        .collect();
     FlashToolsOverview {
         tools,
+        missing_from_path,
         config_path: config_file_path().ok(),
         everything_available: find_everything_cli().is_some(),
     }

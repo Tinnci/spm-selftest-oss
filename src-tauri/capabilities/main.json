@@ -30,10 +30,13 @@
     "allow-flash-history-list",
     "allow-flash-history-clear",
     "allow-flash-tools-overview",
+    "allow-add-tool-to-path",
+    "allow-pick-platform-tools",
     "allow-flash-tools-scan",
     "allow-flash-tools-configure-path",
     "allow-flash-tools-reset",
     "allow-flash-cache-overview",
+    "allow-flash-cache-migrate-short",
     "allow-flash-cache-update-config",
     "allow-flash-cache-pin-entry",
     "allow-flash-cache-delete-entry",
@@ -59,6 +62,10 @@
     {
       "identifier": "opener:allow-open-url",
       "allow": [
+        { "url": "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" },
+        { "url": "https://dl.google.com/android/repository/platform-tools-latest-linux.zip" },
+        { "url": "https://redirector.gvt1.com/edgedl/android/repository/platform-tools-latest-windows.zip" },
+        { "url": "https://redirector.gvt1.com/edgedl/android/repository/platform-tools-latest-linux.zip" },
         { "url": "https://github.com/Tinnci/spm-selftest-oss" },
         { "url": "https://github.com/Tinnci/spm-selftest-oss/releases*" }
       ]

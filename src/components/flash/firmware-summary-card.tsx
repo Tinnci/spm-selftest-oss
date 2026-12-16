@@ -3,7 +3,8 @@ import type { FlashEngine, ResolvedFirmware } from "@/api/flash";
 import { revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
-import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
+import { FlashFileDisplay } from "./path-display";
+import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -89,12 +90,12 @@ export function FirmwareSummaryCard({
           <Badge variant="outline">{t("directFlash.archiveExtract")}</Badge>
         )}
         {resolved.selectedFile && (
-          <span
-            className="min-w-0 max-w-full truncate font-mono text-xs"
-            title={resolved.selectedFile}
-          >
-            {compactPath(resolved.selectedFile, 56)}
-          </span>
+          <FlashFileDisplay
+            source={resolved.normalizedPath}
+            file={resolved.selectedFile}
+            archive={resolved.isArchive}
+            labeled
+          />
         )}
         {desktop() && !resolved.isRemote && resolved.normalizedPath && (
           <Button

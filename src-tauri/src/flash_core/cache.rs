@@ -195,6 +195,8 @@ pub struct CacheLogEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FirmwareCacheOverview {
+    #[serde(default)]
+    pub short_paths: bool,
     pub config: FirmwareCacheConfig,
     pub resolved_dir: PathBuf,
     pub used_bytes: u64,
@@ -202,6 +204,8 @@ pub struct FirmwareCacheOverview {
     pub entries: Vec<CacheEntry>,
     pub log_path: PathBuf,
     pub recent_logs: Vec<CacheLogEvent>,
+    #[serde(default)]
+    pub origins: Vec<(PathBuf, String)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -359,8 +363,203 @@ pub fn available_disk_bytes(_path: &Path) -> Option<u64> {
     None
 }
 
+fn short_layout(root: &Path) -> bool {
+    root.join(".spm-short-v1").is_file()
+}
+
+pub fn payload_dir(root: &Path, entry: &Path) -> PathBuf {
+    entry.join(if short_layout(root) { "p" } else { "payload" })
+}
+
+fn copy_cache_tree(from: &Path, to: &Path) -> Result<u64, String> {
+    fn copy(from: &Path, to: &Path) -> std::io::Result<u64> {
+        let meta = fs::symlink_metadata(from)?;
+        if meta.is_symlink() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+        }
+        if meta.is_dir() {
+            fs::create_dir(to)?;
+            let mut total = 0;
+            for item in fs::read_dir(from)? {
+                let item = item?;
+                total += copy(&item.path(), &to.join(item.file_name()))?;
+            }
+            return Ok(total);
+        }
+        if !meta.is_file() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let mut src = File::open(from)?;
+        let mut dest = File::create_new(to)?;
+        let count = std::io::copy(&mut src, &mut dest)?;
+        if count != meta.len() || src.metadata()?.modified()? != meta.modified()? {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        dest.set_modified(meta.modified()?)?;
+        dest.sync_all()?;
+        fs::set_permissions(to, meta.permissions())?;
+        Ok(count)
+    }
+    copy(from, to).map_err(|e| format!("{}: {e}", from.display()))
+}
+
+fn migrate_into(old: &Path, new: &Path, mut entries: Vec<CacheEntry>) -> Result<(), String> {
+    fs::write(new.join(".spm-short-v1"), b"1").map_err(|e| e.to_string())?;
+    fs::create_dir(entries_dir(new)).map_err(|e| e.to_string())?;
+    entries.sort_by_key(|e| e.kind != "download");
+    let mut moved = HashMap::new();
+    for entry in &mut entries {
+        let original = entry.payload_path.clone();
+        if entry.key.len() != 24
+            || !entry.key.bytes().all(|c| c.is_ascii_hexdigit())
+            || !original.starts_with(payload_dir(old, &entries_dir(old).join(&entry.key)))
+            || original.components().any(|c| c == Component::ParentDir)
+            || !original
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .starts_with(old.canonicalize().map_err(|e| e.to_string())?)
+        {
+            return Err("Invalid cache entry.".into());
+        }
+        if entry.kind == "extracted"
+            && let Some(source) = moved.get(&entry.source_path)
+        {
+            entry.source_path = String::clone(source);
+            entry.key = compute_cache_key(
+                "extracted",
+                &entry.source_path,
+                entry.source_size,
+                entry.source_mtime_high,
+                entry.source_mtime_low,
+            );
+        }
+        let folder = entries_dir(new).join(&entry.key);
+        fs::create_dir(&folder).map_err(|e| e.to_string())?;
+        let mut target = payload_dir(new, &folder);
+        if entry.kind == "download" {
+            fs::create_dir(&target).map_err(|e| e.to_string())?;
+            target.push(original.file_name().ok_or("Missing cache filename.")?);
+        }
+        if copy_cache_tree(&original, &target)? != entry.cached_bytes {
+            return Err("Cache size changed during migration.".into());
+        }
+        if entry.kind == "download"
+            && let Some(expected) = entry.sha256.as_ref()
+        {
+            let mut hash = Sha256::new();
+            let mut input = File::open(&target).map_err(|e| e.to_string())?;
+            let mut buffer = vec![0u8; 1024 * 1024];
+            loop {
+                let n = std::io::Read::read(&mut input, &mut buffer).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                hash.update(&buffer[..n]);
+            }
+            if !hash
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+                .eq_ignore_ascii_case(expected)
+            {
+                return Err("Cache SHA-256 mismatch.".into());
+            }
+        }
+        moved.insert(
+            original.to_string_lossy().into_owned(),
+            target.to_string_lossy().into_owned(),
+        );
+        entry.payload_path = target;
+        fs::write(folder.join(".ready"), b"ok").map_err(|e| e.to_string())?;
+        append_log(
+            new,
+            CacheLogEvent {
+                timestamp: now_iso(),
+                event: "cache_commit".into(),
+                key: Some(entry.key.clone()),
+                source_path: Some(entry.source_path.clone()),
+                bytes: Some(entry.cached_bytes),
+                duration_ms: None,
+                sha256: entry.sha256.clone(),
+                detail: Some(entry.kind.clone()),
+            },
+        );
+    }
+    save_index_to(new, &entries)
+}
+
+pub fn migrate_short(new: &Path) -> Result<FirmwareCacheOverview, String> {
+    let mut config = load_cache_config();
+    let old = resolve_cache_dir(&config)?;
+    let parent = new.parent().ok_or("Invalid cache directory.")?;
+    if !new.is_absolute()
+        || super::resolve::is_remote_path(new)
+        || new.exists()
+        || (old.exists()
+            && parent
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .starts_with(old.canonicalize().map_err(|e| e.to_string())?))
+    {
+        return Err(
+            "Select a local folder outside the current cache. The SPM subfolder must not exist."
+                .into(),
+        );
+    }
+    let snapshot = if index_file_path(&old).exists() {
+        let bytes = fs::read(index_file_path(&old)).map_err(|e| e.to_string())?;
+        serde_json::from_slice::<Vec<CacheEntry>>(&bytes).map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+    let entries = live_entries(&old, snapshot.clone());
+    let size = entries
+        .iter()
+        .fold(0u64, |n, e| n.saturating_add(e.cached_bytes));
+    if available_disk_bytes(parent)
+        .is_some_and(|free| free < size.saturating_add(config.min_free_bytes))
+    {
+        return Err("Insufficient free disk space for firmware cache.".into());
+    }
+    let _leases: Vec<_> = entries
+        .iter()
+        .map(|e| EntryLeaseGuard::new(e.key.clone()))
+        .collect();
+    fs::create_dir(new).map_err(|e| e.to_string())?;
+    let result = migrate_into(&old, new, entries).and_then(|()| {
+        if config != load_cache_config()
+            || snapshot != load_index_from(&old)
+            || registry()
+                .lock()
+                .map_err(|_| "Cache lock")?
+                .partials
+                .keys()
+                .any(|p| p.starts_with(&old))
+        {
+            return Err(
+                "Cache changed during migration. Retry after active transfers finish.".into(),
+            );
+        }
+        config.cache_dir = Some(new.to_owned());
+        save_cache_config(&config)
+    });
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(new);
+        return Err(error);
+    }
+    cache_overview()
+}
+
 fn entries_dir(root: &Path) -> PathBuf {
-    root.join("entries")
+    root.join(if short_layout(root) { "e" } else { "entries" })
 }
 
 fn index_file_path(root: &Path) -> PathBuf {
@@ -430,7 +629,30 @@ fn live_entries(root: &Path, raw: Vec<CacheEntry>) -> Vec<CacheEntry> {
     let dir = entries_dir(root);
     raw.into_iter()
         .filter(|entry| {
-            dir.join(&entry.key).join(".ready").is_file() && entry.payload_path.exists()
+            if !matches!(
+                Path::new(&entry.key)
+                    .components()
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                [Component::Normal(_)]
+            ) {
+                return false;
+            }
+            let folder = dir.join(&entry.key);
+            folder.join(".ready").is_file()
+                && entry.payload_path.starts_with(&folder)
+                && !entry
+                    .payload_path
+                    .components()
+                    .any(|part| part == Component::ParentDir)
+                && entry
+                    .payload_path
+                    .metadata()
+                    .is_ok_and(|meta| match entry.kind.as_str() {
+                        "download" => meta.is_file() && meta.len() == entry.cached_bytes,
+                        "extracted" => meta.is_dir(),
+                        _ => false,
+                    })
         })
         .collect()
 }
@@ -524,16 +746,21 @@ pub fn prepare_partial_dir_in(
     fs::create_dir_all(entries_dir(root)).map_err(|error| error.to_string())?;
     let _ = sweep_stale_entries_in(root);
     let _ = evict_to_budget_in(root, incoming_bytes, config)?;
-    let partial = entries_dir(root).join(format!(
-        "{key}.partial-{}-{}",
-        std::process::id(),
-        next_partial_seq()
-    ));
+    let name = if short_layout(root) {
+        format!("t{:x}-{:x}.partial", std::process::id(), next_partial_seq())
+    } else {
+        format!(
+            "{key}.partial-{}-{}",
+            std::process::id(),
+            next_partial_seq()
+        )
+    };
+    let partial = entries_dir(root).join(name);
     let guard = PartialDirGuard::new(partial.clone());
     if partial.exists() {
         fs::remove_dir_all(&partial).map_err(|error| error.to_string())?;
     }
-    fs::create_dir_all(partial.join("payload")).map_err(|error| error.to_string())?;
+    fs::create_dir_all(payload_dir(root, &partial)).map_err(|error| error.to_string())?;
     Ok(guard)
 }
 
@@ -545,6 +772,9 @@ pub fn commit_entry_in(
 ) -> Result<CacheEntry, String> {
     let final_dir = entries_dir(root).join(&entry.key);
     if final_dir.exists() {
+        if is_entry_protected(&entry.key) {
+            return Err("This cache entry is currently in use and cannot be deleted.".into());
+        }
         fs::remove_dir_all(&final_dir).map_err(|error| error.to_string())?;
     }
     fs::rename(partial_dir, &final_dir).map_err(|error| error.to_string())?;
@@ -552,7 +782,7 @@ pub fn commit_entry_in(
     if let Ok(rel) = entry.payload_path.strip_prefix(partial_dir) {
         entry.payload_path = final_dir.join(rel);
     } else {
-        entry.payload_path = final_dir.join("payload");
+        entry.payload_path = payload_dir(root, &final_dir);
     }
     let mut entries = live_entries(root, load_index_from(root));
     entries.retain(|existing| existing.key != entry.key);
@@ -702,8 +932,33 @@ pub fn cache_overview() -> Result<FirmwareCacheOverview, String> {
     let used_bytes = entries.iter().map(|entry| entry.cached_bytes).sum();
     let entry_count = entries.len();
     let log_path = log_file_path(&root);
-    let recent_logs = read_recent_logs(&root, 40);
+    let mut recent_logs = read_recent_logs(&root, usize::MAX);
+    let entries_root = entries_dir(&root);
+    let payload_name = payload_dir(&root, Path::new(""));
+    let origins = recent_logs
+        .iter()
+        .filter_map(|event| {
+            if event.event != "cache_commit" {
+                return None;
+            }
+            let key = event.key.as_ref()?;
+            let source = event.source_path.as_ref()?;
+            let mut payload = entries_root.join(key).join(&payload_name);
+            match event.detail.as_deref()? {
+                "download" => payload.push(Path::new(source).file_name()?),
+                "extracted" => {}
+                _ => return None,
+            }
+            Some((payload, source.clone()))
+        })
+        .take(256)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    recent_logs.truncate(40);
     Ok(FirmwareCacheOverview {
+        short_paths: short_layout(&root),
         config,
         resolved_dir: root,
         used_bytes,
@@ -711,6 +966,7 @@ pub fn cache_overview() -> Result<FirmwareCacheOverview, String> {
         entries,
         log_path,
         recent_logs,
+        origins,
     })
 }
 
@@ -754,8 +1010,15 @@ pub fn delete_entry_in(root: &Path, key: &str) -> Result<(), String> {
         return Err("This cache entry is currently in use and cannot be deleted.".into());
     }
     let mut entries = live_entries(root, load_index_from(root));
+    if !matches!(
+        Path::new(key).components().collect::<Vec<_>>().as_slice(),
+        [Component::Normal(_)]
+    ) || !entries.iter().any(|entry| entry.key == key)
+    {
+        return Err("Invalid cache key.".into());
+    }
     entries.retain(|item| item.key != key);
-    let _ = fs::remove_dir_all(entries_dir(root).join(key));
+    fs::remove_dir_all(entries_dir(root).join(key)).map_err(|e| e.to_string())?;
     save_index_to(root, &entries)?;
     append_log(
         root,
@@ -948,6 +1211,58 @@ mod tests {
         assert!(delete_entry_in(&base, "delete_test_entry1").is_ok());
         assert!(!committed.payload_path.exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn short_layout_migrates_and_validates_downloads() {
+        let base = std::env::temp_dir().join(format!("spm-short-{}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let old = base.join("old");
+        let new = base.join("new");
+        fs::create_dir(&new).unwrap();
+        let key = "0123456789abcdef01234567";
+        let archive = entries_dir(&old).join(key).join("payload/a.zip");
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        fs::write(&archive, b"abc").unwrap();
+        let mut entry = CacheEntry {
+            key: key.into(),
+            kind: "download".into(),
+            source_path: "//share/a.zip".into(),
+            file_name: "a.zip".into(),
+            payload_path: archive.clone(),
+            source_size: 3,
+            source_mtime_high: 0,
+            source_mtime_low: 0,
+            cached_bytes: 3,
+            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into()),
+            verified: true,
+            pinned: true,
+            created_at: String::new(),
+            last_used_at: String::new(),
+            hits: 7,
+        };
+        let mut extracted = entry.clone();
+        extracted.key = "abcdef0123456789abcdef01".into();
+        extracted.kind = "extracted".into();
+        extracted.source_path = archive.to_string_lossy().into_owned();
+        extracted.payload_path = entries_dir(&old).join(&extracted.key).join("payload");
+        fs::create_dir_all(&extracted.payload_path).unwrap();
+        fs::write(extracted.payload_path.join("a.img"), b"abc").unwrap();
+        migrate_into(&old, &new, vec![extracted, entry.clone()]).unwrap();
+        let matches = find_for_source_in(&new, &entry.source_path);
+        let hit = matches.download.unwrap();
+        assert!(hit.pinned && archive.exists());
+        assert!(hit.payload_path.ends_with(format!("e/{key}/p/a.zip")));
+        assert_eq!(
+            matches.extracted.unwrap().source_path,
+            hit.payload_path.to_string_lossy()
+        );
+        let bad = base.join("bad");
+        fs::create_dir(&bad).unwrap();
+        entry.sha256 = Some("bad".into());
+        assert!(migrate_into(&old, &bad, vec![entry]).is_err());
+        assert!(load_index_from(&bad).is_empty());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

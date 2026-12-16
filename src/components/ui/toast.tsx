@@ -97,7 +97,7 @@ function ToastBridge({ children }: { children: React.ReactNode }) {
     const add = (title: string, options?: ToastOptions | ToastType) => {
       const opts: ToastOptions =
         typeof options === "string" ? { type: options } : (options ?? {});
-      manager.add({
+      const id = manager.add({
         title,
         description: opts.description,
         type: opts.type ?? "info",
@@ -106,7 +106,10 @@ function ToastBridge({ children }: { children: React.ReactNode }) {
         actionProps: opts.action
           ? {
               children: opts.action.label,
-              onClick: opts.action.onClick,
+              onClick: () => {
+                manager.close(id);
+                opts.action?.onClick();
+              },
             }
           : undefined,
       });

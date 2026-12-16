@@ -6,6 +6,7 @@ mod direct_flash;
 mod firmware_catalog;
 mod firmware_source;
 mod flashing;
+mod tool_path;
 mod vendor_flash;
 
 use spm_selftest::app_log;
@@ -406,10 +407,13 @@ fn main() {
             direct_flash::flash_history_list,
             direct_flash::flash_history_clear,
             direct_flash::flash_tools_overview,
+            tool_path::add_tool_to_path,
+            tool_path::pick_platform_tools,
             direct_flash::flash_tools_scan,
             direct_flash::flash_tools_configure_path,
             direct_flash::flash_tools_reset,
             direct_flash::flash_cache_overview,
+            direct_flash::flash_cache_migrate_short,
             direct_flash::flash_cache_update_config,
             direct_flash::flash_cache_pin_entry,
             direct_flash::flash_cache_delete_entry,

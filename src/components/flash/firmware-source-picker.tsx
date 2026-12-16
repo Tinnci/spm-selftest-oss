@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { PathDisplay } from "./path-display";
+import { filename, distinctCacheLabel } from "@/selftest/firmware-path";
 import {
   ClipboardPaste,
   Download,
@@ -28,6 +31,8 @@ import {
 
 export function FirmwareSourcePicker({
   path,
+  origin,
+  fileName,
   busy,
   inspectError,
   sourceNotice = null,
@@ -55,6 +60,8 @@ export function FirmwareSourcePicker({
   onOpenSettings,
 }: {
   path: string;
+  origin?: string;
+  fileName?: string;
   busy: boolean;
   inspectError: string;
   sourceNotice?: { tone: "info" | "error"; text: string } | null;
@@ -79,8 +86,13 @@ export function FirmwareSourcePicker({
   onCancelDownload: () => void;
   onSelectRecent: (recent: string) => void;
   onUseCachedEntry?: (entry: CacheEntry) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (group: "tools" | "cache" | "download") => void;
 }) {
+  const [editing, setEditing] = useState("");
+  const summary =
+    hasResolved &&
+    editing !== path &&
+    (origin !== path || path.length > 52 || !!fileName);
   const trimmedPath = path.trim();
   const matchedExtracted =
     cachedMatch?.extracted && cachedMatch.extracted.payloadPath !== trimmedPath
@@ -141,20 +153,54 @@ export function FirmwareSourcePicker({
           </Button>
         </div>
       </div>
-      <div className="flex flex-wrap gap-2">
+      {summary && (
+        <div className="grid min-w-0 gap-1 rounded-md border bg-muted/30 px-3 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <FileArchive
+              className="size-4 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1 break-all text-sm font-medium">
+              {fileName || filename(origin || path)}
+            </span>
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={busy}
+              onClick={() => {
+                setEditing(path);
+                requestAnimationFrame(() =>
+                  document.getElementById("direct-flash-path")?.focus(),
+                );
+              }}
+            >
+              {t("fwPath.edit")}
+            </Button>
+          </div>
+          {origin && origin !== path && (
+            <PathDisplay path={origin} label={t("fwPath.source")} />
+          )}
+          <PathDisplay path={path} label={t("fwPath.local")} reveal />
+        </div>
+      )}
+      <div className={summary ? "hidden" : "flex flex-wrap gap-2"}>
         <Input
           id="direct-flash-path"
           className="min-w-[220px] flex-1"
           value={path}
           placeholder={t("directFlash.pathPlaceholder")}
           disabled={busy}
-          onChange={(event) => onPathChange(event.target.value)}
+          onChange={(event) => {
+            setEditing("");
+            onPathChange(event.target.value);
+          }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.keyCode === 229) {
               return;
             }
             if (event.key === "Enter" && !busy && path.trim()) {
               event.preventDefault();
+              setEditing("");
               onInspect(path);
             }
           }}
@@ -162,7 +208,10 @@ export function FirmwareSourcePicker({
         <Button
           variant="outline"
           disabled={busy || !path.trim()}
-          onClick={() => onInspect(path)}
+          onClick={() => {
+            setEditing("");
+            onInspect(path);
+          }}
         >
           {t("directFlash.inspect")}
         </Button>
@@ -200,7 +249,7 @@ export function FirmwareSourcePicker({
                   variant="outline"
                   size="sm"
                   disabled={busy}
-                  onClick={onOpenSettings}
+                  onClick={() => onOpenSettings("cache")}
                 >
                   {t("directFlash.manageCacheSettings", {
                     defaultValue: "Manage cache in Settings",
@@ -329,7 +378,7 @@ export function FirmwareSourcePicker({
                 size="sm"
                 className="shrink-0"
                 disabled={busy}
-                onClick={onOpenSettings}
+                onClick={() => onOpenSettings("download")}
               >
                 {t("directFlash.openSettings", {
                   defaultValue: "Open Settings",
@@ -529,7 +578,8 @@ export function FirmwareSourcePicker({
                   )}
                 </Badge>
                 <span className="truncate">
-                  {compactPath(entry.fileName, 24)}
+                  {compactPath(entry.fileName, 24)}{" "}
+                  {distinctCacheLabel(entry, shownCachedEntries)}
                 </span>
                 <span className="shrink-0 text-muted-foreground">
                   {formatBytes(entry.cachedBytes)} ·{" "}

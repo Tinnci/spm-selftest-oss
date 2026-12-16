@@ -71,6 +71,7 @@ export function SettingsDialog({
   update,
   collecting,
   toolsRevision = 0,
+  focusGroup,
   recordTags,
   xlsx,
   perfMode = "auto",
@@ -92,6 +93,7 @@ export function SettingsDialog({
   update: ReturnType<typeof useDesktopUpdate>;
   collecting: boolean;
   toolsRevision?: number;
+  focusGroup?: "tools" | "cache" | "download";
   recordTags: RecordTagVisibility;
   xlsx: XlsxPreferences;
   perfMode?: HostPerfModePref;
@@ -486,16 +488,25 @@ export function SettingsDialog({
               >
                 {t("settings.category.flashing")}
               </h3>
-              <SettingsGroup title={t("flashTools.title")}>
+              <SettingsGroup
+                focusOnOpen={open && focusGroup === "tools"}
+                title={t("flashTools.title")}
+              >
                 <FlashToolsPanel
                   toolsRevision={toolsRevision}
                   disabled={collecting}
                 />
               </SettingsGroup>
-              <SettingsGroup title={t("flashDownloader.title")}>
+              <SettingsGroup
+                focusOnOpen={open && focusGroup === "download"}
+                title={t("flashDownloader.title")}
+              >
                 <DownloaderSettingsPanel disabled={collecting} />
               </SettingsGroup>
-              <SettingsGroup title={t("flashCache.title")}>
+              <SettingsGroup
+                focusOnOpen={open && focusGroup === "cache"}
+                title={t("flashCache.title")}
+              >
                 <FirmwareCachePanel
                   disabled={collecting}
                   onUsePath={

@@ -23,6 +23,8 @@ import {
   type DirectFlashResult,
   type FlashProgressEvent,
 } from "@/api/flash";
+import { vendorAdvice } from "@/selftest/flash-i18n";
+import { PathDisplay } from "./path-display";
 import { revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
@@ -281,6 +283,7 @@ export function CurrentAttemptCard({
     port: lastAttemptPort,
     targetLabel: lastAttemptTargetLabel,
   });
+  const advice = vendorAdvice(lastError ?? "");
   const effectiveLogPath = lastLogPath ?? attempt.logPath;
 
   const effectiveRunPlan = runPlan ? { ...runPlan, continueOnError } : null;
@@ -446,7 +449,11 @@ export function CurrentAttemptCard({
           )}
           {effectiveLogPath && (
             <div className="break-all font-mono text-[11px] text-muted-foreground">
-              {t("directFlash.logPathLabel")}: {effectiveLogPath}
+              <PathDisplay
+                label={t("directFlash.logPathLabel")}
+                path={effectiveLogPath}
+                reveal
+              />
             </div>
           )}
           {logs.length > 0 && (
@@ -701,6 +708,7 @@ export function CurrentAttemptCard({
             <AlertTriangle aria-hidden="true" size={16} />
             {t("directFlash.outcome.prewriteBlocked")}
           </h2>
+          {advice && <p className="text-sm">{advice}</p>}
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
           )}
@@ -729,6 +737,7 @@ export function CurrentAttemptCard({
             <AlertTriangle aria-hidden="true" size={16} />
             {t("directFlash.outcome.writeUnknown")}
           </h2>
+          {advice && <p className="text-sm">{advice}</p>}
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
           )}
@@ -757,6 +766,7 @@ export function CurrentAttemptCard({
             <XCircle aria-hidden="true" size={16} />
             {t("directFlash.outcome.flashFailed")}
           </h2>
+          {advice && <p className="text-sm">{advice}</p>}
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
           )}

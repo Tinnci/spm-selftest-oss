@@ -1,5 +1,6 @@
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -94,12 +95,67 @@ beforeEach(async () => {
 });
 
 describe("App shell", () => {
+  it("opens the tool group from a missing Android tools reminder and keeps the installation choices", async () => {
+    mockIPC(() => undefined);
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(async <T,>(command: string) => {
+      if (command === "flash_tools_overview")
+        return {
+          tools: [
+            {
+              kind: "adb",
+              valid: false,
+              source: "missing",
+              path: null,
+              warning: null,
+            },
+          ],
+          missingFromPath: [],
+        } as T;
+      return undefined as T;
+    });
+    render(<App />);
+    const action = await screen.findByText(
+      "Set up tools",
+      {},
+      { timeout: 5000 },
+    );
+    expect(
+      invoke.mock.calls.some(([name]) => name === "add_tool_to_path"),
+    ).toBe(false);
+    await userEvent.setup().click(action);
+    const dialog = within(
+      await screen.findByRole("dialog", { name: "Settings" }),
+    );
+    const download = await dialog.findByText("Google download");
+    await waitFor(() => expect(download.closest("details")?.open).toBe(true));
+    expect(dialog.getByText(/Google CDN/)).toBeTruthy();
+    expect(
+      invoke.mock.calls.some(([name]) => name === "add_tool_to_path"),
+    ).toBe(false);
+  });
   it("routes Fastboot flashing, UNISOC reboot, and the vendor tool", async () => {
     mockIPC(() => undefined);
     const invoke = vi.mocked(call);
     const responses: Record<string, unknown> = {
       flash_tools_overview: {
-        tools: [],
+        tools: [
+          {
+            kind: "adb",
+            valid: true,
+            source: "auto",
+            path: "/sdk/platform-tools/adb",
+            warning: null,
+          },
+          {
+            kind: "fastboot",
+            valid: true,
+            source: "auto",
+            path: "/usr/bin/fastboot",
+            warning: null,
+          },
+        ],
+        missingFromPath: ["adb"],
         configPath: null,
         everythingAvailable: false,
       },
@@ -154,12 +210,14 @@ describe("App shell", () => {
         await screen.findByRole("dialog", { name: "Settings" }),
       );
       await user.click(dialog.getByText("Firmware flashing"));
+      expect(await dialog.findByText(/^ADB found outside PATH/)).toBeTruthy();
+      expect(dialog.getByText("/sdk/platform-tools/adb")).toBeTruthy();
       await user.click(
         dialog.getByRole("button", { name: "Detect tools and devices" }),
       );
-      await user.type(
+      fireEvent.change(
         dialog.getByLabelText("Firmware folder or SMB share (optional)"),
-        "smb://server/share/fw",
+        { target: { value: "smb://server/share/fw" } },
       );
       await user.click(dialog.getByRole("button", { name: "Check folder" }));
       await dialog.findByText(/Firmware folder listed/);

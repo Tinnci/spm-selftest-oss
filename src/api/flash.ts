@@ -1,3 +1,4 @@
+import { locale } from "@/i18n";
 import { Channel } from "@tauri-apps/api/core";
 import { call, desktop } from "./transport";
 
@@ -392,6 +393,7 @@ export type FlashToolStatus = {
 
 export type FlashToolsOverview = {
   tools: FlashToolStatus[];
+  missingFromPath?: FlashToolKind[];
   configPath: string | null;
   everythingAvailable: boolean;
 };
@@ -530,6 +532,8 @@ export type CacheLogEvent = {
 };
 
 export type FirmwareCacheOverview = {
+  shortPaths?: boolean;
+  origins?: [string, string][];
   config: FirmwareCacheConfig;
   resolvedDir: string;
   usedBytes: number;
@@ -541,6 +545,12 @@ export type FirmwareCacheOverview = {
 
 export function getFirmwareCacheOverview(): Promise<FirmwareCacheOverview> {
   return call<FirmwareCacheOverview>("flash_cache_overview");
+}
+
+export function migrateFirmwareCache(): Promise<FirmwareCacheOverview | null> {
+  return call<FirmwareCacheOverview | null>("flash_cache_migrate_short", {
+    zh: locale() === "zh-CN",
+  });
 }
 
 export function updateFirmwareCacheConfig(

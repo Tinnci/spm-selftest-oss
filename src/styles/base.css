@@ -2109,6 +2109,7 @@ h1 {
   pointer-events: none;
 }
 .ui-toast {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2134,6 +2135,7 @@ h1 {
   border-left-color: var(--danger-strong);
 }
 .ui-toast-content {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -2147,6 +2149,7 @@ h1 {
   flex: 1;
 }
 .ui-toast-title {
+  overflow-wrap: anywhere;
   font-weight: 550;
   color: var(--popover-foreground);
 }

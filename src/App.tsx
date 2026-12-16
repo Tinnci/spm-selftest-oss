@@ -33,6 +33,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { AdbSetup, notifyToolScan } from "./components/tool-setup";
 import { SelfTestPlugin } from "./SelfTestPage";
 import { SettingsDialog } from "./SettingsDialog";
 import { DirectFlashDialog } from "./components/direct-flash-dialog";
@@ -40,6 +41,7 @@ import { WelcomeGuide } from "./components/welcome-guide";
 import { importSelfTestBackup } from "./api/self_test";
 import {
   configureFlashToolPath,
+  getFlashToolsOverview,
   resolveFirmwareVersion,
   routeFirmwarePath,
 } from "./api/flash";
@@ -62,10 +64,38 @@ function AppShell() {
   const selfTestAdapter = useMemo(
     () => ({
       toast,
+      adbSetup: desktop() ? AdbSetup : undefined,
     }),
     [toast],
   );
   const [settings, setSettings] = useState(false);
+  const [focusGroup, setFocusGroup] = useState<
+    "tools" | "cache" | "download"
+  >();
+  const openGroup = useCallback((group: "tools" | "cache" | "download") => {
+    setFocusGroup(group);
+    setSettings(true);
+  }, []);
+  const openTools = useCallback(() => openGroup("tools"), [openGroup]);
+  const checkedTools = useRef(false);
+  useEffect(() => {
+    if (!desktop() || checkedTools.current || settings) return;
+    let active = true;
+    const check = async () => {
+      const overview = await getFlashToolsOverview();
+      if (!active || !overview?.tools) return;
+      checkedTools.current = true;
+      notifyToolScan(toast, overview, openTools, true);
+    };
+    const timer = window.setTimeout(() => void check().catch(() => {}), 750);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [toast, openTools, settings]);
+  useEffect(() => {
+    if (!settings) setFocusGroup(undefined);
+  }, [settings]);
   const [directFlashPath, setDirectFlashPath] = useState<string>();
   const [directFlashSeq, setDirectFlashSeq] = useState(0);
   const [directFlashAutoStart, setDirectFlashAutoStart] = useState(false);
@@ -386,6 +416,7 @@ function AppShell() {
       </a>
       <SettingsDialog
         open={settings}
+        focusGroup={focusGroup}
         onOpenChange={setSettings}
         theme={currentTheme}
         onTheme={chooseTheme}
@@ -644,7 +675,7 @@ function AppShell() {
               setView("selftest");
               setPendingCapture({ serial, note, id: Date.now() });
             }}
-            onOpenSettings={() => setSettings(true)}
+            onOpenSettings={openGroup}
           />
         ) : null}
         <div

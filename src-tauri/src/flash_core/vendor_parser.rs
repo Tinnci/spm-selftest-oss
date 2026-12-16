@@ -85,7 +85,7 @@ fn extract_com_port_label(line: &str) -> Option<String> {
     let upper = line.to_ascii_uppercase();
     let bytes = upper.as_bytes();
     for idx in 0..bytes.len() {
-        if upper[idx..].starts_with("COM") {
+        if bytes[idx..].starts_with(b"COM") {
             let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
             if !prev_ok {
                 continue;
@@ -124,6 +124,17 @@ fn extract_bracket_partition(line: &str) -> Option<String> {
     }
 }
 
+pub fn diagnostic_code(text: &str) -> Option<&'static str> {
+    if text.contains("Scatter file which is loaded is not be supported!")
+        || text.contains("Unsupported scatter file")
+    {
+        return Some("SCATTER_UNSUPPORTED");
+    }
+    ["PS2257", "PS2264", "UB1132", "0xC0050003"]
+        .into_iter()
+        .find(|code| text.contains(code))
+}
+
 pub fn extract_vendor_error_code(line: &str) -> Option<String> {
     let bytes = line.as_bytes();
     for idx in 0..bytes.len() {
@@ -145,7 +156,7 @@ pub fn extract_vendor_error_code(line: &str) -> Option<String> {
         if token == "S_TIMEOUT" {
             return Some(token.to_owned());
         }
-        if token.starts_with("UB")
+        if (token.starts_with("UB") || token.starts_with("PS"))
             && token.len() == 6
             && token[2..].bytes().all(|b| b.is_ascii_digit())
         {
@@ -232,6 +243,10 @@ impl VendorStreamParser {
         }
     }
 
+    pub fn rejected(&self) -> bool {
+        self.failed
+    }
+
     pub fn observe(&mut self, line: &str) -> Option<VendorParsedUpdate> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -240,7 +255,9 @@ impl VendorStreamParser {
         let lower = trimmed.to_ascii_lowercase();
 
         if let Some(code) = extract_vendor_error_code(trimmed)
-            && self.vendor_error_code.is_none()
+            && (self.vendor_error_code.is_none()
+                || lower.contains("err_msg[")
+                || lower.starts_with("download result = failed;"))
         {
             self.vendor_error_code = Some(code);
         }
@@ -259,6 +276,16 @@ impl VendorStreamParser {
     }
 
     fn observe_mtk(&mut self, line: &str, lower: &str) -> Option<VendorParsedUpdate> {
+        if lower.contains("scatter file which is loaded is not be supported")
+            || lower.contains("unsupported scatter file")
+        {
+            self.failed = true;
+            self.vendor_error_code = Some("SCATTER_UNSUPPORTED".into());
+            return None;
+        }
+        if lower.starts_with("download failed") || lower.contains("status_download_exception") {
+            self.failed = true;
+        }
         if lower.contains("searching user specified com port")
             || lower.contains("searching usb port")
         {
@@ -302,7 +329,6 @@ impl VendorStreamParser {
             || lower.contains("status_brom_cmd_startcmd_fail")
             || lower.contains("connect brom failed")
             || lower.contains("handshake failed")
-            || lower.contains("brom handshake")
             || (lower.contains("preloader") && lower.contains("fail"))
         {
             self.saw_handshake_fail = true;
@@ -509,7 +535,13 @@ impl VendorStreamParser {
             return Ok((exit_code.unwrap_or(0), self.passed));
         }
         let log_display = log_path.display();
-        if self.saw_port_timeout && !self.port_enumerated {
+        if self.vendor_error_code.as_deref() == Some("SCATTER_UNSUPPORTED") && !self.writes_started
+        {
+            return Err(format!(
+                "MTK rejected the scatter file (SCATTER_UNSUPPORTED). No partitions written. Log: {log_display}"
+            ));
+        }
+        if self.saw_port_timeout && !self.port_enumerated && !self.writes_started {
             let port_part = self
                 .detected_port
                 .as_deref()
@@ -519,7 +551,7 @@ impl VendorStreamParser {
                 "Download port not detected{port_part}. No partitions written. Log: {log_display}"
             ));
         }
-        if self.saw_handshake_fail {
+        if self.saw_handshake_fail && !self.writes_started {
             let code_part = self
                 .vendor_error_code
                 .as_deref()
@@ -540,13 +572,18 @@ impl VendorStreamParser {
                 .as_deref()
                 .map(|step| format!(" during {step}"))
                 .unwrap_or_default();
-            let write_note = if self.writes_started {
+            let write_note = if self.writes_started || code == "PS2257" || code == "0xC0050003" {
                 "Write outcome unknown."
             } else {
                 "No partitions written."
             };
             return Err(format!(
                 "Vendor tool failed{step_part} ({code}). {write_note} Log: {log_display}"
+            ));
+        }
+        if self.engine == FlashEngine::Unisoc && self.failed {
+            return Err(format!(
+                "UNISOC reported a download failure ({status}). Write outcome unknown. Log: {log_display}"
             ));
         }
         if self.writes_started && !self.passed {
@@ -605,6 +642,33 @@ mod tests {
             use std::os::unix::process::ExitStatusExt;
             std::process::ExitStatus::from_raw(0)
         }
+    }
+
+    #[test]
+    fn replays_windows_scatter_and_serial_failures() {
+        let log = Path::new("flash.log");
+        let mut mtk = VendorStreamParser::new(FlashEngine::MtkV5);
+        mtk.observe("加载路径 固件\\版本 COM3");
+        mtk.observe("Scatter file which is loaded is not be supported!");
+        assert!(
+            mtk.complete(ok_exit(), log)
+                .unwrap_err()
+                .contains("SCATTER_UNSUPPORTED")
+        );
+        for code in ["PS2257", "PS2264", "UB1132"] {
+            let mut parser = VendorStreamParser::new(FlashEngine::Unisoc);
+            parser.observe(&format!(
+                "Download Result = Failed; Error Messag = [{code}]Uart send error;"
+            ));
+            parser.observe("Everything is Ok");
+            assert!(parser.complete(ok_exit(), log).unwrap_err().contains(code));
+        }
+        let mut parser = VendorStreamParser::new(FlashEngine::MtkV5);
+        parser.observe("WRITE TO PARTITION [ preloader ]");
+        parser.observe("Download failed.");
+        parser.observe("Exception: err_code[-1073414141], err_msg[ ERROR : STATUS_DOWNLOAD_EXCEPTION (0xC0050003)");
+        let err = parser.complete(ok_exit(), log).unwrap_err();
+        assert!(err.contains("during preloader (0xC0050003). Write outcome unknown"));
     }
 
     #[test]

@@ -46,14 +46,17 @@ export function stripLogPathSuffix(text: string): string {
 }
 
 export function extractErrorCode(text: string): string | null {
+  const vendorCode = text.match(
+    /\b(?:PS\d{4}|UB\d{4}|SCATTER_UNSUPPORTED|0xC0050003)\b/i,
+  );
+  if (vendorCode) return vendorCode[0].replace(/^0X/, "0x");
   const hexMatch = text.match(/0x[0-9a-fA-F]{6,8}/);
   if (hexMatch) {
     return `0x${hexMatch[0].slice(2).toUpperCase()}`;
   }
   const tokenMatch = text.match(/\b(?:S_BROM|STATUS)_[A-Z0-9_]+\b/);
   if (tokenMatch) return tokenMatch[0];
-  const ubMatch = text.match(/\bUB\d{4}\b/);
-  return ubMatch ? ubMatch[0] : null;
+  return null;
 }
 
 export function extractPortLabel(
@@ -122,6 +125,18 @@ export function classifyFlashErrorText(text: string): FlashErrorClassification {
     };
   }
 
+  if (
+    lower.includes("write outcome unknown") ||
+    lower.includes("0xc0050003") ||
+    lower.includes("ps2257")
+  ) {
+    return {
+      kind: "write_unknown",
+      isPreloader: false,
+      activePhaseIndex: 2,
+    };
+  }
+
   const isPortNotDetected =
     lower.includes("download port not detected") ||
     lower.includes("waiting for a download com port") ||
@@ -143,7 +158,9 @@ export function classifyFlashErrorText(text: string): FlashErrorClassification {
     lower.includes("s_brom_") ||
     lower.includes("status_brom_") ||
     lower.includes("connect brom failed") ||
-    (lower.includes("preloader") && lower.includes("fail"));
+    /preloader (?:connect(?:ion)?|handshake) fail|failed to connect to (?:the )?preloader/.test(
+      lower,
+    );
   if (isHandshakeFailed) {
     return {
       kind: "handshake_failed",
@@ -153,6 +170,7 @@ export function classifyFlashErrorText(text: string): FlashErrorClassification {
   }
 
   const isPrewriteBlocked =
+    lower.includes("scatter_unsupported") ||
     lower.includes("bootloader is locked") ||
     lower.includes("does not match expected") ||
     lower.includes("did not enter fastbootd") ||
@@ -164,14 +182,6 @@ export function classifyFlashErrorText(text: string): FlashErrorClassification {
       kind: "prewrite_blocked",
       isPreloader: false,
       activePhaseIndex: 0,
-    };
-  }
-
-  if (lower.includes("write outcome unknown")) {
-    return {
-      kind: "write_unknown",
-      isPreloader: false,
-      activePhaseIndex: 2,
     };
   }
 
@@ -259,6 +269,12 @@ export function classifyFlashAttempt(params: {
 export function classifyHistoryOutcome(
   entry: FlashHistoryEntry,
 ): FlashOutcomeKind {
+  if (
+    entry.status === "failed" &&
+    entry.error &&
+    classifyFlashErrorText(entry.error).kind === "write_unknown"
+  )
+    return "write_unknown";
   if (entry.outcomeKind) {
     return entry.outcomeKind;
   }
@@ -266,7 +282,7 @@ export function classifyHistoryOutcome(
     if (entry.adbReconnect === "unauthorized") {
       return "written_unauthorized";
     }
-    if (entry.adbReconnect === "connected" || entry.serial) {
+    if (entry.adbReconnect === "connected") {
       return "written_verified";
     }
     return "written_unverified";

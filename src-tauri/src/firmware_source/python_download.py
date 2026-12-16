@@ -66,9 +66,21 @@ def source_state(handle):
     return size.value, modified.dwHighDateTime, modified.dwLowDateTime
 
 
+def extended_path(path):
+    text = os.fspath(path)
+    if len(text.encode("utf-16-le")) < 480 or text.startswith("\\\\?\\"):
+        return text
+    text = os.path.normpath(text)
+    if text.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + text[2:]
+    if os.path.isabs(text):
+        return "\\\\?\\" + text
+    return text
+
+
 def stat_only(source):
     generic_read, share_all, open_existing, normal_file = 0x80000000, 7, 3, 128
-    handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, normal_file, None)
+    handle = kernel.CreateFileW(extended_path(source), generic_read, share_all, None, open_existing, normal_file, None)
     if handle == c.c_void_p(-1).value:
         raise_win32("open")
     try:
@@ -123,13 +135,17 @@ class FixedStagingDir:
 
 
 def download(source, target, low_io=False, staging_dir=None):
+    original_target = target
+    target = Path(extended_path(target))
+    if staging_dir:
+        staging_dir = extended_path(staging_dir)
     if low_io:
         try:
             kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x00100000)
         except OSError:
             pass
     generic_read, share_all, open_existing, sequential_scan = 0x80000000, 7, 3, 0x08000080
-    handle = kernel.CreateFileW(source, generic_read, share_all, None, open_existing, sequential_scan, None)
+    handle = kernel.CreateFileW(extended_path(source), generic_read, share_all, None, open_existing, sequential_scan, None)
     if handle == c.c_void_p(-1).value:
         raise_win32("open")
     try:
@@ -332,7 +348,7 @@ def download(source, target, low_io=False, staging_dir=None):
                 raise StageError("rename", str(error), getattr(error, "winerror", None)) from error
         emit(
             "result",
-            path=str(target),
+            path=str(original_target),
             bytes=written,
             sha256=expected,
             mtime_high=initial[1],

@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { History, RefreshCw, Zap } from "lucide-react";
-import { readClipboardText } from "@/api/shell";
+import { notifyToolScan } from "@/components/tool-setup";
+import { useToast } from "@/components/ui/toast";
+import {
+  firmwareOrigin,
+  indexOrigins,
+  rememberOrigins,
+  pathRisk,
+} from "@/selftest/firmware-path";
+import { revealPath, readClipboardText } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import {
   cancelFirmwareDownload,
@@ -128,8 +136,9 @@ export function DirectFlashDialog({
   onBackgroundNotice?: (ok: boolean, message: string) => void;
   onFlashed?: () => void;
   onCaptureDevice?: (serial: string, note?: string) => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (group: "tools" | "cache" | "download") => void;
 }) {
+  const toast = useToast();
   const [path, setPath] = useState("");
   const [recentPaths, setRecentPaths] = useState<string[]>(loadRecentPaths);
   const [resolving, setResolving] = useState(false);
@@ -267,6 +276,7 @@ export function DirectFlashDialog({
     try {
       const overview = await getFirmwareCacheOverview();
       if (overview?.entries) {
+        indexOrigins(overview);
         setCachedEntries(overview.entries);
       }
     } catch {}
@@ -315,11 +325,12 @@ export function DirectFlashDialog({
   );
 
   const inspect = useCallback(
-    async (
+    async function inspectPath(
       targetPath: string,
       selectedCandidate?: string,
       requestSeq = initialPathSeq,
-    ) => {
+      recovered = false,
+    ): Promise<void> {
       const trimmed = targetPath.trim();
       if (!trimmed) return;
       const token = ++inspectTokenRef.current;
@@ -364,6 +375,21 @@ export function DirectFlashDialog({
         const info = await resolveFirmwareVersion(trimmed, selectedCandidate);
         if (token !== inspectTokenRef.current) return;
         setResolved(info);
+        if (
+          !selectedCandidate &&
+          pathRisk(info.normalizedPath, info.selectedFile)
+        ) {
+          toast.warning(t("fwPath.long"), {
+            description: t("fwPath.auto"),
+            timeout: 7000,
+            action: onOpenSettings
+              ? {
+                  label: t("fwPath.settings"),
+                  onClick: () => onOpenSettings("cache"),
+                }
+              : undefined,
+          });
+        }
         const nextTable = info.partitionTable ?? [];
         const defaultSelected = nextTable
           .filter((item) => item.selectable && item.defaultEnabled)
@@ -377,6 +403,7 @@ export function DirectFlashDialog({
         );
         if (info.isArchive) {
           await lookupCachedMatch(trimmed, token);
+          if (token !== inspectTokenRef.current) return;
         }
         const nextCandidate = selectedCandidate ?? info.selectedFile ?? "";
         setCandidate(nextCandidate);
@@ -385,7 +412,7 @@ export function DirectFlashDialog({
         if (info.partitions.length === 1) {
           setPartition(info.partitions[0].partition);
         }
-        setRecentPaths(saveRecentPath(trimmed));
+        setRecentPaths(saveRecentPath(firmwareOrigin(trimmed)));
         const discoveryReady = await refreshTargets(trimmed, nextCandidate);
         if (token !== inspectTokenRef.current) return;
         setInspectedState({
@@ -397,6 +424,27 @@ export function DirectFlashDialog({
         if (token !== inspectTokenRef.current) return;
         setResolved(null);
         setInspectedState(null);
+        const missing =
+          !recovered &&
+          /os error [23]\b|does not exist|^file not found/i.test(String(error));
+        let origin = firmwareOrigin(trimmed);
+        if (missing && origin === trimmed && desktop()) {
+          await loadCachedEntries();
+          if (token !== inspectTokenRef.current) return;
+          origin = firmwareOrigin(trimmed);
+        }
+        if (missing && origin !== trimmed) {
+          setPath(origin);
+          setCandidate("");
+          setCachedHit(false);
+          toast.warning(t("fwPath.expired"), {
+            description: t("fwPath.restored"),
+          });
+          await inspectPath(origin, undefined, requestSeq, true);
+          if (inspectTokenRef.current === token + 1)
+            setSourceNotice({ tone: "info", text: t("fwPath.restored") });
+          return;
+        }
         setInspectError(
           localizeFlashText(
             error instanceof Error ? error.message : String(error),
@@ -408,7 +456,7 @@ export function DirectFlashDialog({
         }
       }
     },
-    [initialPathSeq, refreshTargets],
+    [initialPathSeq, refreshTargets, toast, onOpenSettings, loadCachedEntries],
   );
 
   useEffect(() => {
@@ -488,6 +536,7 @@ export function DirectFlashDialog({
         }
         return;
       }
+      rememberOrigins([[downloaded.path, path.trim()]]);
       setPath(downloaded.path);
       setCandidate("");
       setCachedHit(Boolean(downloaded.cached));
@@ -498,6 +547,20 @@ export function DirectFlashDialog({
       });
       await inspect(downloaded.path, undefined, initialPathSeq);
       void loadCachedEntries();
+      if (openRef.current)
+        toast.success(
+          t(downloaded.cached ? "fwPath.reused" : "fwPath.downloaded"),
+          {
+            timeout: 5000,
+            action: {
+              label: t("fwPath.locate"),
+              onClick: () =>
+                void revealPath(downloaded.path).catch(() =>
+                  toast.error(t("fwPath.openError")),
+                ),
+            },
+          },
+        );
       if (downloaded.cached) {
         setSourceNotice({
           tone: "info",
@@ -563,6 +626,11 @@ export function DirectFlashDialog({
   async function handleScanTools() {
     await runToolUpdate(async () => {
       const result = await scanFlashTools();
+      notifyToolScan(
+        toast,
+        result.overview,
+        onOpenSettings ? () => onOpenSettings("tools") : undefined,
+      );
       return t("flashTools.scanDone", {
         count: result.found.length,
         saved: result.saved.length,
@@ -738,6 +806,10 @@ export function DirectFlashDialog({
       chinese: language === "zh-CN",
     };
     const onFlashProgress = (event: FlashProgressEvent) => {
+      if (event.message === "Using cached extracted firmware…")
+        toast.info(t("flashCore.stage.cachedExtracted"));
+      if (event.message === "Short path ready.")
+        toast.success(t("fwPath.shortReady"));
       setStageEvent((prev) =>
         prev &&
         prev.stage === event.stage &&
@@ -900,6 +972,16 @@ export function DirectFlashDialog({
       }
     } catch (error) {
       const rawMsg = error instanceof Error ? error.message : String(error);
+      if (
+        /adb(?:\.exe)?:.*(?:device .*not found|offline)|error: closed/i.test(
+          rawMsg,
+        )
+      ) {
+        setDiscovery(null);
+        setSelectedTargetId("");
+        setInspectedState(null);
+        void refreshTargets(pathRef.current, candidateRef.current || undefined);
+      }
       const extractedLog = extractLogPathFromError(rawMsg);
       if (extractedLog) {
         setLastLogPath(extractedLog);
@@ -924,6 +1006,16 @@ export function DirectFlashDialog({
     void touchFirmwareCacheEntry(entry.key)
       .then(() => loadCachedEntries())
       .catch(() => {});
+    rememberOrigins([
+      [entry.payloadPath, firmwareOrigin(entry.sourcePath, cachedEntries)],
+    ]);
+    toast.info(
+      t(
+        entry.kind === "extracted"
+          ? "flashCore.stage.cachedExtracted"
+          : "fwPath.reused",
+      ),
+    );
     setPath(entry.payloadPath);
     setCandidate("");
     setCachedHit(true);
@@ -1135,6 +1227,10 @@ export function DirectFlashDialog({
     <>
       <FirmwareSourcePicker
         path={path}
+        origin={firmwareOrigin(path, cachedEntries)}
+        fileName={
+          cachedEntries.find((item) => item.payloadPath === path)?.fileName
+        }
         busy={busy}
         inspectError={inspectError}
         sourceNotice={sourceNotice}
@@ -1150,6 +1246,7 @@ export function DirectFlashDialog({
         cachedEntries={cachedEntries}
         cachedMatch={cachedMatch}
         onPathChange={(nextPath) => {
+          ++inspectTokenRef.current;
           setPath(nextPath);
           setResolved(null);
           setInspectedState(null);

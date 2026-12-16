@@ -42,6 +42,16 @@ pub fn is_token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
+pub fn find_on_path(exe: &str) -> Option<PathBuf> {
+    find_in_dirs(exe, std::env::split_paths(&std::env::var_os("PATH")?))
+}
+
+fn find_in_dirs(exe: &str, dirs: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    dirs.filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(exe))
+        .find(|path| path.is_file())
+}
+
 pub fn resolve_adb_path(custom: Option<&str>) -> Option<PathBuf> {
     if let Some(raw) = custom.map(str::trim).filter(|s| !s.is_empty()) {
         let p = PathBuf::from(raw);
@@ -141,4 +151,22 @@ pub fn parse_adb_devices(raw: &str) -> Vec<AdbDevice> {
         });
     }
     devices
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn searches_only_files_in_absolute_path_entries() {
+        let exe = std::env::current_exe().unwrap();
+        let name = exe.file_name().unwrap().to_str().unwrap();
+        let dir = exe.parent().unwrap().to_owned();
+        assert_eq!(
+            find_in_dirs(name, [PathBuf::from("."), dir.clone()].into_iter()),
+            Some(exe)
+        );
+        assert_eq!(find_in_dirs(".", [dir.clone()].into_iter()), None);
+        assert_eq!(find_in_dirs("absent-tool", [dir].into_iter()), None);
+    }
 }

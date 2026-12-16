@@ -116,10 +116,17 @@ pub async fn flash_pick_path(app: AppHandle, kind: String) -> Result<Option<Stri
 }
 
 #[tauri::command]
-pub async fn flash_history_list() -> Result<Vec<FlashHistoryEntry>, String> {
-    tauri::async_runtime::spawn_blocking(flash_core::history::load_history)
-        .await
-        .map_err(|error| error.to_string())?
+pub async fn flash_history_list(app: AppHandle) -> Result<Vec<FlashHistoryEntry>, String> {
+    let dir = app.path().app_cache_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut entries = flash_core::history::load_history()?;
+        if let Some(dir) = dir {
+            flash_core::history::enrich_failures(&mut entries, &dir.join("direct-flash-logs"))
+        }
+        Ok(entries)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -181,6 +188,34 @@ pub async fn flash_cache_overview() -> Result<FirmwareCacheOverview, String> {
     tauri::async_runtime::spawn_blocking(flash_core::cache::cache_overview)
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn flash_cache_migrate_short(
+    app: AppHandle,
+    zh: bool,
+) -> Result<Option<FirmwareCacheOverview>, String> {
+    let Some(parent) = spm_selftest::dialog_util::pick_folder(&app, |d| d).await else {
+        return Ok(None);
+    };
+    let new = parent.join("SPM");
+    let prompt = if zh {
+        "将缓存复制到以下新目录并切换？原文件会保留。"
+    } else {
+        "Copy the firmware cache here and switch to it? Original files will be retained."
+    };
+    if !spm_selftest::dialog_util::confirm_warning(
+        &app,
+        None,
+        format!("{prompt}\n{}", new.display()),
+    )
+    .await
+    {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || flash_core::cache::migrate_short(&new).map(Some))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -672,7 +672,7 @@ pub async fn download_firmware(
                 detail: Some("download".into()),
             });
             let (root, partial_guard) = cache::prepare_partial_dir(&key, stat.bytes)?;
-            let target = partial_guard.path().join("payload").join(name);
+            let target = cache::payload_dir(&root, partial_guard.path()).join(name);
             let dl_started = Instant::now();
             let result = match copy(python, source, target, progress.clone()).await {
                 Ok(result) => result,

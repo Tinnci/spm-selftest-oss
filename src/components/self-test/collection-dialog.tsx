@@ -58,7 +58,7 @@ export function CollectionDialog({
     waitDevice,
   } = adb;
   const deviceHint = (() => {
-    if (!env) return "";
+    if (!env?.adb_found) return "";
     if (!env.devices.length) return t("selftest.connectDevice");
     const selected = env.devices.find((d) => d.serial === serial);
     if (!selected || selected.state === "device") return "";
@@ -88,7 +88,7 @@ export function CollectionDialog({
     env?.devices.some((d) => d.state === "unauthorized") ||
     selectedDevice?.state === "unauthorized",
   );
-  const noDevices = Boolean(env && env.devices.length === 0);
+  const noDevices = Boolean(env?.adb_found && env.devices.length === 0);
   const headerBadge = (() => {
     if (!env) return null;
     if (!env.adb_found) {
@@ -180,6 +180,10 @@ export function CollectionDialog({
               scanning={scanning}
               adbBusy={adbBusy}
               onScan={() => void scanEnv()}
+              onConfigured={() => {
+                setAdbPath("");
+                void scanEnv("");
+              }}
               onRestart={() => void restartAdb()}
             />
             <div className="selftest-collector selftest-collector-primary">

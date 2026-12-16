@@ -86,6 +86,9 @@ const EXACT_MAP: Record<string, string> = {
     "flashCore.stage.resolvingBatch",
   "Staging firmware locally…": "flashCore.stage.stagingLocal",
   "Extracting firmware archive…": "flashCore.stage.extracting",
+  "Firmware path too long.": "fwPath.tooLong",
+  "Insufficient space for short path staging.": "fwPath.space",
+  "Short path ready.": "fwPath.shortReady",
   "Using cached extracted firmware…": "flashCore.stage.cachedExtracted",
   "Verifying PAC checksums…": "flashCore.stage.verifyingPac",
   "Loading PAC image…": "flashCore.stage.loadingPac",
@@ -433,4 +436,26 @@ export function formatBytes(bytes: number): string {
   const kib = 1024;
   if (bytes >= kib) return `${(bytes / kib).toFixed(0)} KB`;
   return `${bytes} B`;
+}
+
+export function vendorAdvice(message: string) {
+  const text = message.split("Log: ")[0];
+  if (
+    /SCATTER_UNSUPPORTED|Scatter file which is loaded is not be supported/i.test(
+      text,
+    )
+  )
+    return t("fwPath.scatter");
+  if (/0xC0050003|STATUS_DOWNLOAD_EXCEPTION/i.test(text))
+    return t("fwPath.interrupted");
+  if (/\bPS2257\b/i.test(text)) return t("fwPath.uart");
+  if (/\bPS2264\b/i.test(text)) return t("fwPath.port");
+  if (/\bUB1132\b/i.test(text)) return t("fwPath.operation");
+  if (
+    /adb(?:\.exe)?:.*(?:device .*not found|offline)|error: closed/i.test(text)
+  )
+    return t("fwPath.disconnected");
+  if (/vendor tool did not confirm a successful download/i.test(text))
+    return t("fwPath.unconfirmed");
+  return "";
 }

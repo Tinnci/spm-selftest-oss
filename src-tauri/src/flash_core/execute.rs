@@ -19,7 +19,7 @@ use super::resolve::{
     small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot,
     validate_fastboot_images, validate_scatter_images, validate_v6,
 };
-use super::staging::{StagingDir, prepare_local_payload};
+use super::staging::{StagingDir, execution_payload};
 use super::types::{
     AdbReconnectStatus, BatchTargetOutcome, BatchTargetSpec, DirectFlashBatchOptions,
     DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FastbootImage, FlashEngine,
@@ -553,7 +553,8 @@ fn execute_mtk_v6_target(
             params.selected_partitions.is_some(),
         )?
     } else {
-        let mapping = if resolved.needs_staging && resolved.normalized_path.is_dir() {
+        let mapping = if resolved.normalized_path != local_root && resolved.normalized_path.is_dir()
+        {
             Some((resolved.normalized_path.as_path(), local_root))
         } else {
             None
@@ -830,6 +831,7 @@ fn execute_target_with_payload(
             format!("pid: {}", std::process::id()),
             format!("engine: {engine:?}"),
             format!("input_path: {}", resolved.input_path),
+            format!("execution_root: {}", local_root.display()),
             format!("resolved_file: {resolved_label}"),
             format!(
                 "requested_port: {}",
@@ -894,7 +896,7 @@ fn execute_target_with_payload(
             append_flash_log_lines(
                 &log_path,
                 &[
-                    "=== Flash Failed ===".into(),
+                    "\n=== Flash Failed ===".into(),
                     format!("elapsed_secs: {:.2}", started_at.elapsed().as_secs_f64()),
                     format!(
                         "port: {}",
@@ -996,7 +998,7 @@ fn execute_target_with_payload(
     append_flash_log_lines(
         &log_path,
         &[
-            "=== Flash Completed ===".into(),
+            "\n=== Flash Completed ===".into(),
             format!("elapsed_secs: {:.2}", started_at.elapsed().as_secs_f64()),
             format!(
                 "port: {}",
@@ -1086,8 +1088,8 @@ fn resolve_and_stage_for_execution(
             .engine_hint
             .unwrap_or_else(|| "Required flashing engine is not installed.".into()));
     }
-    let staging = StagingDir::create(cache_root)?;
-    let local_root = prepare_local_payload(&resolved, &staging, on_progress)?;
+    let mut staging = StagingDir::create(cache_root)?;
+    let local_root = execution_payload(&resolved, &mut staging, on_progress)?;
     Ok((resolved, engine, staging, local_root))
 }
 

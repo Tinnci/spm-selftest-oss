@@ -1,10 +1,12 @@
 function middleTruncate(raw: string, maxChars: number): string {
   if (maxChars <= 1) {
-    return raw.slice(0, Math.max(0, maxChars));
+    return maxChars < 1 ? "" : "…";
   }
   const keepHead = Math.ceil((maxChars - 1) / 2);
   const keepTail = Math.floor((maxChars - 1) / 2);
-  return `${raw.slice(0, keepHead)}…${raw.slice(raw.length - keepTail)}`;
+  const chars = Array.from(raw);
+  if (chars.length <= maxChars) return raw;
+  return `${chars.slice(0, keepHead).join("")}…${chars.slice(chars.length - keepTail).join("")}`;
 }
 
 export function compactPath(raw: string, maxChars = 56): string {
@@ -21,8 +23,17 @@ export function compactPath(raw: string, maxChars = 56): string {
   let head: string;
   let rest: string[];
 
-  if (raw.startsWith("\\\\") && parts.length >= 2) {
-    head = `\\\\${parts[0]}\\${parts[1]}`;
+  if (/^file:\/\/\//i.test(raw)) {
+    head = `file:///${parts[1]}`;
+    rest = parts.slice(2);
+  } else if (/^(smb|file):\/\//i.test(raw) && parts.length >= 3) {
+    head = `${parts[0]}//${parts[1]}/${parts[2]}`;
+    rest = parts.slice(3);
+  } else if (
+    (raw.startsWith("\\\\") || raw.startsWith("//")) &&
+    parts.length >= 2
+  ) {
+    head = `${sep}${sep}${parts[0]}${sep}${parts[1]}`;
     rest = parts.slice(2);
   } else if (/^[A-Za-z]:[\\/]/.test(raw)) {
     head = `${parts[0]}${sep}`;
@@ -43,7 +54,9 @@ export function compactPath(raw: string, maxChars = 56): string {
   const tailParts = [rest[rest.length - 1]];
   const minimal = `${headPrefix}…${sep}${tailParts[0]}`;
   if (minimal.length > maxChars) {
-    return middleTruncate(raw, maxChars);
+    const file = tailParts[0];
+    if (file.length + 2 <= maxChars) return `…${sep}${file}`;
+    return middleTruncate(file, maxChars);
   }
 
   for (let i = rest.length - 2; i >= 0; i -= 1) {

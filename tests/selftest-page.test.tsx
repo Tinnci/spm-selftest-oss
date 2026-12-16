@@ -969,6 +969,30 @@ describe("SelfTestPage", () => {
     expect(screen.getByText("dual")).toBeTruthy();
   });
 
+  it.each([true, false])(
+    "shows the fallback path only when adb_on_path is false (%s)",
+    async (onPath) => {
+      selfTestEnv.mockResolvedValue({
+        adb_found: true,
+        adb_on_path: onPath,
+        adb_path: "/sdk/platform-tools/adb",
+        adb_version: "1.0.41",
+        devices: [],
+        error: null,
+      });
+      renderPage();
+      const user = userEvent.setup();
+      await screen.findByRole("heading", { name: summary.name });
+      await user.click(screen.getByRole("button", { name: "新建采集" }));
+      const dialog = within(
+        await screen.findByRole("dialog", { name: "新建采集" }),
+      );
+      await dialog.findByText(/adb 就绪/);
+      expect(!!dialog.queryByText(/PATH 中未找到 ADB/)).toBe(!onPath);
+      expect(!!dialog.queryByText("/sdk/platform-tools/adb")).toBe(!onPath);
+    },
+  );
+
   it("shows AdbEnableGuide in CollectionDialog for unauthorized and empty device states", async () => {
     selfTestEnv.mockResolvedValue({
       adb_found: true,

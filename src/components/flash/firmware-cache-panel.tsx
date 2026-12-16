@@ -1,3 +1,10 @@
+import { PathDisplay } from "./path-display";
+import {
+  indexOrigins,
+  firmwareOrigin,
+  distinctCacheLabel,
+} from "@/selftest/firmware-path";
+import { useToast } from "@/components/ui/toast";
 import { useCallback, useEffect, useState } from "react";
 import {
   FileText,
@@ -10,6 +17,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  migrateFirmwareCache,
   clearFirmwareCache,
   deleteFirmwareCacheEntry,
   getFirmwareCacheOverview,
@@ -21,11 +29,7 @@ import {
 import { revealPath } from "@/api/shell";
 import { desktop, formatErrorMessage } from "@/api/transport";
 import { t } from "@/i18n";
-import {
-  compactPath,
-  formatBytes,
-  localizeFlashText,
-} from "@/selftest/flash-i18n";
+import { formatBytes, localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -49,6 +53,7 @@ export function FirmwareCachePanel({
   disabled?: boolean;
   onUsePath?: (path: string) => void;
 }) {
+  const toast = useToast();
   const [overview, setOverview] = useState<FirmwareCacheOverview | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
@@ -83,10 +88,13 @@ export function FirmwareCachePanel({
     return () => window.clearTimeout(timer);
   }, [confirmClear]);
 
+  useEffect(() => {
+    if (overview) indexOrigins(overview);
+  }, [overview]);
   if (!overview) {
     return (
       <div className="rounded-md border p-3 text-xs text-muted-foreground">
-        {t("flashCache.loading")}
+        {status || t("flashCache.loading")}
       </div>
     );
   }
@@ -167,13 +175,29 @@ export function FirmwareCachePanel({
 
       <Progress value={usedPercent} className="h-1.5" />
 
-      <div className="flex items-center gap-1.5 text-xs">
-        <span
-          className="min-w-0 flex-1 truncate rounded bg-muted px-2 py-1 font-mono"
-          title={overview.resolvedDir}
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <div className="min-w-0 basis-full">
+          <PathDisplay path={overview.resolvedDir} label={t("fwPath.cache")} />
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={effectiveBusy}
+          onClick={() =>
+            void run(async () => {
+              const next = await migrateFirmwareCache();
+              if (next) {
+                setOverview(next);
+                toast.success(t("fwPath.migrated"));
+              }
+            })
+          }
         >
-          {compactPath(overview.resolvedDir, 48)}
-        </span>
+          {t("fwPath.migrate")}
+        </Button>
+        {overview.shortPaths && (
+          <Badge variant="secondary">{t("fwPath.short")}</Badge>
+        )}
         <Button
           variant="outline"
           size="sm"
@@ -256,6 +280,9 @@ export function FirmwareCachePanel({
         )}
       </div>
 
+      <p className="text-xs text-muted-foreground">
+        {t(busy ? "fwPath.busy" : "fwPath.migrationHint")}
+      </p>
       {overview.entries.length === 0 ? (
         <p className="text-xs text-muted-foreground">{t("flashCache.empty")}</p>
       ) : (
@@ -267,10 +294,10 @@ export function FirmwareCachePanel({
             return (
               <li
                 key={entry.key}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
+                <div className="min-w-0 flex-1 basis-60">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <Badge variant="outline">
                       {t(
                         entry.kind === "extracted"
@@ -286,11 +313,28 @@ export function FirmwareCachePanel({
                     <span className="truncate font-medium" title={tooltip}>
                       {entry.fileName}
                     </span>
+                    <span className="max-w-24 truncate text-muted-foreground">
+                      {distinctCacheLabel(entry, overview.entries)}
+                    </span>
                     <span className="shrink-0 text-muted-foreground">
                       {formatBytes(entry.cachedBytes)} · {entry.hits}{" "}
                       {t("flashCache.hits")}
                     </span>
                   </div>
+                  <details className="mt-1 min-w-0 text-muted-foreground">
+                    <summary className="cursor-pointer">
+                      {t("fwPath.details")}
+                    </summary>
+                    <PathDisplay
+                      label={t("fwPath.source")}
+                      path={firmwareOrigin(entry.sourcePath, overview.entries)}
+                    />
+                    <PathDisplay
+                      label={t("fwPath.local")}
+                      path={entry.payloadPath}
+                      reveal
+                    />
+                  </details>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {onUsePath && (
@@ -383,10 +427,6 @@ export function FirmwareCachePanel({
           ) : (
             overview.recentLogs.map((log, index) => {
               const rawDetail = log.detail ?? log.sourcePath ?? log.key ?? "";
-              const displayDetail =
-                !log.detail && log.sourcePath
-                  ? compactPath(log.sourcePath, 48)
-                  : rawDetail;
               return (
                 <div
                   key={`${log.timestamp}-${index}`}
@@ -406,12 +446,16 @@ export function FirmwareCachePanel({
                       {formatDuration(log.durationMs)}
                     </span>
                   )}
-                  <span
-                    className="min-w-0 flex-1 truncate text-muted-foreground"
-                    title={rawDetail || undefined}
-                  >
-                    {displayDetail}
-                  </span>
+                  {log.sourcePath ? (
+                    <PathDisplay path={log.sourcePath} />
+                  ) : (
+                    <span
+                      className="min-w-0 flex-1 truncate text-muted-foreground"
+                      title={rawDetail || undefined}
+                    >
+                      {rawDetail}
+                    </span>
+                  )}
                 </div>
               );
             })

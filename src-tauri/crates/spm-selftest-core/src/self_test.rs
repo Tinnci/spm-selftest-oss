@@ -58,6 +58,8 @@ pub struct AdbDevice {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SelfTestEnv {
     pub adb_found: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub adb_on_path: Option<bool>,
     pub adb_path: String,
     pub adb_version: String,
     pub devices: Vec<AdbDevice>,
@@ -289,6 +291,7 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     let Some(adb) = resolve_adb(adb_path.as_deref()) else {
         return SelfTestEnv {
             adb_found: false,
+            adb_on_path: None,
             adb_path: String::new(),
             adb_version: String::new(),
             devices: Vec::new(),
@@ -302,6 +305,7 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
         Err(err) => {
             return SelfTestEnv {
                 adb_found: false,
+                adb_on_path: None,
                 adb_path: adb_str,
                 adb_version: String::new(),
                 devices: Vec::new(),
@@ -310,9 +314,11 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
         }
     };
 
+    let adb_on_path = Some(find_on_path(if cfg!(windows) { "adb.exe" } else { "adb" }).is_some());
     match run_adb(&adb, &["devices", "-l"]).await {
         Ok(out) => SelfTestEnv {
             adb_found: true,
+            adb_on_path,
             adb_path: adb_str,
             adb_version: version,
             devices: parse_adb_devices(&out),
@@ -320,6 +326,7 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
         },
         Err(err) => SelfTestEnv {
             adb_found: true,
+            adb_on_path,
             adb_path: adb_str,
             adb_version: version,
             devices: Vec::new(),
@@ -375,6 +382,7 @@ pub async fn self_test_adb_restart(adb_path: Option<String>) -> SelfTestEnv {
     let Some(adb) = resolve_adb(adb_path.as_deref()) else {
         return SelfTestEnv {
             adb_found: false,
+            adb_on_path: None,
             adb_path: String::new(),
             adb_version: String::new(),
             devices: Vec::new(),
@@ -406,8 +414,7 @@ pub async fn self_test_wait_device(
     if serial.is_empty() {
         return Err(SelfTestError::new("invalid_id"));
     }
-    let adb = resolve_adb(adb_path.as_deref())
-        .ok_or_else(|| SelfTestError::new("adb_missing"))?;
+    let adb = resolve_adb(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
     let timeout = timeout_secs.unwrap_or(30).clamp(1, 600);
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout);
     loop {
@@ -443,8 +450,7 @@ pub async fn self_test_run(
     if serial.is_empty() {
         return Err(SelfTestError::new("collect_failed"));
     }
-    let adb = resolve_adb(adb_path.as_deref())
-        .ok_or_else(|| SelfTestError::new("adb_missing"))?;
+    let adb = resolve_adb(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
     let adb_version = run_adb(&adb, &["version"])
         .await
         .unwrap_or_default()
@@ -660,8 +666,7 @@ pub async fn self_test_launcher_layout(
     if serial.is_empty() {
         return Err(SelfTestError::new("collect_failed"));
     }
-    let adb = resolve_adb(adb_path.as_deref())
-        .ok_or_else(|| SelfTestError::new("adb_missing"))?;
+    let adb = resolve_adb(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
     Ok(collect_launcher_layout(&adb, &serial).await)
 }
 
@@ -670,8 +675,7 @@ pub async fn self_test_overlay_lookup(
     package: String,
     resource: String,
 ) -> Result<String, String> {
-    let adb =
-        resolve_adb(None).ok_or_else(|| "ADB was not found.".to_owned())?;
+    let adb = resolve_adb(None).ok_or_else(|| "ADB was not found.".to_owned())?;
     lookup_overlay_resource(&adb, &serial, &package, &resource).await
 }
 

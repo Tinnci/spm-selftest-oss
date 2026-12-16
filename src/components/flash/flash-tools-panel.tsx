@@ -17,9 +17,15 @@ import {
   type FlashToolKind,
   type FlashToolsOverview,
 } from "@/api/flash";
+import { useToast } from "@/components/ui/toast";
+import {
+  notifyToolScan,
+  PathAction,
+  PlatformToolsInstall,
+} from "@/components/tool-setup";
 import { revealPath } from "@/api/shell";
 import { t } from "@/i18n";
-import { compactPath, localizeFlashText } from "@/selftest/flash-i18n";
+import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
@@ -37,6 +43,7 @@ export function FlashToolsPanel({
   disabled?: boolean;
   onChanged?: () => void;
 }) {
+  const toast = useToast();
   const [overview, setOverview] = useState<FlashToolsOverview | null>(null);
   const { busy, status, setStatus, run } = useAsyncAction();
 
@@ -55,6 +62,7 @@ export function FlashToolsPanel({
   async function handleScan() {
     await run(async () => {
       const result = await scanFlashTools();
+      notifyToolScan(toast, result.overview);
       setOverview(result.overview);
       setStatus(
         t("flashTools.scanDone", {
@@ -93,6 +101,9 @@ export function FlashToolsPanel({
     });
   }
 
+  const missingAndroid = overview?.tools.some(
+    (item) => !item.valid && (item.kind === "adb" || item.kind === "fastboot"),
+  );
   const effectiveBusy = disabled || busy;
   const readyCount = overview?.tools.filter((item) => item.valid).length ?? 0;
   const totalCount = overview?.tools.length ?? 0;
@@ -102,7 +113,7 @@ export function FlashToolsPanel({
   return (
     <div className="grid gap-2 rounded-md border p-3 text-sm">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 font-medium">
+        <div className="flex flex-wrap items-center gap-2 font-medium">
           <Wrench aria-hidden="true" size={14} />
           <span>{t("flashTools.title")}</span>
           {overview && (
@@ -148,14 +159,23 @@ export function FlashToolsPanel({
         </div>
       </div>
 
+      {missingAndroid && (
+        <PlatformToolsInstall
+          disabled={effectiveBusy}
+          onConfigured={(next) => {
+            setOverview(next);
+            onChanged?.();
+          }}
+        />
+      )}
       {overview && (
-        <div className="grid gap-1.5">
+        <div className="grid min-w-0 gap-1.5">
           {overview.tools.map((item) => (
             <div
               key={item.kind}
-              className="grid gap-1 rounded border px-2.5 py-1.5"
+              className="grid min-w-0 gap-1 rounded border px-2.5 py-1.5"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   {item.warning ? (
                     <AlertTriangle
@@ -176,9 +196,7 @@ export function FlashToolsPanel({
                       className="shrink-0 text-muted-foreground"
                     />
                   )}
-                  <span className="w-20 shrink-0 font-medium">
-                    {toolLabel(item.kind)}
-                  </span>
+                  <span className="font-medium">{toolLabel(item.kind)}</span>
                   <Badge variant={item.valid ? "secondary" : "outline"}>
                     {t(`flashTools.source.${item.source}`)}
                   </Badge>
@@ -219,11 +237,22 @@ export function FlashToolsPanel({
                 </div>
               </div>
               <p
-                className="min-w-0 truncate pl-5 font-mono text-xs text-muted-foreground"
+                className="min-w-0 select-text break-all pl-5 font-mono text-xs text-muted-foreground"
                 title={item.path ?? undefined}
               >
-                {item.path ? compactPath(item.path, 64) : "—"}
+                {item.path ?? "—"}
               </p>
+              {item.path &&
+                item.valid &&
+                overview.missingFromPath?.includes(item.kind) && (
+                  <div className="pl-5">
+                    <PathAction
+                      kind={item.kind}
+                      path={item.path}
+                      disabled={effectiveBusy}
+                    />
+                  </div>
+                )}
               {item.warning && (
                 <p className="pl-5 text-xs text-amber-600 dark:text-amber-400">
                   {localizeFlashText(item.warning)}

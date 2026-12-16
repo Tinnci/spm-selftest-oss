@@ -24,6 +24,9 @@ pub fn classify_history_outcome_err(err: &str) -> String {
     {
         return "cancelled".into();
     }
+    if lower.contains("write outcome unknown") {
+        return "write_unknown".into();
+    }
     if lower.contains("download port not detected")
         || lower.contains("waiting for a download com port")
         || lower.contains("waiting for fastboot device")
@@ -40,9 +43,7 @@ pub fn classify_history_outcome_err(err: &str) -> String {
     {
         return "handshake_failed".into();
     }
-    if lower.contains("write outcome unknown") {
-        return "write_unknown".into();
-    }
+
     "failed".into()
 }
 
@@ -140,6 +141,45 @@ pub fn append_history_to(
     list.truncate(MAX_HISTORY_ENTRIES);
     crate::self_test::storage::save_json_atomic(path, &list)?;
     Ok(list)
+}
+
+pub fn enrich_failures(entries: &mut [FlashHistoryEntry], log_dir: &Path) {
+    for entry in entries
+        .iter_mut()
+        .filter(|entry| entry.status == "failed")
+        .take(MAX_HISTORY_ENTRIES)
+    {
+        let Some(error) = entry
+            .error
+            .as_mut()
+            .filter(|e| e.starts_with("The vendor tool did not confirm"))
+        else {
+            continue;
+        };
+        let Some(path) = entry.log_path.as_ref().filter(|path| {
+            path.parent() == Some(log_dir) && path.extension().is_some_and(|s| s == "log")
+        }) else {
+            continue;
+        };
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() <= 2 * 1024 * 1024)
+        {
+            continue;
+        }
+        let Ok(raw) = fs::read(path) else { continue };
+        let text = String::from_utf8_lossy(&raw);
+        let Some((_, stream)) = text.split_once("--- vendor output ---") else {
+            continue;
+        };
+        let output = stream.split("=== Flash").next().unwrap_or_default();
+        if let Some(code) = super::vendor_parser::diagnostic_code(output) {
+            *error = format!("{code} · {error}");
+            if code == "PS2257" || code == "0xC0050003" {
+                entry.outcome_kind = Some("write_unknown".into())
+            }
+        }
+    }
 }
 
 pub fn load_history() -> Result<Vec<FlashHistoryEntry>, String> {

@@ -219,7 +219,14 @@ pub fn run_vendor_streaming_with_trigger(
                     let terminal = percent == Some(100) || stage == FlashStage::Verifying;
                     let due = last_emit
                         .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(100));
-                    if stage_changed || terminal || due {
+                    if stage_changed
+                        || terminal
+                        || due
+                        || (parser.rejected()
+                            && (text.contains("Failed")
+                                || text.contains("Exception:")
+                                || text.contains("supported!")))
+                    {
                         last_stage = Some(stage);
                         last_substage = Some(substage.clone());
                         last_emit = Some(Instant::now());
@@ -238,6 +245,7 @@ pub fn run_vendor_streaming_with_trigger(
                         });
                     }
                     if !triggered
+                        && !parser.rejected()
                         && is_vendor_port_search_line(engine, text)
                         && let Some(trigger) = on_ready.as_deref_mut()
                     {
@@ -255,6 +263,7 @@ pub fn run_vendor_streaming_with_trigger(
                 }
                 None => {
                     if !triggered
+                        && !parser.rejected()
                         && started.elapsed() >= fallback_delay
                         && let Some(trigger) = on_ready.as_deref_mut()
                     {

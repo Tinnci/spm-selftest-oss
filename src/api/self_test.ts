@@ -103,6 +103,7 @@ export type AdbDevice = {
 
 export type SelfTestEnv = {
   adb_found: boolean;
+  adb_on_path?: boolean;
   adb_path: string;
   adb_version: string;
   devices: AdbDevice[];

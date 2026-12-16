@@ -16,6 +16,18 @@
 
 If Windows cannot inspect a file directly on a configured firmware share, choose **Download and inspect locally**. Select a local folder, then Direct Flash verifies the saved copy and inspects its local path. Flashing still requires a separate confirmation.
 
+## Firmware paths and cache
+
+Select a shortened path to expand it. Copy uses the complete value, including the server and share. The original source and local file have separate controls. **Edit path** opens the local input. A ZIP member is shown relative to the archive root.
+
+On Windows, Direct Flash checks the actual paths after extraction. It tries a short name or temporary directory link before copying a package. Keep XML and Scatter files with their companion files. If a single manifest cannot be shortened safely, select the package directory or move it to a shallower local folder.
+
+In **Settings**, open the firmware cache and select the short-path migration action. Pick a short local parent such as `D:\`. The app creates a fresh `SPM` subfolder and verifies the copy before switching. The old directory stays on disk. If a cached file disappears, review the restored source and version before flashing again.
+
+## Tool discovery
+
+At startup the desktop app checks known tool locations. A single directory outside PATH can be added from the notification after confirming the directory. For multiple directories, open tool settings and review each location. The panel keeps these actions available after the notification closes. If Android tools are missing, choose the official or accelerated download and select the extracted Platform-Tools directory.
+
 ## Supported Engines
 
 | Engine | Detected Files | Tool Location | Key Guardrails |

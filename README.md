@@ -58,8 +58,11 @@ Download the latest signed installer or portable bundle from [GitHub Releases](h
 - **Windows x64 / ARM64**: `*-setup.exe` (NSIS installer) or `SPM-SelfTest-*-windows-*.zip` (portable GUI + `spm-selftest-cli.exe`).
 - **Linux x86_64**: `*.AppImage`.
 
-> [!NOTE]
-> Ensure **Android Platform-Tools** (`adb` / `fastboot`) are on `PATH`, in `ANDROID_SDK_ROOT` / `ANDROID_HOME`, or configured in the collection dialog. Enable USB Debugging and authorize the host PC on the test device.
+#### Set up ADB and Fastboot
+
+The app checks `PATH`, `ANDROID_SDK_ROOT`, `ANDROID_HOME` and saved tool locations. If ADB is missing, open **New collection** and choose **Google download** or **Mirror · Google CDN**. Extract the ZIP to a permanent folder, click **Select extracted folder**, and select the `platform-tools` directory containing both executables. This saves both paths for the app. The same options appear in **Settings → Flashing tools & path discovery** when either tool is missing.
+
+To use a detected tool from a terminal, choose **Add to user PATH** and confirm the directory. One entry covers all tools in that folder. Reopen your terminal on Windows or sign out and back in on Linux. Enable USB debugging on the device and authorize the computer.
 
 ### Developers
 

@@ -13,7 +13,7 @@ import App from "../src/App";
 import { DirectFlashDialog } from "../src/components/direct-flash-dialog";
 import { VendorFlashPanel } from "../src/components/vendor-flash-panel";
 import { call } from "../src/api/transport";
-import { revealPath } from "../src/api/shell";
+import { copyText, revealPath } from "../src/api/shell";
 import { setLanguage } from "../src/i18n";
 import { formatTransferStats } from "../src/selftest/flash-i18n";
 import { setTheme } from "../src/theme";
@@ -104,11 +104,59 @@ afterEach(() => {
 beforeEach(async () => {
   window.localStorage.removeItem("spm.selftest.preferences.v1");
   window.localStorage.removeItem("spm-direct-flash-recent");
+  window.localStorage.removeItem("spm-firmware-origins-v1");
   await setLanguage("en");
   setTheme("light");
 });
 
 describe("Direct version flashing", () => {
+  it("restores an evicted cache entry without starting a flash", async () => {
+    mockIPC(() => undefined);
+    const expired = "D:/cache/e/expired/p/build.zip";
+    const origin = "D:/original/build.zip";
+    const invoke = vi.mocked(call);
+    invoke.mockImplementation(
+      async <T,>(command: string, args?: Record<string, unknown>) => {
+        if (command === "flash_cache_overview")
+          return { entries: [], origins: [[expired, origin]] } as T;
+        if (command === "flash_resolve_version") {
+          if (args?.path === expired)
+            throw new Error("Could not access build.zip (os error 2)");
+          return {
+            normalizedPath: origin,
+            candidates: [],
+            partitions: [],
+            engineAvailable: false,
+            summary: "Original firmware",
+          } as T;
+        }
+        if (command === "flash_discover_targets")
+          return { targets: [], multipleMatches: false } as T;
+        return undefined as T;
+      },
+    );
+    render(
+      <DirectFlashDialog
+        open
+        onOpenChange={() => {}}
+        language="en"
+        collecting={false}
+        initialPath={expired}
+        initialPathSeq={1}
+        autoStart
+      />,
+    );
+    await screen.findByText("Original firmware");
+    expect(invoke).toHaveBeenCalledWith("flash_resolve_version", {
+      path: origin,
+    });
+    expect(
+      invoke.mock.calls.some(
+        ([command]) => command === "flash_execute_version",
+      ),
+    ).toBe(false);
+  });
+
   it("downloads an approved remote file and inspects only the local copy after access is denied", async () => {
     mockIPC(() => undefined);
     const remote = String.raw`\\nas\Publish\build.zip`;
@@ -165,6 +213,15 @@ describe("Direct version flashing", () => {
       path: local,
     });
     expect(input).toHaveProperty("value", local);
+    expect(await dialog.findByTitle(remote)).toBeTruthy();
+    vi.mocked(copyText).mockResolvedValue(undefined);
+    await user.click(dialog.getAllByLabelText("Copy full path")[0]);
+    expect(copyText).toHaveBeenCalledWith(remote);
+    await user.click(dialog.getByText("Edit path"));
+    expect(dialog.getByLabelText("Firmware version path")).toHaveProperty(
+      "value",
+      local,
+    );
     expect(invoke).not.toHaveBeenCalledWith(
       "flash_execute_version",
       expect.anything(),
