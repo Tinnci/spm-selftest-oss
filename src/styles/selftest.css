@@ -283,6 +283,7 @@
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
+  isolation: isolate;
   scrollbar-gutter: stable;
   padding-right: 2px;
 }
@@ -293,6 +294,7 @@
   scroll-padding-top: 52px;
   container-type: inline-size;
   container-name: detail;
+  isolation: isolate;
 }
 .selftest-detail > * {
   flex-shrink: 0;
@@ -597,6 +599,7 @@
 }
 .selftest-check-text {
   overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 .selftest-check-row [data-slot="button"] {
   color: inherit;
@@ -1503,10 +1506,6 @@
 .selftest-mono-item:hover {
   background: var(--muted);
 }
-.selftest-mono-item:nth-child(n + 25) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 32px;
-}
 .selftest-mono-item-text {
   min-width: 0;
   word-break: break-all;
@@ -1719,10 +1718,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-}
-.selftest-record-card:nth-child(n + 20) {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 72px;
 }
 .selftest-filter-pill {
   display: inline-flex;
@@ -2187,12 +2182,15 @@
 }
 
 .selftest-cdd-tag {
-  flex: none;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: text-bottom;
+  margin-right: 6px;
   padding: 0 6px;
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.03em;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .selftest-cdd-tag.is-error {
@@ -2214,13 +2212,17 @@
 }
 
 .selftest-cdd-prop-chip {
-  flex: none;
-  padding: 1px 6px;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: text-bottom;
+  margin-right: 6px;
+  padding: 0 6px;
   border-radius: 4px;
   border: 1px solid var(--line);
   background: var(--surface);
   font-family: var(--mono);
   font-size: 11px;
+  line-height: 1.45;
   color: var(--foreground);
 }
 

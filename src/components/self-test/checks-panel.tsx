@@ -237,20 +237,20 @@ export function ChecksPanel({
                       className={`selftest-check-row is-${level}${isCdd ? " is-cdd" : ""}${action ? " is-navigable" : ""}`}
                     >
                       <Icon size={14} aria-hidden="true" />
-                      {isCdd ? (
-                        <Badge
-                          variant="outline"
-                          className={`selftest-cdd-tag is-${level}`}
-                        >
-                          CDD
-                        </Badge>
-                      ) : null}
-                      {propName ? (
-                        <code className="selftest-cdd-prop-chip">
-                          {propName}
-                        </code>
-                      ) : null}
                       <span className="selftest-check-text">
+                        {isCdd ? (
+                          <Badge
+                            variant="outline"
+                            className={`selftest-cdd-tag is-${level}`}
+                          >
+                            CDD
+                          </Badge>
+                        ) : null}
+                        {propName ? (
+                          <code className="selftest-cdd-prop-chip">
+                            {propName}
+                          </code>
+                        ) : null}
                         <span className="sr-only">
                           {t(`selftest.checkStatus.${level}`)}{" "}
                         </span>
