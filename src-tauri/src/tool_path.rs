@@ -107,8 +107,11 @@ fn persist(dir: &str) -> std::io::Result<()> {
         Ok(raw) if matches!(raw.vtype, REG_SZ | REG_EXPAND_SZ) && raw.bytes.len() % 2 == 0 => {
             let words: Vec<u16> = raw
                 .bytes
-                .chunks_exact(2)
-                .map(|p| u16::from_le_bytes([p[0], p[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
                 .collect();
             let text =
                 String::from_utf16(&words).map_err(|_| Error::from(ErrorKind::InvalidData))?;
