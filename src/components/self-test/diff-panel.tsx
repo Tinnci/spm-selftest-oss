@@ -202,11 +202,13 @@ export function DiffPanel({
               right,
             }))
           : []
-      ).slice().sort((a, b) => {
-        const aCrit = isCriticalCddProp(a.key) ? 0 : 1;
-        const bCrit = isCriticalCddProp(b.key) ? 0 : 1;
-        return aCrit - bCrit || a.key.localeCompare(b.key);
-      })
+      )
+        .slice()
+        .sort((a, b) => {
+          const aCrit = isCriticalCddProp(a.key) ? 0 : 1;
+          const bCrit = isCriticalCddProp(b.key) ? 0 : 1;
+          return aCrit - bCrit || a.key.localeCompare(b.key);
+        })
     : [];
   const shownReadonlyCddProps = rawReadonlyCddProps.filter((c) => {
     if (frozenOnly && !isCriticalCddProp(c.key)) return false;
@@ -223,7 +225,9 @@ export function DiffPanel({
             className={`selftest-cdd-side-dot ${cddLeftMissing ? "is-missing" : "is-present"}`}
             aria-hidden="true"
           />
-          <strong>{baselineRecord?.name || t("selftest.diffCompareRef")}</strong>
+          <strong>
+            {baselineRecord?.name || t("selftest.diffCompareRef")}
+          </strong>
           <span className="quiet">
             ·{" "}
             {cddLeftMissing
@@ -664,7 +668,11 @@ export function DiffPanel({
               ) : null}
 
               {showCdd && cddUnavailable ? (
-                diffScope === "cdd" ? cddReadonlySection : cddCoverageStrip
+                diffScope === "cdd" ? (
+                  cddReadonlySection
+                ) : (
+                  cddCoverageStrip
+                )
               ) : showCdd && shownCddPropDiffs.length ? (
                 <div>
                   <h4>

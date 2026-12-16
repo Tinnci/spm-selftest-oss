@@ -798,7 +798,9 @@ describe("UX polish helpers and components", () => {
       name: /CDD (Properties|属性)/i,
     });
     expect(cddButton.textContent).toMatch(/Uncompared|未比对/i);
-    expect(container.querySelector(".selftest-cdd-coverage-strip")).toBeTruthy();
+    expect(
+      container.querySelector(".selftest-cdd-coverage-strip"),
+    ).toBeTruthy();
     expect(screen.getByText("ro.board.api_level")).toBeTruthy();
     expect(screen.getByText("ro.crypto.state")).toBeTruthy();
     expect(
@@ -812,7 +814,9 @@ describe("UX polish helpers and components", () => {
     expect(screen.queryByText("ro.crypto.state")).toBeNull();
 
     fireEvent.click(
-      screen.getByRole("button", { name: /Import CTS baseline|导入 CTS 基线/i }),
+      screen.getByRole("button", {
+        name: /Import CTS baseline|导入 CTS 基线/i,
+      }),
     );
     expect(onImportCtsBaseline).toHaveBeenCalledTimes(1);
   });
