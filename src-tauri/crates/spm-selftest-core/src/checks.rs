@@ -584,6 +584,16 @@ fn evaluate_cdd_checks(
             [("value", crypto_state.clone())],
         ));
     }
+    if let Some(selinux) = record.cdd_props.get("cdd.security.selinux")
+        && present(selinux)
+        && !selinux.eq_ignore_ascii_case("enforcing")
+    {
+        checks.push(with(
+            if is_user_build { "error" } else { "warn" },
+            "selinux_not_enforcing",
+            [("value", selinux.clone())],
+        ));
+    }
 
     if is_user_build
         && let Some(preview_sdk) = record.cdd_props.get("ro.build.version.preview_sdk")
@@ -1375,5 +1385,32 @@ mod tests {
         );
         let valid_checks = evaluate(&valid, None);
         assert!(has(&valid_checks, "kernel_eol_valid", "pass"));
+    }
+
+    #[test]
+    fn flags_non_enforcing_selinux_as_error_on_user_and_warn_on_userdebug() {
+        let mut user_rec = record("SMR");
+        user_rec
+            .cdd_props
+            .insert("cdd.security.selinux".into(), "Permissive".into());
+        let user_checks = evaluate(&user_rec, None);
+        assert!(has(&user_checks, "selinux_not_enforcing", "error"));
+
+        let mut debug_rec = record("SMR");
+        debug_rec
+            .fields
+            .insert("buildtype".into(), "userdebug".into());
+        debug_rec
+            .cdd_props
+            .insert("cdd.security.selinux".into(), "Permissive".into());
+        let debug_checks = evaluate(&debug_rec, None);
+        assert!(has(&debug_checks, "selinux_not_enforcing", "warn"));
+
+        let mut ok_rec = record("SMR");
+        ok_rec
+            .cdd_props
+            .insert("cdd.security.selinux".into(), "Enforcing".into());
+        let ok_checks = evaluate(&ok_rec, None);
+        assert!(!ok_checks.iter().any(|c| c.code == "selinux_not_enforcing"));
     }
 }

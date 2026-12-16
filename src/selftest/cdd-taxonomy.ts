@@ -107,6 +107,8 @@ const PROP_LABEL_KEYS: Record<string, string> = {
   "ro.build.version.base_os": "selftest.cddLabel.baseOs",
   "ro.vendor.build.version.base_os": "selftest.cddLabel.vendorBaseOs",
   "ro.crypto.state": "selftest.cddLabel.cryptoState",
+  "cdd.security.selinux": "selftest.cddLabel.selinux",
+  "cdd.drm.widevine.level": "selftest.cddLabel.widevineLevel",
   "cdd.apex.count": "selftest.cddLabel.apexCount",
   "cdd.pkg.com.google.android.gms": "selftest.cddLabel.gmsCoreVer",
   "cdd.pkg.com.android.vending": "selftest.cddLabel.playStoreVer",
@@ -136,6 +138,8 @@ export function classifyCddDomain(key: string): CddDomainId {
   }
   if (
     key === "ro.vendor.build.version.base_os" ||
+    key.startsWith("cdd.security.") ||
+    key.startsWith("cdd.drm.") ||
     key.includes("security_patch")
   ) {
     return "security";

@@ -543,19 +543,79 @@ pub async fn self_test_run(
         }
     }
 
-    if let Ok(dumpsys_raw) = run_adb(&adb, &["-s", &serial, "shell", "dumpsys", "media.drm"]).await
+    let dumpsys_media_drm = run_adb(&adb, &["-s", &serial, "shell", "dumpsys", "media.drm"])
+        .await
+        .ok()
+        .filter(|s| !s.trim().is_empty() && !s.contains("Can't find service"))
+        .unwrap_or_default();
+
+    let dumpsys_aidl_widevine = run_adb(
+        &adb,
+        &[
+            "-s",
+            &serial,
+            "shell",
+            "dumpsys",
+            "android.hardware.drm.IDrmFactory/widevine",
+        ],
+    )
+    .await
+    .ok()
+    .filter(|s| !s.trim().is_empty() && !s.contains("Can't find service"))
+    .unwrap_or_default();
+
+    let dumpsys_media_metrics =
+        run_adb(&adb, &["-s", &serial, "shell", "dumpsys", "media.metrics"])
+            .await
+            .ok()
+            .unwrap_or_default();
+
+    let widevine = parse_widevine_details(
+        &dumpsys_media_drm,
+        &dumpsys_aidl_widevine,
+        &dumpsys_media_metrics,
+        &prop_map,
+    );
+    if !widevine.level.is_empty() {
+        drm_facts.push(format!("Widevine securityLevel: {}", widevine.level));
+        fields.insert("widevine_level".to_owned(), widevine.level.clone());
+    } else {
+        fields.insert("widevine_level".to_owned(), "(not set)".to_owned());
+    }
+    if !widevine.version.is_empty() {
+        drm_facts.push(format!("Widevine version: {}", widevine.version));
+    }
+    if !widevine.vendor.is_empty() {
+        drm_facts.push(format!("Widevine vendor: {}", widevine.vendor));
+    }
+    if !widevine.hdcp_level.is_empty() {
+        drm_facts.push(format!("Widevine hdcpLevel: {}", widevine.hdcp_level));
+    }
+    if !widevine.max_hdcp_level.is_empty() {
+        drm_facts.push(format!(
+            "Widevine maxHdcpLevel: {}",
+            widevine.max_hdcp_level
+        ));
+    }
+    if !widevine.system_id.is_empty() {
+        drm_facts.push(format!("Widevine systemId: {}", widevine.system_id));
+    }
+    if let Some(bsp) = prop_map
+        .get("ro.netflix.bsp_rev")
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty())
     {
-        let (widevine_level, widevine_version) = parse_widevine_info(&dumpsys_raw, &prop_map);
-        if !widevine_level.is_empty() {
-            drm_facts.push(format!("Widevine securityLevel: {widevine_level}"));
-            fields.insert("widevine_level".to_owned(), widevine_level);
-        } else {
-            fields.insert("widevine_level".to_owned(), "(not set)".to_owned());
-        }
-        if !widevine_version.is_empty() {
-            drm_facts.push(format!("Widevine version: {widevine_version}"));
-        }
-        let lines = dumpsys_raw
+        drm_facts.push(format!("Netflix BSP: {bsp}"));
+    }
+
+    for (sec_name, raw) in [
+        ("dumpsys media.drm", dumpsys_media_drm.as_str()),
+        (
+            "dumpsys IDrmFactory/widevine",
+            dumpsys_aidl_widevine.as_str(),
+        ),
+    ] {
+        let lines = raw
             .lines()
             .map(str::trim_end)
             .filter(|l| !l.trim().is_empty())
@@ -569,27 +629,35 @@ pub async fn self_test_run(
                 || trimmed.contains("hdcpLevel")
                 || trimmed.contains("vendor")
                 || trimmed.contains("version"))
-                && drm_facts.len() < 8
+                && drm_facts.len() < 10
+                && !drm_facts.iter().any(|existing| existing == trimmed)
             {
                 drm_facts.push(trimmed.to_owned());
             }
         }
         if !lines.is_empty() {
             drm_sections.push(DrmSection {
-                name: "dumpsys media.drm".to_owned(),
+                name: sec_name.to_owned(),
                 lines,
             });
         }
-    } else {
-        let (widevine_level, _) = parse_widevine_info("", &prop_map);
-        fields.insert(
-            "widevine_level".to_owned(),
-            if widevine_level.is_empty() {
-                "(not set)".to_owned()
-            } else {
-                widevine_level
-            },
-        );
+    }
+
+    let metric_drm_lines = dumpsys_media_metrics
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| {
+            let low = l.to_ascii_lowercase();
+            !low.trim().is_empty() && (low.contains("mediadrm") || low.contains("widevine"))
+        })
+        .take(60)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if !metric_drm_lines.is_empty() {
+        drm_sections.push(DrmSection {
+            name: "dumpsys media.metrics (drm)".to_owned(),
+            lines: metric_drm_lines,
+        });
     }
 
     if let Ok(lib_raw) = run_adb(&adb, &["-s", &serial, "shell", "pm", "list", "libraries"]).await {
@@ -610,6 +678,9 @@ pub async fn self_test_run(
     let launcher_layout = Some(collect_launcher_layout(&adb, &serial).await);
     let hardware_snapshot = collect_hardware(&adb, &serial, &prop_map).await;
     let mut cdd_props = extract_cdd_props(&prop_map);
+    if !widevine.level.is_empty() {
+        cdd_props.insert("cdd.drm.widevine.level".to_owned(), widevine.level.clone());
+    }
     if let Some(layout) = &launcher_layout {
         let size = layout.display_size.trim();
         if !size.is_empty() && size != "(not set)" {
@@ -624,6 +695,15 @@ pub async fn self_test_run(
         let k = kernel_raw.trim();
         if !k.is_empty() {
             cdd_props.insert("cdd.kernel.release".to_owned(), k.to_owned());
+        }
+    }
+    if let Ok(selinux_raw) = run_adb(&adb, &["-s", &serial, "shell", "getenforce"]).await {
+        let mode = selinux_raw.trim();
+        if mode.eq_ignore_ascii_case("Enforcing")
+            || mode.eq_ignore_ascii_case("Permissive")
+            || mode.eq_ignore_ascii_case("Disabled")
+        {
+            cdd_props.insert("cdd.security.selinux".to_owned(), mode.to_owned());
         }
     }
     if let Ok(vintf_raw) = run_adb(

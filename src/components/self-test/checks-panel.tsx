@@ -34,6 +34,7 @@ const CDD_CHECK_CODES = new Set([
   "baseos_format_invalid",
   "vendor_baseos_format_invalid",
   "crypto_not_encrypted",
+  "selinux_not_enforcing",
   "preview_sdk_nonzero",
   "lcd_density_changed",
   "kernel_eol_expired",

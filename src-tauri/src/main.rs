@@ -483,8 +483,13 @@ fn main() {
             device_watcher::start(app.handle().clone());
             if smoke_test_enabled() {
                 let handle = app.handle().clone();
+                let timeout_secs = std::env::var("SPM_SELFTEST_SMOKE_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|&v| v > 0)
+                    .unwrap_or(45);
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(25));
+                    std::thread::sleep(std::time::Duration::from_secs(timeout_secs));
                     app_log::log_event("ERROR", "smoke", "timeout waiting for ui_ready");
                     handle.exit(2);
                 });

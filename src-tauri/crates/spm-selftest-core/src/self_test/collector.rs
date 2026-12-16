@@ -436,66 +436,211 @@ pub fn audit_unmapped_props(
     findings
 }
 
-pub fn parse_widevine_info(
-    dumpsys_media_drm: &str,
-    props: &BTreeMap<String, String>,
-) -> (String, String) {
-    let mut in_widevine = false;
-    let mut level = String::new();
-    let mut version = String::new();
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WidevineInfo {
+    pub level: String,
+    pub version: String,
+    pub vendor: String,
+    pub hdcp_level: String,
+    pub max_hdcp_level: String,
+    pub system_id: String,
+}
 
-    for line in dumpsys_media_drm.lines() {
+fn normalize_widevine_level(raw: &str) -> String {
+    let cleaned = raw
+        .trim()
+        .trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == ';')
+        .trim();
+    if cleaned.is_empty() {
+        return String::new();
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if lower == "l1"
+        || lower == "1"
+        || lower.contains("hw_secure_all")
+        || lower.contains("hw_secure_crypto")
+        || lower.contains("hw_secure_decode")
+    {
+        return "L1".to_owned();
+    }
+    if lower == "l2" || lower == "2" {
+        return "L2".to_owned();
+    }
+    if lower == "l3"
+        || lower == "3"
+        || lower.contains("sw_secure_crypto")
+        || lower.contains("sw_secure_decode")
+    {
+        return "L3".to_owned();
+    }
+    cleaned.to_owned()
+}
+
+fn extract_kv_value(trimmed: &str) -> Option<String> {
+    let (_, val) = trimmed.split_once(':').or_else(|| trimmed.split_once('='))?;
+    let candidate = val
+        .trim()
+        .trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == ';')
+        .trim();
+    if candidate.is_empty() || candidate.eq_ignore_ascii_case("unknown") {
+        None
+    } else {
+        Some(candidate.to_owned())
+    }
+}
+
+fn scan_drm_text(text: &str, assume_widevine: bool, info: &mut WidevineInfo) {
+    let mut in_widevine = assume_widevine;
+    for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if lower.contains("uuid") || lower.contains("plugin") || lower.starts_with("drm") {
-            if lower.contains("widevine") || lower.contains("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
-            {
-                in_widevine = true;
-            } else if lower.contains("clearkey") || lower.contains("playready") {
-                in_widevine = false;
-            }
-        }
-        if !in_widevine && lower.contains("widevine") {
-            in_widevine = true;
-        }
-        if !in_widevine {
-            continue;
-        }
-        if level.is_empty() && (lower.contains("securitylevel") || lower.contains("security_level"))
-        {
-            if let Some((_, val)) = trimmed.split_once(':').or_else(|| trimmed.split_once('=')) {
-                let candidate = val.trim().trim_matches('"');
-                if !candidate.is_empty() {
-                    level = candidate.to_owned();
+        if !assume_widevine {
+            if lower.contains("uuid") || lower.contains("plugin") || lower.starts_with("drm") {
+                if lower.contains("widevine")
+                    || lower.contains("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
+                {
+                    in_widevine = true;
+                } else if lower.contains("clearkey") || lower.contains("playready") {
+                    in_widevine = false;
                 }
             }
-        } else if version.is_empty()
-            && (lower.starts_with("version") || lower.contains("plugin version"))
-            && let Some((_, val)) = trimmed.split_once(':').or_else(|| trimmed.split_once('='))
-        {
-            let candidate = val.trim().trim_matches('"');
-            if !candidate.is_empty() {
-                version = candidate.to_owned();
+            if !in_widevine && lower.contains("widevine") {
+                in_widevine = true;
+            }
+            if !in_widevine {
+                continue;
             }
         }
-        if !level.is_empty() && !version.is_empty() {
-            break;
+
+        if lower.contains("securitylevel") || lower.contains("security_level") {
+            if info.level.is_empty()
+                && let Some(val) = extract_kv_value(trimmed)
+            {
+                let norm = normalize_widevine_level(&val);
+                if !norm.is_empty() {
+                    info.level = norm;
+                }
+            }
+        } else if (lower.starts_with("version")
+            || lower.contains("plugin version")
+            || lower.contains("widevine_version"))
+            && info.version.is_empty()
+            && let Some(val) = extract_kv_value(trimmed)
+        {
+            info.version = val;
+        } else if lower.contains("maxhdcplevel") || lower.contains("max_hdcp_level") {
+            if info.max_hdcp_level.is_empty()
+                && let Some(val) = extract_kv_value(trimmed)
+            {
+                info.max_hdcp_level = val;
+            }
+        } else if (lower.contains("hdcplevel") || lower.contains("hdcp_level"))
+            && info.hdcp_level.is_empty()
+            && let Some(val) = extract_kv_value(trimmed)
+        {
+            info.hdcp_level = val;
+        } else if (lower.contains("systemid") || lower.contains("system_id"))
+            && info.system_id.is_empty()
+            && let Some(val) = extract_kv_value(trimmed)
+        {
+            info.system_id = val;
+        } else if lower.starts_with("vendor")
+            && info.vendor.is_empty()
+            && let Some(val) = extract_kv_value(trimmed)
+        {
+            info.vendor = val;
         }
     }
+}
 
-    if level.is_empty()
-        && let Some(prop_val) = props
-            .get("ro.vendor.widevine.oemcrypto.level")
-            .map(|v| v.trim())
-            .filter(|v| !v.is_empty())
-    {
-        level = prop_val.to_owned();
+fn scan_media_metrics_drm(metrics_raw: &str, info: &mut WidevineInfo) {
+    for line in metrics_raw.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("mediadrm") && !lower.contains("widevine") {
+            continue;
+        }
+        for token in line.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+            let Some((k, v)) = token.split_once('=') else {
+                continue;
+            };
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim().trim_matches('"').trim();
+            if val.is_empty() {
+                continue;
+            }
+            if info.level.is_empty()
+                && (key.ends_with("security_level") || key.ends_with("securitylevel"))
+            {
+                let norm = normalize_widevine_level(val);
+                if !norm.is_empty() {
+                    info.level = norm;
+                }
+            } else if info.version.is_empty() && key.ends_with("widevine_version") {
+                info.version = val.to_owned();
+            } else if info.max_hdcp_level.is_empty() && key.ends_with("max_hdcp_level") {
+                info.max_hdcp_level = val.to_owned();
+            } else if info.hdcp_level.is_empty() && key.ends_with("hdcp_level") {
+                info.hdcp_level = val.to_owned();
+            }
+        }
     }
+}
 
-    (level, version)
+pub fn parse_widevine_details(
+    dumpsys_media_drm: &str,
+    dumpsys_aidl_widevine: &str,
+    dumpsys_media_metrics: &str,
+    props: &BTreeMap<String, String>,
+) -> WidevineInfo {
+    let mut info = WidevineInfo::default();
+    scan_drm_text(dumpsys_media_drm, false, &mut info);
+    scan_drm_text(dumpsys_aidl_widevine, true, &mut info);
+    scan_media_metrics_drm(dumpsys_media_metrics, &mut info);
+
+    if info.level.is_empty() {
+        for key in [
+            "ro.vendor.widevine.oemcrypto.level",
+            "ro.drm.widevine.level",
+            "ro.widevine.level",
+            "vendor.drm.widevine.level",
+        ] {
+            if let Some(val) = props.get(key) {
+                let norm = normalize_widevine_level(val);
+                if !norm.is_empty() {
+                    info.level = norm;
+                    break;
+                }
+            }
+        }
+    }
+    if info.level.is_empty() {
+        let is_truthy = |key: &str| {
+            props.get(key).is_some_and(|v| {
+                let t = v.trim();
+                t == "1" || t.eq_ignore_ascii_case("true")
+            })
+        };
+        if is_truthy("ro.vendor.mtk_widevine_drm_l1_support")
+            || is_truthy("ro.vendor.widevine.l1")
+            || is_truthy("persist.vendor.widevine.l1")
+        {
+            info.level = "L1".to_owned();
+        } else if is_truthy("ro.vendor.mtk_widevine_drm_l3_support") {
+            info.level = "L3".to_owned();
+        }
+    }
+    info
+}
+
+pub fn parse_widevine_info(
+    dumpsys_media_drm: &str,
+    props: &BTreeMap<String, String>,
+) -> (String, String) {
+    let info = parse_widevine_details(dumpsys_media_drm, "", "", props);
+    (info.level, info.version)
 }
 
 pub fn is_drm_line(line: &str) -> bool {
@@ -622,5 +767,38 @@ mod tests {
             legacy_fields.get("bpatch").map(String::as_str),
             Some("(not set)")
         );
+    }
+
+    #[test]
+    fn parses_widevine_from_aidl_dumpsys_media_metrics_and_vendor_props() {
+        let empty_props = BTreeMap::new();
+        let aidl = "\
+vendor: Google
+version: 17.0.0
+securityLevel: L1
+hdcpLevel: HDCP-2.3
+maxHdcpLevel: HDCP-2.3
+systemId: 21456
+";
+        let from_aidl = parse_widevine_details("", aidl, "", &empty_props);
+        assert_eq!(from_aidl.level, "L1");
+        assert_eq!(from_aidl.version, "17.0.0");
+        assert_eq!(from_aidl.vendor, "Google");
+        assert_eq!(from_aidl.hdcp_level, "HDCP-2.3");
+        assert_eq!(from_aidl.max_hdcp_level, "HDCP-2.3");
+        assert_eq!(from_aidl.system_id, "21456");
+
+        let metrics = "mediadrm.widevine security_level=HW_SECURE_ALL widevine_version=16.1.0 hdcp_level=HDCP-2.2 max_hdcp_level=HDCP-2.3";
+        let from_metrics = parse_widevine_details("", "", metrics, &empty_props);
+        assert_eq!(from_metrics.level, "L1");
+        assert_eq!(from_metrics.version, "16.1.0");
+        assert_eq!(from_metrics.hdcp_level, "HDCP-2.2");
+        assert_eq!(from_metrics.max_hdcp_level, "HDCP-2.3");
+
+        let mtk_props = parse_getprop_map("[ro.vendor.mtk_widevine_drm_l1_support]: [1]\n");
+        assert_eq!(parse_widevine_details("", "", "", &mtk_props).level, "L1");
+
+        let l3_props = parse_getprop_map("[ro.vendor.widevine.oemcrypto.level]: [3]\n");
+        assert_eq!(parse_widevine_details("", "", "", &l3_props).level, "L3");
     }
 }
