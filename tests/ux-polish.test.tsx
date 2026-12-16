@@ -681,6 +681,142 @@ describe("UX polish helpers and components", () => {
     ).toBe(3);
   });
 
+  it("shows coverage strip and read-only CDD table with frozen filter when one side lacks CDD snapshot", () => {
+    const onImportCtsBaseline = vi.fn();
+    const detail = {
+      id: "r2",
+      collected_at: "2026-12-16T00:00:00Z",
+      name: "New",
+      serial: "SER2",
+      adb_path: "adb",
+      adb_version: "1",
+      note: "",
+      test_type: "SMR" as const,
+      tags: [],
+      model_code: "M1",
+      ota_version: "V2",
+      verdict: "pending" as const,
+      baseline_id: "r1",
+      patch_reference: "",
+      patch_valid_days: 90,
+      checks: [],
+      fields: { build: "B2" },
+      cdd_props: {
+        "ro.board.api_level": "33",
+        "ro.crypto.state": "encrypted",
+      },
+      drm_facts: [],
+      drm_sections: [],
+      packages: [],
+      features: [],
+    };
+    const base = {
+      id: "r1",
+      collected_at: "2026-11-01T00:00:00Z",
+      name: "Old",
+      serial: "SER1",
+      note: "",
+      test_type: "IR" as const,
+      tags: [],
+      model_code: "M1",
+      ota_version: "V1",
+      verdict: "pass" as const,
+      check_status: "pass" as const,
+      check_errors: 0,
+      check_warnings: 0,
+      baseline_id: "",
+      patch_reference: "",
+      patch_valid_days: 90,
+      model: "Demo",
+      build: "B1",
+      android: "16",
+      gms: "15_r1",
+      patch: "2026-11-01",
+      package_count: 10,
+      feature_count: 5,
+    };
+
+    const { container } = render(
+      <TooltipProvider>
+        <ToastProvider>
+          <DiffPanel
+            detail={detail}
+            baselineRecord={base}
+            compareId="r1"
+            setCompareId={vi.fn()}
+            compareCandidates={[base]}
+            diff={{
+              left_id: "r1",
+              right_id: "r2",
+              field_changes: [],
+              key_fields: [],
+              cdd_prop_diffs: [],
+              cdd_readonly_props: [
+                { key: "ro.board.api_level", left: "", right: "33" },
+                { key: "ro.crypto.state", left: "", right: "encrypted" },
+              ],
+              cdd_props_left_present: false,
+              cdd_props_right_present: true,
+              drm_facts_added: [],
+              drm_facts_removed: [],
+              packages_added: [],
+              packages_removed: [],
+              packages_unchanged: 0,
+              packages_same: [],
+              features_added: [],
+              features_removed: [],
+              features_unchanged: 0,
+              features_same: [],
+            }}
+            diffLoading={false}
+            diffTotal={0}
+            diffCounts={{ fields: 0, cdd: 0, packages: 0, features: 0, drm: 0 }}
+            diffScope="cdd"
+            setDiffScope={vi.fn()}
+            diffFilter=""
+            setDiffFilter={vi.fn()}
+            changedOnly={false}
+            onToggleChangedOnly={vi.fn()}
+            shownFieldChanges={[]}
+            shownDrmAdded={[]}
+            shownDrmRemoved={[]}
+            shownPkgsAdded={[]}
+            shownPkgsRemoved={[]}
+            shownFeatsAdded={[]}
+            shownFeatsRemoved={[]}
+            shownPkgsSame={[]}
+            shownFeatsSame={[]}
+            handleSwapDiff={vi.fn()}
+            handleCopyDiffMarkdown={vi.fn()}
+            onImportCtsBaseline={onImportCtsBaseline}
+          />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+
+    const cddButton = screen.getByRole("button", {
+      name: /CDD (Properties|属性)/i,
+    });
+    expect(cddButton.textContent).toMatch(/Uncompared|未比对/i);
+    expect(container.querySelector(".selftest-cdd-coverage-strip")).toBeTruthy();
+    expect(screen.getByText("ro.board.api_level")).toBeTruthy();
+    expect(screen.getByText("ro.crypto.state")).toBeTruthy();
+    expect(
+      container.querySelectorAll(".selftest-cdd-missing-cell").length,
+    ).toBe(2);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Frozen only|仅看冻结项/i }),
+    );
+    expect(screen.getByText("ro.board.api_level")).toBeTruthy();
+    expect(screen.queryByText("ro.crypto.state")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Import CTS baseline|导入 CTS 基线/i }),
+    );
+    expect(onImportCtsBaseline).toHaveBeenCalledTimes(1);
+  });
+
   it("renders LegacySectionNotice for missing Launcher layout and Hardware snapshot", () => {
     const { container } = render(
       <ToastProvider>

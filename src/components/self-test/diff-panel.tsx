@@ -1,4 +1,5 @@
-import { ArrowLeftRight, Copy } from "lucide-react";
+import { ArrowLeftRight, CheckCircle2, Copy, Upload } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   SelfTestDiff,
@@ -12,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
 import { formatIsoTimestamp } from "@/selftest/date";
 import {
+  LegacySectionNotice,
   NewlyTrackedDiffGroup,
   type NewlyTrackedRow,
 } from "./legacy-capture-notice";
@@ -27,14 +29,35 @@ type DiffCounts = {
   drm: number;
 };
 
+const FROZEN_CDD_PROPS = new Set([
+  "ro.board.api_level",
+  "ro.board.first_api_level",
+  "ro.vendor.api_level",
+  "ro.product.first_api_level",
+  "ro.build.version.sdk",
+  "ro.build.version.release",
+  "ro.vndk.version",
+  "ro.sf.lcd_density",
+  "ro.product.brand",
+  "ro.product.model",
+  "ro.product.device",
+  "ro.product.name",
+  "ro.product.manufacturer",
+  "ro.product.cpu.abi",
+  "ro.product.cpu.abilist",
+  "ro.product.cpu.abilist64",
+  "ro.opengles.version",
+  "ro.treble.enabled",
+  "ro.boot.dynamic_partitions",
+  "ro.build.ab_update",
+]);
+
 function isCriticalCddProp(key: string): boolean {
   return (
+    FROZEN_CDD_PROPS.has(key) ||
     key.startsWith("ro.board.") ||
     key.startsWith("ro.vendor.api") ||
-    key.startsWith("ro.product.first_api") ||
-    key === "ro.sf.lcd_density" ||
-    key === "ro.build.version.sdk" ||
-    key === "ro.vndk.version"
+    key.startsWith("ro.product.first_api")
   );
 }
 
@@ -106,6 +129,7 @@ export function DiffPanel({
   shownFeatsSame,
   handleSwapDiff,
   handleCopyDiffMarkdown,
+  onImportCtsBaseline,
 }: {
   detail: SelfTestRecord;
   baselineRecord?: SelfTestSummary;
@@ -133,9 +157,11 @@ export function DiffPanel({
   shownFeatsSame: string[];
   handleSwapDiff: () => void;
   handleCopyDiffMarkdown: () => void;
+  onImportCtsBaseline?: () => void;
 }) {
   const { t } = useTranslation();
   const copyWithToast = useCopyWithToast();
+  const [frozenOnly, setFrozenOnly] = useState(false);
   const visibleKeyFields = diff
     ? changedOnly
       ? diff.key_fields.filter((f) => f.left !== f.right)
@@ -157,6 +183,192 @@ export function DiffPanel({
       ? true
       : `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm),
   );
+  const cddLeftMissing = diff?.cdd_props_left_present === false;
+  const cddRightMissing = diff?.cdd_props_right_present === false;
+  const cddUnavailable = cddLeftMissing || cddRightMissing;
+  const cddLegacyDesc =
+    cddLeftMissing && cddRightMissing
+      ? t("selftest.legacy.cddDescBoth")
+      : cddLeftMissing
+        ? t("selftest.legacy.cddDescLeft")
+        : t("selftest.legacy.cddDescRight");
+  const rawReadonlyCddProps = cddUnavailable
+    ? (diff?.cdd_readonly_props?.length
+        ? diff.cdd_readonly_props
+        : cddLeftMissing && !cddRightMissing
+          ? Object.entries(detail.cdd_props ?? {}).map(([key, right]) => ({
+              key,
+              left: "",
+              right,
+            }))
+          : []
+      ).slice().sort((a, b) => {
+        const aCrit = isCriticalCddProp(a.key) ? 0 : 1;
+        const bCrit = isCriticalCddProp(b.key) ? 0 : 1;
+        return aCrit - bCrit || a.key.localeCompare(b.key);
+      })
+    : [];
+  const shownReadonlyCddProps = rawReadonlyCddProps.filter((c) => {
+    if (frozenOnly && !isCriticalCddProp(c.key)) return false;
+    if (!diffTerm) return true;
+    return `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm);
+  });
+  const leftCddCount = cddLeftMissing ? 0 : rawReadonlyCddProps.length;
+  const rightCddCount = cddRightMissing ? 0 : rawReadonlyCddProps.length;
+  const cddCoverageStrip = cddUnavailable ? (
+    <div className="selftest-cdd-coverage-strip" role="note">
+      <div className="selftest-cdd-coverage-sides">
+        <span className="selftest-cdd-coverage-side">
+          <i
+            className={`selftest-cdd-side-dot ${cddLeftMissing ? "is-missing" : "is-present"}`}
+            aria-hidden="true"
+          />
+          <strong>{baselineRecord?.name || t("selftest.diffCompareRef")}</strong>
+          <span className="quiet">
+            ·{" "}
+            {cddLeftMissing
+              ? t("selftest.legacy.cddMissingSide")
+              : t("selftest.legacy.cddCapturedCount", { count: leftCddCount })}
+          </span>
+        </span>
+        <span className="selftest-diff-sep" aria-hidden="true">
+          →
+        </span>
+        <span className="selftest-cdd-coverage-side">
+          <i
+            className={`selftest-cdd-side-dot ${cddRightMissing ? "is-missing" : "is-present"}`}
+            aria-hidden="true"
+          />
+          <strong>
+            {detail.name || detail.fields.build || t("selftest.diffTarget")}
+          </strong>
+          <span className="quiet">
+            ·{" "}
+            {cddRightMissing
+              ? t("selftest.legacy.cddMissingSide")
+              : t("selftest.legacy.cddCapturedCount", { count: rightCddCount })}
+          </span>
+        </span>
+      </div>
+      <div className="selftest-cdd-coverage-actions">
+        {diffScope === "all" && rawReadonlyCddProps.length > 0 ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setDiffScope("cdd")}
+          >
+            {t("selftest.legacy.cddViewReadonly", {
+              count: rawReadonlyCddProps.length,
+            })}
+          </Button>
+        ) : null}
+        {onImportCtsBaseline ? (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onImportCtsBaseline}
+          >
+            <Upload size={13} aria-hidden="true" />
+            {t("settings.ctsImport")}
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
+  const cddReadonlySection =
+    cddUnavailable && diffScope === "cdd" ? (
+      <div className="selftest-cdd-readonly-wrap">
+        {cddCoverageStrip}
+        {rawReadonlyCddProps.length > 0 ? (
+          <>
+            <div className="selftest-cdd-readonly-bar">
+              <span className="quiet">
+                {t("selftest.legacy.cddReadonlyFooter", {
+                  count: rawReadonlyCddProps.length,
+                })}
+              </span>
+              <Button
+                type="button"
+                variant={frozenOnly ? "secondary" : "outline"}
+                size="sm"
+                aria-pressed={frozenOnly}
+                onClick={() => setFrozenOnly((v) => !v)}
+              >
+                <CheckCircle2 size={13} aria-hidden="true" />
+                {t("selftest.legacy.cddFrozenOnly")}
+              </Button>
+            </div>
+            <div className="selftest-table-scroll">
+              <table className="selftest-diff-table selftest-cdd-diff-table is-readonly">
+                <thead>
+                  <tr>
+                    <th scope="col">{t("selftest.diffPropColumn")}</th>
+                    <th scope="col">{t("selftest.diffCompareRef")}</th>
+                    <th scope="col">{t("selftest.diffTarget")}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shownReadonlyCddProps.map((c) => {
+                    const frozen = isCriticalCddProp(c.key);
+                    const presentVal = c.right || c.left;
+                    return (
+                      <tr
+                        key={c.key}
+                        className={frozen ? "is-cdd-frozen" : undefined}
+                      >
+                        <th scope="row">
+                          <button
+                            type="button"
+                            className="selftest-cdd-prop-btn"
+                            onClick={() =>
+                              copyWithToast(`${c.key}=${presentVal}`)
+                            }
+                          >
+                            <code className="selftest-cdd-prop-name">
+                              <HighlightText text={c.key} query={diffFilter} />
+                            </code>
+                            {frozen ? (
+                              <span className="selftest-cdd-frozen-tag">
+                                {t("selftest.legacy.cddFrozenBadge")}
+                              </span>
+                            ) : null}
+                          </button>
+                        </th>
+                        {cddLeftMissing ? (
+                          <td className="selftest-cdd-missing-cell">
+                            — {t("selftest.legacy.notInOlder")}
+                          </td>
+                        ) : (
+                          <td className="selftest-cdd-val is-after">
+                            <HighlightText text={c.left} query={diffFilter} />
+                          </td>
+                        )}
+                        {cddRightMissing ? (
+                          <td className="selftest-cdd-missing-cell">
+                            — {t("selftest.legacy.notInOlder")}
+                          </td>
+                        ) : (
+                          <td className="selftest-cdd-val is-after">
+                            <HighlightText text={c.right} query={diffFilter} />
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
+        ) : (
+          <LegacySectionNotice
+            title={t("selftest.legacy.cddTitle")}
+            description={cddLegacyDesc}
+          />
+        )}
+      </div>
+    ) : null;
   const shownNewlyTracked = (diff?.newly_tracked_fields ?? []).filter((c) =>
     !diffTerm
       ? true
@@ -290,7 +502,11 @@ export function DiffPanel({
                 {
                   key: "cdd",
                   label: t("selftest.diffScopeCdd"),
-                  count: diffCounts.cdd ?? 0,
+                  count: cddUnavailable
+                    ? t("selftest.legacy.cddUncompared")
+                    : (diffCounts.cdd ?? 0),
+                  title: cddUnavailable ? cddLegacyDesc : undefined,
+                  uncompared: cddUnavailable,
                 },
                 {
                   key: "packages",
@@ -314,10 +530,22 @@ export function DiffPanel({
                 type="button"
                 className={diffScope === scope.key ? "is-active" : ""}
                 aria-pressed={diffScope === scope.key}
+                title={"title" in scope ? scope.title : undefined}
                 onClick={() => setDiffScope(scope.key)}
               >
                 {scope.label}
-                <span>{scope.count}</span>
+                <span
+                  className={
+                    "uncompared" in scope && scope.uncompared
+                      ? "is-cdd-uncompared"
+                      : undefined
+                  }
+                >
+                  {"uncompared" in scope && scope.uncompared ? (
+                    <i className="selftest-cdd-dot" aria-hidden="true" />
+                  ) : null}
+                  {scope.count}
+                </span>
               </button>
             ))}
           </div>
@@ -344,11 +572,18 @@ export function DiffPanel({
           </div>
 
           {!hasScopeChanges ? (
-            <p className="quiet">
-              {diffTotal === 0
-                ? t("selftest.diffEmpty")
-                : t("selftest.diffScopeEmpty")}
-            </p>
+            diffScope === "cdd" && cddUnavailable ? (
+              cddReadonlySection
+            ) : (
+              <>
+                <p className="quiet">
+                  {diffTotal === 0
+                    ? t("selftest.diffEmpty")
+                    : t("selftest.diffScopeEmpty")}
+                </p>
+                {showCdd && cddUnavailable ? cddCoverageStrip : null}
+              </>
+            )
           ) : (
             <div className="selftest-diff-sections">
               {showFields && visibleKeyFields.length ? (
@@ -428,7 +663,9 @@ export function DiffPanel({
                 </div>
               ) : null}
 
-              {showCdd && shownCddPropDiffs.length ? (
+              {showCdd && cddUnavailable ? (
+                diffScope === "cdd" ? cddReadonlySection : cddCoverageStrip
+              ) : showCdd && shownCddPropDiffs.length ? (
                 <div>
                   <h4>
                     {t("selftest.diffCddProps", {

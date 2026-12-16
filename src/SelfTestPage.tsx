@@ -1523,6 +1523,34 @@ export function SelfTestPage({
               shownFeatsSame={shownFeatsSame}
               handleSwapDiff={() => void handleSwapDiff()}
               handleCopyDiffMarkdown={handleCopyDiffMarkdown}
+              onImportCtsBaseline={
+                isDesktop()
+                  ? () => {
+                      void client
+                        .importCtsDeviceInfo(locale())
+                        .then((record) => {
+                          if (!record) return;
+                          toast.success(
+                            t("settings.ctsImported", {
+                              name: record.name,
+                              props: Object.keys(record.cdd_props ?? {}).length,
+                            }),
+                            { timeout: 5000 },
+                          );
+                          void refreshList(detail.id).then(() => {
+                            setCompareId(record.id);
+                          });
+                        })
+                        .catch((error) => {
+                          toast.error(
+                            t("settings.backupFailed", {
+                              message: errorText(error),
+                            }),
+                          );
+                        });
+                    }
+                  : undefined
+              }
             />
           ) : null}
 

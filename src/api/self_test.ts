@@ -318,6 +318,9 @@ export type SelfTestDiff = {
   launcher_overlay_diffs?: { key: string; left: string; right: string }[];
   newly_tracked_overlays?: { key: string; left: string; right: string }[];
   cdd_prop_diffs?: { key: string; left: string; right: string }[];
+  cdd_readonly_props?: { key: string; left: string; right: string }[];
+  cdd_props_left_present?: boolean;
+  cdd_props_right_present?: boolean;
   drm_facts_added: string[];
   drm_facts_removed: string[];
   packages_added: string[];

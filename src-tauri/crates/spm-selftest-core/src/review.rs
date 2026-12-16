@@ -548,6 +548,9 @@ mod tests {
             launcher_overlay_diffs: Vec::new(),
             newly_tracked_overlays: Vec::new(),
             cdd_prop_diffs: Vec::new(),
+            cdd_readonly_props: Vec::new(),
+            cdd_props_left_present: false,
+            cdd_props_right_present: false,
         }
     }
 

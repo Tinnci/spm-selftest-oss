@@ -2283,3 +2283,109 @@
 .selftest-cdd-diff-table tr.is-cdd-critical {
   background: color-mix(in srgb, var(--danger) 6%, transparent);
 }
+
+.selftest-cdd-diff-table tr.is-cdd-frozen {
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+}
+
+.selftest-diff-scopes button span.is-cdd-uncompared {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.selftest-cdd-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warn);
+}
+
+.selftest-cdd-coverage-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--card));
+}
+
+.selftest-cdd-coverage-sides {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: 12.5px;
+}
+
+.selftest-cdd-coverage-side {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.selftest-cdd-side-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+}
+
+.selftest-cdd-side-dot.is-missing {
+  background: var(--muted-foreground);
+  opacity: 0.65;
+}
+
+.selftest-cdd-side-dot.is-present {
+  background: var(--ok);
+}
+
+.selftest-cdd-coverage-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.selftest-cdd-readonly-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.selftest-cdd-readonly-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.selftest-cdd-frozen-tag {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.selftest-cdd-missing-cell {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-style: italic;
+}

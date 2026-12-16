@@ -293,6 +293,12 @@ pub struct SelfTestDiff {
     pub newly_tracked_overlays: Vec<SelfTestFieldDiff>,
     #[serde(default)]
     pub cdd_prop_diffs: Vec<SelfTestFieldDiff>,
+    #[serde(default)]
+    pub cdd_readonly_props: Vec<SelfTestFieldDiff>,
+    #[serde(default)]
+    pub cdd_props_left_present: bool,
+    #[serde(default)]
+    pub cdd_props_right_present: bool,
 }
 
 pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
