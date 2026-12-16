@@ -7,6 +7,7 @@ import {
 import { useToast } from "@/components/ui/toast";
 import { useCallback, useEffect, useState } from "react";
 import {
+  ChevronRight,
   FileText,
   FolderOpen,
   HardDrive,
@@ -321,9 +322,13 @@ export function FirmwareCachePanel({
                       {t("flashCache.hits")}
                     </span>
                   </div>
-                  <details className="mt-1 min-w-0 text-muted-foreground">
-                    <summary className="cursor-pointer">
-                      {t("fwPath.details")}
+                  <details className="group mt-1 min-w-0 text-muted-foreground">
+                    <summary className="inline-flex cursor-pointer list-none items-center gap-1 select-none [&::-webkit-details-marker]:hidden">
+                      <ChevronRight
+                        className="size-3.5 shrink-0 transition-transform group-open:rotate-90"
+                        aria-hidden="true"
+                      />
+                      <span>{t("fwPath.details")}</span>
                     </summary>
                     <PathDisplay
                       label={t("fwPath.source")}

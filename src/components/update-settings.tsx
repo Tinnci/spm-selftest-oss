@@ -1,4 +1,10 @@
-import { Download, ExternalLink, FolderOpen, RefreshCw } from "lucide-react";
+import {
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FolderOpen,
+  RefreshCw,
+} from "lucide-react";
 import { openReleases, revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { Badge } from "@/components/ui/badge";
@@ -227,9 +233,16 @@ export function UpdateSettings({
       ) : notes && checkState === "upToDate" && buildInfo.version ? (
         <details className="settings-update-whats-new">
           <summary className="quiet text-xs">
-            {t("settings.update.whatsNew", {
-              version: buildInfo.version.replace(/^v/i, ""),
-            })}
+            <ChevronRight
+              size={14}
+              className="settings-disclosure-chevron"
+              aria-hidden="true"
+            />
+            <span>
+              {t("settings.update.whatsNew", {
+                version: buildInfo.version.replace(/^v/i, ""),
+              })}
+            </span>
           </summary>
           <UpdateNotes notes={notes} releaseUrl={releaseUrl} />
         </details>

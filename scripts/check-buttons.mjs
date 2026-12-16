@@ -66,6 +66,21 @@ function auditButtons(scope) {
       paint(layers.at(-1).color);
       textRatio = Math.min(textRatio, contrast(background, luminance()));
     }
+    if (el.tagName === "SUMMARY") {
+      const label =
+        el.dataset.sample ||
+        el.getAttribute("aria-label") ||
+        el.textContent.trim().slice(0, 40) ||
+        el.className;
+      if (style.listStyleType !== "none") {
+        failures.push(
+          `${label} (native summary disclosure marker: list-style-type=${style.listStyleType})`,
+        );
+      }
+      if (!el.querySelector("svg")) {
+        failures.push(`${label} (summary missing vector chevron icon)`);
+      }
+    }
     if (fillRatio < 1.1 || textRatio < (el.textContent.trim() ? 4.5 : 3)) {
       const label =
         el.dataset.sample ||

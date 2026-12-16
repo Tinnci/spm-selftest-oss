@@ -1,3 +1,4 @@
+import { ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { SelfTestRecord } from "@/api/self_test";
 import { CopyPre } from "@/components/ui/copy-pre";
@@ -88,9 +89,16 @@ export function HardwarePanel({
             .join("\n");
           const pathsText = paths.join("\n");
           return (
-            <details key={group}>
-              <summary>
-                {t(`selftest.hardware.group.${group}`)} ({paths.length})
+            <details key={group} className="selftest-diff-same">
+              <summary className="selftest-diff-disclosure">
+                <span>
+                  {t(`selftest.hardware.group.${group}`)} ({paths.length})
+                </span>
+                <ChevronRight
+                  className="selftest-disclosure-chevron"
+                  size={16}
+                  aria-hidden="true"
+                />
               </summary>
               <CopyPre text={sourcesText} />
               {paths.length ? <CopyPre text={pathsText} /> : null}

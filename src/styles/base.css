@@ -963,7 +963,22 @@ h1 {
   justify-self: start;
 }
 .settings-update-whats-new > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  list-style: none;
   cursor: pointer;
+  user-select: none;
+}
+.settings-update-whats-new > summary::-webkit-details-marker {
+  display: none;
+}
+.settings-disclosure-chevron {
+  flex: none;
+  transition: transform 150ms ease;
+}
+.settings-update-whats-new[open] > summary > .settings-disclosure-chevron {
+  transform: rotate(90deg);
 }
 .appbar-dev-badge {
   margin-left: 6px;

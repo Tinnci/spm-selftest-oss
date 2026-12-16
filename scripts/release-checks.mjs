@@ -722,3 +722,46 @@ test("release notes generator filters release noise and prepare-update-manifest 
   assert.ok(manifest.notes.length <= 12000);
   assert.doesNotMatch(manifest.notes, /Full Changelog/);
 });
+
+test("all details summaries hide native disclosure marker and render a Chevron vector icon", () => {
+  const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
+  const styledSummaryClasses = [
+    "selftest-diff-disclosure",
+    "selftest-gms-cdd-summary",
+    "selftest-cdd-group-summary",
+    "selftest-newly-tracked-summary",
+  ];
+  const violations = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith(".tsx")) {
+        const text = readFileSync(full, "utf8");
+        const matches = text.matchAll(
+          /<summary\b([^>]*)>([\s\S]*?)<\/summary>/g,
+        );
+        for (const match of matches) {
+          const attrs = match[1];
+          const body = match[2];
+          const isSettingsGroup = full.endsWith("settings-group.tsx");
+          const isUpdateWhatsNew = full.endsWith("update-settings.tsx");
+          const hasHiddenMarker =
+            isSettingsGroup ||
+            isUpdateWhatsNew ||
+            attrs.includes("list-none") ||
+            styledSummaryClasses.some((cls) => attrs.includes(cls));
+          const hasChevron = /<Chevron(Down|Right|Up)\b/.test(body);
+          if (!hasHiddenMarker || !hasChevron) {
+            violations.push(
+              `${full}: markerHidden=${hasHiddenMarker}, hasChevron=${hasChevron}`,
+            );
+          }
+        }
+      }
+    }
+  };
+  walk(srcRoot);
+  assert.deepEqual(violations, []);
+});
