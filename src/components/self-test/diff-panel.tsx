@@ -1,11 +1,18 @@
-import { ArrowLeftRight, CheckCircle2, Copy, Upload } from "lucide-react";
-import { useState } from "react";
+import {
+  ArrowLeftRight,
+  ArrowUpLeft,
+  CheckCircle2,
+  Copy,
+  Upload,
+} from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   SelfTestDiff,
   SelfTestRecord,
   SelfTestSummary,
 } from "@/api/self_test";
+import type { DiffJumpTarget } from "@/selftest/check-navigation";
 import { Button } from "@/components/ui/button";
 import { HighlightText } from "@/components/ui/highlight-text";
 import { SearchInput } from "@/components/ui/search-input";
@@ -130,6 +137,9 @@ export function DiffPanel({
   handleSwapDiff,
   handleCopyDiffMarkdown,
   onImportCtsBaseline,
+  jumpTarget,
+  onClearJumpTarget,
+  onReturnToChecks,
 }: {
   detail: SelfTestRecord;
   baselineRecord?: SelfTestSummary;
@@ -158,10 +168,60 @@ export function DiffPanel({
   handleSwapDiff: () => void;
   handleCopyDiffMarkdown: () => void;
   onImportCtsBaseline?: () => void;
+  jumpTarget?: DiffJumpTarget | null;
+  onClearJumpTarget?: () => void;
+  onReturnToChecks?: () => void;
 }) {
   const { t } = useTranslation();
   const copyWithToast = useCopyWithToast();
   const [frozenOnly, setFrozenOnly] = useState(false);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const activeJump =
+    jumpTarget &&
+    jumpTarget.recordId === detail.id &&
+    !diffLoading &&
+    diff &&
+    (!jumpTarget.expectedLeftId || diff.left_id === jumpTarget.expectedLeftId)
+      ? jumpTarget
+      : null;
+
+  useEffect(() => {
+    if (!activeJump) return;
+    if (
+      activeJump.highlightProp &&
+      frozenOnly &&
+      !isCriticalCddProp(activeJump.highlightProp)
+    ) {
+      setFrozenOnly(false);
+      return;
+    }
+    const root = paneRef.current;
+    if (root) {
+      const esc = (value: string) => value.replace(/["\\]/g, "\\$&");
+      const selector = activeJump.highlightProp
+        ? `[data-cdd-prop="${esc(activeJump.highlightProp)}"]`
+        : activeJump.highlightField
+          ? `[data-diff-field="${esc(activeJump.highlightField)}"]`
+          : activeJump.sectionAnchor
+            ? `[data-diff-section="${esc(activeJump.sectionAnchor)}"]`
+            : "";
+      const targetEl = selector
+        ? root.querySelector<HTMLElement>(selector)
+        : null;
+      if (targetEl) {
+        const reduceMotion = window.matchMedia?.(
+          "(prefers-reduced-motion: reduce)",
+        ).matches;
+        targetEl.scrollIntoView?.({
+          block: "center",
+          behavior: reduceMotion ? "auto" : "smooth",
+        });
+      }
+    }
+    if (!onClearJumpTarget) return;
+    const timer = window.setTimeout(() => onClearJumpTarget(), 2400);
+    return () => window.clearTimeout(timer);
+  }, [activeJump, frozenOnly, onClearJumpTarget]);
   const visibleKeyFields = diff
     ? changedOnly
       ? diff.key_fields.filter((f) => f.left !== f.right)
@@ -317,10 +377,21 @@ export function DiffPanel({
                   {shownReadonlyCddProps.map((c) => {
                     const frozen = isCriticalCddProp(c.key);
                     const presentVal = c.right || c.left;
+                    const jumped = activeJump?.highlightProp === c.key;
                     return (
                       <tr
                         key={c.key}
-                        className={frozen ? "is-cdd-frozen" : undefined}
+                        data-cdd-prop={c.key}
+                        className={
+                          [
+                            frozen ? "is-cdd-frozen" : "",
+                            jumped
+                              ? `is-jump-highlight is-${activeJump.level}`
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ") || undefined
+                        }
                       >
                         <th scope="row">
                           <button
@@ -411,6 +482,7 @@ export function DiffPanel({
       (shownFeatsAdded.length > 0 || shownFeatsRemoved.length > 0));
   return (
     <div
+      ref={paneRef}
       className="selftest-diff-pane"
       role="tabpanel"
       id="selftest-panel-diff"
@@ -573,6 +645,18 @@ export function DiffPanel({
                 {t("selftest.diffChangedOnly")}
               </Button>
             ) : null}
+            {activeJump && onReturnToChecks ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="selftest-jump-return-btn"
+                onClick={onReturnToChecks}
+              >
+                <ArrowUpLeft size={13} aria-hidden="true" />
+                {t("selftest.returnToChecks")}
+              </Button>
+            ) : null}
           </div>
 
           {!hasScopeChanges ? (
@@ -605,10 +689,20 @@ export function DiffPanel({
                       <tbody>
                         {visibleKeyFields.map((field) => {
                           const changed = field.left !== field.right;
+                          const jumped =
+                            activeJump?.highlightField === field.key;
                           return (
                             <tr
                               key={field.key}
-                              className={changed ? "is-changed" : ""}
+                              data-diff-field={field.key}
+                              className={[
+                                changed ? "is-changed" : "",
+                                jumped
+                                  ? `is-jump-highlight is-${activeJump.level}`
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" ")}
                             >
                               <th scope="row">
                                 {t(`selftest.field.${field.key}`, {
@@ -637,32 +731,42 @@ export function DiffPanel({
                     })}
                   </h4>
                   <dl className="selftest-fields">
-                    {shownFieldChanges.map((c) => (
-                      <div key={c.key} className="selftest-field-row">
-                        <dt>
-                          <HighlightText
-                            text={t(`selftest.field.${c.key}`, {
-                              defaultValue: c.key,
-                            })}
-                            query={diffFilter}
-                          />
-                        </dt>
-                        <dd className="selftest-diff-dd">
-                          <span className="quiet">
-                            <HighlightText text={c.left} query={diffFilter} />
-                          </span>
-                          <span
-                            className="selftest-diff-sep"
-                            aria-hidden="true"
-                          >
-                            →
-                          </span>
-                          <strong>
-                            <HighlightText text={c.right} query={diffFilter} />
-                          </strong>
-                        </dd>
-                      </div>
-                    ))}
+                    {shownFieldChanges.map((c) => {
+                      const jumped = activeJump?.highlightField === c.key;
+                      return (
+                        <div
+                          key={c.key}
+                          data-diff-field={c.key}
+                          className={`selftest-field-row${jumped ? ` is-jump-highlight is-${activeJump.level}` : ""}`}
+                        >
+                          <dt>
+                            <HighlightText
+                              text={t(`selftest.field.${c.key}`, {
+                                defaultValue: c.key,
+                              })}
+                              query={diffFilter}
+                            />
+                          </dt>
+                          <dd className="selftest-diff-dd">
+                            <span className="quiet">
+                              <HighlightText text={c.left} query={diffFilter} />
+                            </span>
+                            <span
+                              className="selftest-diff-sep"
+                              aria-hidden="true"
+                            >
+                              →
+                            </span>
+                            <strong>
+                              <HighlightText
+                                text={c.right}
+                                query={diffFilter}
+                              />
+                            </strong>
+                          </dd>
+                        </div>
+                      );
+                    })}
                   </dl>
                 </div>
               ) : null}
@@ -697,10 +801,12 @@ export function DiffPanel({
                               ? "removed"
                               : "changed";
                           const critical = isCriticalCddProp(c.key);
+                          const jumped = activeJump?.highlightProp === c.key;
                           return (
                             <tr
                               key={c.key}
-                              className={`is-changed${critical ? " is-cdd-critical" : ""}`}
+                              data-cdd-prop={c.key}
+                              className={`is-changed${critical ? " is-cdd-critical" : ""}${jumped ? ` is-jump-highlight is-${activeJump.level}` : ""}`}
                             >
                               <th scope="row">
                                 <button
@@ -833,7 +939,14 @@ export function DiffPanel({
 
               {(diffScope === "all" || diffScope === "packages") &&
               shownPkgsAdded.length ? (
-                <div>
+                <div
+                  data-diff-section="packages"
+                  className={
+                    activeJump?.sectionAnchor === "packages"
+                      ? `is-jump-highlight is-${activeJump.level}`
+                      : undefined
+                  }
+                >
                   <h4>
                     {t("selftest.diffPkgsAdded", {
                       count: shownPkgsAdded.length,
@@ -851,7 +964,14 @@ export function DiffPanel({
 
               {(diffScope === "all" || diffScope === "packages") &&
               shownPkgsRemoved.length ? (
-                <div>
+                <div
+                  data-diff-section="packages"
+                  className={
+                    activeJump?.sectionAnchor === "packages"
+                      ? `is-jump-highlight is-${activeJump.level}`
+                      : undefined
+                  }
+                >
                   <h4>
                     {t("selftest.diffPkgsRemoved", {
                       count: shownPkgsRemoved.length,
@@ -869,7 +989,14 @@ export function DiffPanel({
 
               {(diffScope === "all" || diffScope === "features") &&
               shownFeatsAdded.length ? (
-                <div>
+                <div
+                  data-diff-section="features"
+                  className={
+                    activeJump?.sectionAnchor === "features"
+                      ? `is-jump-highlight is-${activeJump.level}`
+                      : undefined
+                  }
+                >
                   <h4>
                     {t("selftest.diffFeatsAdded", {
                       count: shownFeatsAdded.length,
@@ -887,7 +1014,14 @@ export function DiffPanel({
 
               {(diffScope === "all" || diffScope === "features") &&
               shownFeatsRemoved.length ? (
-                <div>
+                <div
+                  data-diff-section="features"
+                  className={
+                    activeJump?.sectionAnchor === "features"
+                      ? `is-jump-highlight is-${activeJump.level}`
+                      : undefined
+                  }
+                >
                   <h4>
                     {t("selftest.diffFeatsRemoved", {
                       count: shownFeatsRemoved.length,

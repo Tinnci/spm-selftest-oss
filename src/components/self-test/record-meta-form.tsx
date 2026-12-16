@@ -23,6 +23,8 @@ import { Field } from "./field";
 export function RecordMetaForm({
   detail,
   nameInputRef,
+  testTypeSelectRef,
+  testTypeHighlighted = false,
   metaOpen,
   setMetaOpen,
   metaDirty,
@@ -52,6 +54,8 @@ export function RecordMetaForm({
 }: {
   detail: SelfTestRecord;
   nameInputRef: RefObject<HTMLInputElement | null>;
+  testTypeSelectRef?: RefObject<HTMLSelectElement | null>;
+  testTypeHighlighted?: boolean;
   metaOpen: boolean;
   setMetaOpen: (next: boolean | ((open: boolean) => boolean)) => void;
   metaDirty: boolean;
@@ -149,7 +153,8 @@ export function RecordMetaForm({
                 label={t("selftest.testType")}
               >
                 <select
-                  className="cal-model-select"
+                  ref={testTypeSelectRef}
+                  className={`cal-model-select${testTypeHighlighted ? " is-jump-highlight is-warn" : ""}`}
                   aria-label={t("selftest.testType")}
                   value={editTestType}
                   onChange={(e) => setEditTestType(e.target.value as TestType)}

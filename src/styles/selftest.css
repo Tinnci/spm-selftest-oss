@@ -2389,3 +2389,90 @@
   font-size: 11.5px;
   font-style: italic;
 }
+
+.selftest-check-row.is-navigable {
+  position: relative;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background-color 140ms ease;
+}
+
+.selftest-check-row.is-navigable:hover {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+.selftest-check-row.is-navigable .selftest-check-jump-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.selftest-check-row.is-navigable:hover .selftest-check-jump-btn svg {
+  transform: translate(1px, -1px);
+}
+
+.selftest-check-jump-btn svg {
+  transition: transform 140ms ease;
+}
+
+.selftest-jump-return-btn {
+  margin-left: auto;
+  color: var(--info);
+}
+
+.is-jump-highlight {
+  outline: 2px solid color-mix(in srgb, var(--info) 75%, transparent);
+  outline-offset: -1px;
+  background: color-mix(in srgb, var(--info) 12%, transparent);
+  animation: selftest-jump-pulse 1.8s ease-out;
+}
+
+.is-jump-highlight.is-error {
+  outline-color: color-mix(in srgb, var(--danger) 75%, transparent);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.is-jump-highlight.is-warn {
+  outline-color: color-mix(in srgb, var(--warn) 78%, transparent);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+
+@keyframes selftest-jump-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 38%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--info) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.selftest-gms-cdd-details {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.selftest-gms-cdd-summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.selftest-gms-cdd-details[open] .selftest-gms-cdd-summary {
+  margin-bottom: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selftest-check-row.is-navigable,
+  .selftest-check-jump-btn svg,
+  .is-jump-highlight {
+    animation: none;
+    transition: none;
+  }
+}

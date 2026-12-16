@@ -40,6 +40,8 @@ export function RecordDetailHeader({
   detail,
   detailPlan,
   baselineSummary,
+  baselineRef,
+  baselineHighlighted = false,
   capturedId,
   hasErrors,
   exportedPath,
@@ -67,6 +69,8 @@ export function RecordDetailHeader({
   detail: SelfTestRecord;
   detailPlan: ReviewPlan | null;
   baselineSummary: SelfTestSummary | null;
+  baselineRef?: RefObject<HTMLButtonElement | null>;
+  baselineHighlighted?: boolean;
   capturedId: string | null;
   hasErrors: boolean;
   exportedPath: string;
@@ -222,9 +226,10 @@ export function RecordDetailHeader({
                 <DropdownMenuTrigger
                   render={
                     <button
+                      ref={baselineRef}
                       type="button"
                       disabled={lockedBaseline || updatingBaseline}
-                      className={`selftest-baseline-pill${baselineSummary ? "" : " is-empty"}`}
+                      className={`selftest-baseline-pill${baselineSummary ? "" : " is-empty"}${baselineHighlighted ? " is-jump-highlight is-warn" : ""}`}
                       aria-label={t("selftest.baseline.selectAria")}
                       title={
                         lockedBaseline

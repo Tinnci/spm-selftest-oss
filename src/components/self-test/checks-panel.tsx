@@ -234,7 +234,7 @@ export function ChecksPanel({
                   return (
                     <li
                       key={`${level}-${check.code}-${index}`}
-                      className={`selftest-check-row is-${level}${isCdd ? " is-cdd" : ""}`}
+                      className={`selftest-check-row is-${level}${isCdd ? " is-cdd" : ""}${action ? " is-navigable" : ""}`}
                     >
                       <Icon size={14} aria-hidden="true" />
                       {isCdd ? (
@@ -257,7 +257,12 @@ export function ChecksPanel({
                         {checkText(check)}
                       </span>
                       {action ? (
-                        <Button variant="ghost" size="xs" onClick={action.run}>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          className="selftest-check-jump-btn"
+                          onClick={action.run}
+                        >
                           {action.label}
                           <ArrowUpRight aria-hidden="true" />
                         </Button>

@@ -95,6 +95,10 @@ import {
 } from "./selftest/report";
 import { errorText } from "./selftest/errors";
 import { groupedChecks, vendorBootBackupCheck } from "./selftest/checks";
+import {
+  resolveCheckNavigation,
+  type DiffJumpTarget,
+} from "./selftest/check-navigation";
 import { patchCountdown } from "./selftest/date";
 import { useRecordBrowser } from "./hooks/useRecordBrowser";
 
@@ -110,26 +114,6 @@ const VALID_TABS = new Set<DetailTab>([
   "launcher",
   "diff",
 ]);
-
-const CHECK_FIELD: Record<string, string> = {
-  patch_format: "patch",
-  patch_valid: "patch",
-  patch_expired: "patch",
-  patch_regression: "patch",
-  patch_mr_exception: "patch",
-  baseos_empty: "baseos",
-  baseos_required: "baseos",
-  baseos_match: "baseos",
-  firstapi_lr: "firstapi",
-  fingerprint_unchanged_user_build: "fingerprint",
-  build_type_user: "buildtype",
-  build_tags_release: "tags",
-  selinux_permissive: "selinux",
-  verified_boot_not_green: "verified_boot",
-  bootloader_unlocked: "flash_locked",
-  oem_unlock_enabled: "oem_unlock_allowed",
-  widevine_downgrade: "widevine_level",
-};
 
 export interface SelfTestDetailHeaderContext {
   record: SelfTestRecord;
@@ -243,8 +227,30 @@ export function SelfTestPage({
   const [fieldTarget, setFieldTarget] = useState<{
     key: string;
     recordId: string;
+    nonce: number;
   }>();
+  const [diffJumpTarget, setDiffJumpTarget] = useState<DiffJumpTarget | null>(
+    null,
+  );
+  const [gmsCddPropTarget, setGmsCddPropTarget] = useState<{
+    prop: string;
+    recordId: string;
+    nonce: number;
+  } | null>(null);
+  const [gmsCddOpen, setGmsCddOpen] = useState(false);
+  const [headerBaselineTarget, setHeaderBaselineTarget] = useState<{
+    recordId: string;
+    nonce: number;
+  } | null>(null);
+  const [metaTestTypeTarget, setMetaTestTypeTarget] = useState<{
+    recordId: string;
+    nonce: number;
+  } | null>(null);
+  const jumpNonceRef = useRef(0);
   const checkFieldRef = useRef<HTMLDivElement>(null);
+  const gmsCddPropRef = useRef<HTMLTableRowElement>(null);
+  const baselineBtnRef = useRef<HTMLButtonElement>(null);
+  const testTypeSelectRef = useRef<HTMLSelectElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const openSeqRef = useRef(0);
@@ -1105,16 +1111,88 @@ export function SelfTestPage({
     diffFilter,
   });
 
-  const checkField = (check: SelfTestCheck) => {
-    const key = check.params?.field || CHECK_FIELD[check.code];
-    return FIELD_ORDER.find((field) => field === key);
+  const returnToChecks = () => {
+    const el = checksRef.current;
+    if (!el) return;
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    el.scrollIntoView?.({
+      block: "nearest",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+    el.focus({ preventScroll: true });
   };
 
-  const jumpToCheck = (check: SelfTestCheck) => {
-    const key = checkField(check);
-    if (!key || !detail) return;
-    setDetailTab("gms");
-    setFieldTarget({ key, recordId: detail.id });
+  const executeCheckNavigation = (check: SelfTestCheck) => {
+    if (!detail) return;
+    const resolved = resolveCheckNavigation(check, {
+      hasComplianceBaseline: Boolean(reviewBaselineId),
+      hasCddProps: Object.keys(detail.cdd_props ?? {}).length > 0,
+      isBackupCheck: check === backupCheck,
+    });
+    if (!resolved) return;
+    const nonce = ++jumpNonceRef.current;
+    const { target } = resolved;
+    if (target.kind === "review") {
+      setReviewOpen(true);
+      return;
+    }
+    if (target.kind === "launcher") {
+      selectDetailTab("launcher");
+      return;
+    }
+    if (target.kind === "gms_field") {
+      selectDetailTab("gms");
+      setFieldTarget({ key: target.field, recordId: detail.id, nonce });
+      return;
+    }
+    if (target.kind === "gms_cdd_prop") {
+      selectDetailTab("gms");
+      setGmsCddOpen(true);
+      setGmsCddPropTarget({ prop: target.prop, recordId: detail.id, nonce });
+      return;
+    }
+    if (target.kind === "header_baseline") {
+      setHeaderBaselineTarget({ recordId: detail.id, nonce });
+      return;
+    }
+    if (target.kind === "meta_test_type") {
+      setMetaOpen(true);
+      setMetaTestTypeTarget({ recordId: detail.id, nonce });
+      return;
+    }
+    if (target.kind === "diff_scope") {
+      const nextLeftId =
+        target.alignBaseline && reviewBaselineId
+          ? reviewBaselineId
+          : compareId || undefined;
+      if (
+        target.alignBaseline &&
+        reviewBaselineId &&
+        compareId !== reviewBaselineId
+      ) {
+        setCompareId(reviewBaselineId);
+      }
+      if (diffFilter) {
+        setDiffFilter("");
+      }
+      if (diffChangedOnly && target.highlightField) {
+        toggleChangedOnly();
+      }
+      selectDetailTab("diff");
+      setDiffScope(target.scope);
+      setDiffJumpTarget({
+        recordId: detail.id,
+        expectedLeftId: nextLeftId,
+        scope: target.scope,
+        highlightField: target.highlightField,
+        highlightProp: target.highlightProp,
+        sectionAnchor: target.sectionAnchor,
+        level: check.level,
+        nonce,
+      });
+    }
   };
 
   useEffect(() => {
@@ -1131,6 +1209,78 @@ export function SelfTestPage({
     const timeout = window.setTimeout(() => setFieldTarget(undefined), 2400);
     return () => window.clearTimeout(timeout);
   }, [fieldTarget]);
+
+  useEffect(() => {
+    if (!gmsCddPropTarget || !gmsCddPropRef.current) return;
+    const row = gmsCddPropRef.current;
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    row.scrollIntoView?.({
+      block: "center",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+    const timeout = window.setTimeout(() => setGmsCddPropTarget(null), 2400);
+    return () => window.clearTimeout(timeout);
+  }, [gmsCddPropTarget, gmsCddOpen]);
+
+  useEffect(() => {
+    if (!headerBaselineTarget || !baselineBtnRef.current) return;
+    const btn = baselineBtnRef.current;
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    btn.scrollIntoView?.({
+      block: "center",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+    btn.focus({ preventScroll: true });
+    const timeout = window.setTimeout(
+      () => setHeaderBaselineTarget(null),
+      2400,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [headerBaselineTarget]);
+
+  useEffect(() => {
+    if (!metaTestTypeTarget || !metaOpen || !testTypeSelectRef.current) return;
+    const select = testTypeSelectRef.current;
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    select.scrollIntoView?.({
+      block: "center",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+    select.focus({ preventScroll: true });
+    const timeout = window.setTimeout(() => setMetaTestTypeTarget(null), 2400);
+    return () => window.clearTimeout(timeout);
+  }, [metaTestTypeTarget, metaOpen]);
+
+  useEffect(() => {
+    const hasJump = Boolean(
+      fieldTarget ||
+      diffJumpTarget ||
+      gmsCddPropTarget ||
+      headerBaselineTarget ||
+      metaTestTypeTarget,
+    );
+    if (!hasJump) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey && event.key === "ArrowLeft") {
+        event.preventDefault();
+        returnToChecks();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    fieldTarget,
+    diffJumpTarget,
+    gmsCddPropTarget,
+    headerBaselineTarget,
+    metaTestTypeTarget,
+  ]);
 
   const visibleTabs: ScrollableTabItem<DetailTab>[] = detail
     ? [
@@ -1332,6 +1482,8 @@ export function SelfTestPage({
             detail={detail}
             detailPlan={detailPlan}
             baselineSummary={baselineSummary ?? null}
+            baselineRef={baselineBtnRef}
+            baselineHighlighted={headerBaselineTarget?.recordId === detail.id}
             baselineCandidates={compareCandidates}
             updatingBaseline={updatingBaseline}
             onSelectComplianceBaseline={requestSetComplianceBaseline}
@@ -1386,6 +1538,8 @@ export function SelfTestPage({
           <RecordMetaForm
             detail={detail}
             nameInputRef={nameInputRef}
+            testTypeSelectRef={testTypeSelectRef}
+            testTypeHighlighted={metaTestTypeTarget?.recordId === detail.id}
             metaOpen={metaOpen}
             setMetaOpen={setMetaOpen}
             metaDirty={metaDirty}
@@ -1430,47 +1584,114 @@ export function SelfTestPage({
           />
 
           {detailTab === "gms" ? (
-            <KeyValueList
-              role="tabpanel"
-              id="selftest-panel-gms"
-              labelledBy="selftest-tab-gms"
-              tabIndex={0}
-              items={FIELD_ORDER.map((key) => {
-                const highlighted =
-                  fieldTarget?.key === key &&
-                  fieldTarget.recordId === detail.id;
-                const value = detail.fields[key] ?? t("selftest.notSet");
-                const countdown =
-                  key === "patch"
-                    ? patchCountdown(
-                        value,
-                        detail.patch_reference,
-                        detail.patch_valid_days,
-                      )
-                    : null;
-                return {
-                  key,
-                  label: t(`selftest.field.${key}`, { defaultValue: key }),
-                  value,
-                  badge: countdown ? (
-                    <Badge
-                      variant="outline"
-                      className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.soon ? " selftest-tone-warn" : ""}`}
-                    >
-                      {countdown.expired
-                        ? t("selftest.patchExpiredAgo", {
-                            days: Math.abs(countdown.remainingDays),
-                          })
-                        : t("selftest.patchDaysLeft", {
-                            days: countdown.remainingDays,
+            <>
+              <KeyValueList
+                role="tabpanel"
+                id="selftest-panel-gms"
+                labelledBy="selftest-tab-gms"
+                tabIndex={0}
+                items={FIELD_ORDER.map((key) => {
+                  const highlighted =
+                    fieldTarget?.key === key &&
+                    fieldTarget.recordId === detail.id;
+                  const value = detail.fields[key] ?? t("selftest.notSet");
+                  const countdown =
+                    key === "patch"
+                      ? patchCountdown(
+                          value,
+                          detail.patch_reference,
+                          detail.patch_valid_days,
+                        )
+                      : null;
+                  return {
+                    key,
+                    label: t(`selftest.field.${key}`, { defaultValue: key }),
+                    value,
+                    badge: countdown ? (
+                      <Badge
+                        variant="outline"
+                        className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.soon ? " selftest-tone-warn" : ""}`}
+                      >
+                        {countdown.expired
+                          ? t("selftest.patchExpiredAgo", {
+                              days: Math.abs(countdown.remainingDays),
+                            })
+                          : t("selftest.patchDaysLeft", {
+                              days: countdown.remainingDays,
+                            })}
+                      </Badge>
+                    ) : undefined,
+                    highlighted,
+                    rowRef: highlighted ? checkFieldRef : undefined,
+                  };
+                })}
+              />
+              {Object.keys(detail.cdd_props ?? {}).length > 0 ? (
+                <details
+                  className="selftest-gms-cdd-details"
+                  open={gmsCddOpen}
+                  onToggle={(event) => setGmsCddOpen(event.currentTarget.open)}
+                >
+                  <summary className="selftest-gms-cdd-summary">
+                    <span>
+                      {t("selftest.gmsCddSnapshot", {
+                        count: Object.keys(detail.cdd_props ?? {}).length,
+                      })}
+                    </span>
+                  </summary>
+                  <div className="selftest-table-scroll">
+                    <table className="selftest-diff-table selftest-cdd-diff-table">
+                      <thead>
+                        <tr>
+                          <th scope="col">{t("selftest.diffPropColumn")}</th>
+                          <th scope="col">{t("selftest.diffTarget")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(detail.cdd_props ?? {})
+                          .sort(([a], [b]) => a.localeCompare(b))
+                          .map(([propKey, propVal]) => {
+                            const jumped =
+                              gmsCddPropTarget?.prop === propKey &&
+                              gmsCddPropTarget.recordId === detail.id;
+                            return (
+                              <tr
+                                key={propKey}
+                                ref={jumped ? gmsCddPropRef : undefined}
+                                data-gms-cdd-prop={propKey}
+                                className={
+                                  jumped
+                                    ? "is-jump-highlight is-warn"
+                                    : undefined
+                                }
+                              >
+                                <th scope="row">
+                                  <button
+                                    type="button"
+                                    className="selftest-cdd-prop-btn"
+                                    onClick={() =>
+                                      void copyWithToast(
+                                        `${propKey}=${propVal}`,
+                                      )
+                                    }
+                                  >
+                                    <code className="selftest-cdd-prop-name">
+                                      {propKey}
+                                    </code>
+                                  </button>
+                                </th>
+                                <td className="selftest-cdd-val">
+                                  {propVal || "(not set)"}
+                                </td>
+                              </tr>
+                            );
                           })}
-                    </Badge>
-                  ) : undefined,
-                  highlighted,
-                  rowRef: highlighted ? checkFieldRef : undefined,
-                };
-              })}
-            />
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              ) : null}
+            </>
           ) : null}
 
           {detailTab === "drm" ? (
@@ -1523,6 +1744,9 @@ export function SelfTestPage({
               shownFeatsSame={shownFeatsSame}
               handleSwapDiff={() => void handleSwapDiff()}
               handleCopyDiffMarkdown={handleCopyDiffMarkdown}
+              jumpTarget={diffJumpTarget}
+              onClearJumpTarget={() => setDiffJumpTarget(null)}
+              onReturnToChecks={returnToChecks}
               onImportCtsBaseline={
                 isDesktop()
                   ? () => {
@@ -1642,28 +1866,16 @@ export function SelfTestPage({
             onSetEvaluationMode={(mode) => void handleSetEvaluationMode(mode)}
             onRecheck={() => void handleRecheck()}
             getAction={(check) => {
-              if (check === backupCheck) {
-                return {
-                  label: t(
-                    check.code === "vendor_boot_backup_pending"
-                      ? "selftest.vendorBootReviewAction"
-                      : "selftest.vendorBootBackupAction",
-                  ),
-                  run: () => setReviewOpen(true),
-                };
-              }
-              if (checkField(check)) {
-                return {
-                  label: t("selftest.jumpToField"),
-                  run: () => jumpToCheck(check),
-                };
-              }
-              if (check.code.startsWith("gemini_")) {
-                return {
-                  label: t("selftest.launcher.viewLayout"),
-                  run: () => setDetailTab("launcher"),
-                };
-              }
+              const resolved = resolveCheckNavigation(check, {
+                hasComplianceBaseline: Boolean(reviewBaselineId),
+                hasCddProps: Object.keys(detail?.cdd_props ?? {}).length > 0,
+                isBackupCheck: check === backupCheck,
+              });
+              if (!resolved) return undefined;
+              return {
+                label: t(resolved.labelKey),
+                run: () => executeCheckNavigation(check),
+              };
             }}
           />
         }
