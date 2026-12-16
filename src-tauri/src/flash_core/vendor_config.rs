@@ -978,7 +978,7 @@ pub fn build_v6_console_config_from_flash_mode(
         .map_err(|e| e.to_string())?;
 
     let mut root = BytesStart::new("cflashtool-config");
-    root.push_attribute(("version", "2.0"));
+    root.push_attribute(("version", "1.0"));
     writer
         .write_event(Event::Start(root))
         .map_err(|e| e.to_string())?;
@@ -988,8 +988,9 @@ pub fn build_v6_console_config_from_flash_mode(
         .map_err(|e| e.to_string())?;
 
     let mut connect = BytesStart::new("connect-args");
-    connect.push_attribute(("version", "2.0"));
+    connect.push_attribute(("version", "1.0"));
     connect.push_attribute(("com_port_name", ""));
+    connect.push_attribute(("com_port_type", "USB-PCIE"));
     connect.push_attribute(("timeout_ms", "60000"));
     connect.push_attribute(("conn_stage", "brom"));
     writer
@@ -1018,7 +1019,7 @@ pub fn build_v6_console_config_from_flash_mode(
         .map_err(|e| e.to_string())?;
 
     let mut runtime = BytesStart::new("runtime-parameter");
-    runtime.push_attribute(("version", "2.0"));
+    runtime.push_attribute(("version", "1.0"));
     runtime.push_attribute(("da_log_level", "INFO"));
     runtime.push_attribute(("system_os", system_os));
     runtime.push_attribute(("battery_status", "0"));
@@ -1029,7 +1030,7 @@ pub fn build_v6_console_config_from_flash_mode(
         .map_err(|e| e.to_string())?;
 
     let mut log_info = BytesStart::new("log-info");
-    log_info.push_attribute(("version", "2.0"));
+    log_info.push_attribute(("version", "1.0"));
     log_info.push_attribute(("log_path", log_dir_str.as_str()));
     log_info.push_attribute(("clean_hours", "2"));
     writer

@@ -6,7 +6,7 @@
     Consolas, monospace;
   --scrollbar-thumb: #6c768e;
   --scrollbar-track: transparent;
-  --background: #f2f4f9;
+  --background: #eaedf5;
   --foreground: #1d2333;
   --card: #ffffff;
   --card-foreground: var(--foreground);
@@ -14,14 +14,14 @@
   --popover-foreground: var(--foreground);
   --primary: #424ba7;
   --primary-foreground: #ffffff;
-  --secondary: #e9edff;
-  --secondary-foreground: #35448d;
-  --muted: #edf0f7;
+  --secondary: #e5eaf3;
+  --secondary-foreground: #1d2333;
+  --muted: #f2f4fa;
   --muted-foreground: #535d73;
   --accent: #e9edff;
   --accent-foreground: #35448d;
   --destructive: #ab303d;
-  --border: #d9dfed;
+  --border: #cfd7e7;
   --input: #b7c1d7;
   --ring: #5565bc;
   --warning: #806431;

@@ -241,7 +241,7 @@ export function DiffPanel({
         {diffScope === "all" && rawReadonlyCddProps.length > 0 ? (
           <Button
             type="button"
-            variant="secondary"
+            variant="ghost"
             size="sm"
             onClick={() => setDiffScope("cdd")}
           >
@@ -253,7 +253,7 @@ export function DiffPanel({
         {onImportCtsBaseline ? (
           <Button
             type="button"
-            variant="outline"
+            variant="secondary"
             size="sm"
             onClick={onImportCtsBaseline}
           >
@@ -400,8 +400,9 @@ export function DiffPanel({
             </option>
           ))}
         </select>
+        <span className="selftest-toolbar-sep" aria-hidden="true" />
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
           disabled={!compareId || compareId === detail.id}
           onClick={() => void handleSwapDiff()}
@@ -411,7 +412,7 @@ export function DiffPanel({
         </Button>
         {diff ? (
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             onClick={() => void handleCopyDiffMarkdown()}
           >

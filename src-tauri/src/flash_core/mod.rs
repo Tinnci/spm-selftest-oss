@@ -1106,6 +1106,8 @@ Class Name:                 Ports
         resolve::validate_v6(&with_port, "COM4").unwrap();
         let filtered = resolve::filter_v6_partitions(&with_port, &["boot_a".into()]).unwrap();
         resolve::validate_v6(&filtered, "COM4").unwrap();
+        assert!(filtered.contains(r#"<cflashtool-config version="1.0">"#));
+        assert!(!filtered.contains(r#"version="2.0""#));
         assert!(filtered.contains(r#"name="boot_a""#));
         assert!(!filtered.contains(r#"name="userdata""#));
 

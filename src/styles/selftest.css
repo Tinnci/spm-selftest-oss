@@ -274,6 +274,7 @@
   border: 1px solid var(--line);
   border-radius: var(--card-radius);
   background: var(--card);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 5%, transparent);
 }
 .selftest-sidebar {
   overflow: hidden;
@@ -2721,6 +2722,14 @@ details[open] > summary > .selftest-disclosure-chevron {
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.5;
+}
+
+.selftest-toolbar-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 2px;
+  background: var(--border);
+  flex: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

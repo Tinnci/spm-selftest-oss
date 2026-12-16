@@ -384,14 +384,15 @@ export function RecordDetailHeader({
               {t("selftest.reviewIssues")}
             </Button>
           ) : null}
-          <Button variant="outline" size="sm" onClick={onCopyMarkdown}>
+          <Button variant="ghost" size="sm" onClick={onCopyMarkdown}>
             <Copy aria-hidden="true" />
             {t("selftest.copyMarkdown")}
           </Button>
           {extraActions}
+          <span className="selftest-toolbar-sep" aria-hidden="true" />
           <div className="selftest-split-btn">
             <Button
-              variant="default"
+              variant={detailPlan && !detailPlan.ready ? "outline" : "default"}
               size="sm"
               className="selftest-export-primary"
               title={`${t("selftest.exportXlsx")} (Ctrl+E)`}
@@ -404,7 +405,9 @@ export function RecordDetailHeader({
               <DropdownMenuTrigger
                 render={
                   <Button
-                    variant="default"
+                    variant={
+                      detailPlan && !detailPlan.ready ? "outline" : "default"
+                    }
                     size="icon-sm"
                     className="selftest-export-caret"
                     aria-label={t("selftest.exportMore")}
