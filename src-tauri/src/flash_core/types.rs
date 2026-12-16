@@ -114,6 +114,14 @@ pub struct FlashProgressEvent {
     pub substage: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action_required: Option<FlashUserAction>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_partition: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partition_percent: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partition_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub partition_total: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -424,6 +424,13 @@ export function formatTransferStats(
   return parts.join(" · ");
 }
 
+export function formatElapsedDuration(seconds: number): string {
+  const safe = Math.max(0, Math.floor(seconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 export function formatExitCode(code: number): string {
   return code < 0 ? `0x${(code >>> 0).toString(16)}` : String(code);
 }

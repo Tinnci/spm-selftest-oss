@@ -246,6 +246,10 @@ export type FlashProgressEvent = {
   etaSeconds?: number | null;
   substage?: string | null;
   actionRequired?: FlashUserAction | null;
+  currentPartition?: string | null;
+  partitionPercent?: number | null;
+  partitionIndex?: number | null;
+  partitionTotal?: number | null;
 };
 
 export type BatchTargetSpec = {

@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -29,6 +28,7 @@ import { revealPath } from "@/api/shell";
 import { desktop } from "@/api/transport";
 import { t } from "@/i18n";
 import {
+  formatElapsedDuration,
   formatExitCode,
   formatTransferStats,
   localizeFlashText,
@@ -259,6 +259,8 @@ export function CurrentAttemptCard({
 }) {
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [cancellingPrepare, setCancellingPrepare] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [lastKnownPercent, setLastKnownPercent] = useState<number | null>(null);
   const [stepTracker, setStepTracker] = useState<{
     targetKey: string;
     maxStep: number;
@@ -267,6 +269,27 @@ export function CurrentAttemptCard({
   useEffect(() => {
     setCancellingPrepare(false);
   }, [stageEvent?.stage, flashing]);
+
+  useEffect(() => {
+    if (!flashing) return;
+    setElapsedSeconds(0);
+    setLastKnownPercent(null);
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [flashing]);
+
+  useEffect(() => {
+    if (
+      flashing &&
+      stageEvent?.percent !== null &&
+      stageEvent?.percent !== undefined
+    ) {
+      setLastKnownPercent(Math.round(stageEvent.percent));
+    }
+  }, [flashing, stageEvent?.percent]);
 
   useEffect(() => {
     if (logs.length === 0) {
@@ -488,63 +511,124 @@ export function CurrentAttemptCard({
   return (
     <div className="grid gap-3">
       {attempt.kind === "running" && (
-        <div className="grid gap-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-base font-semibold">
-              <Zap aria-hidden="true" size={16} className="text-primary" />
-              <span>{runningPhaseHeadline}</span>
-            </h2>
-            {(() => {
-              const stats = formatTransferStats(
-                stageEvent?.bytesPerSec,
-                stageEvent?.etaSeconds,
-              );
-              const pct =
-                stageEvent?.percent !== null &&
-                stageEvent?.percent !== undefined
-                  ? `${Math.round(stageEvent.percent)}%`
-                  : null;
-              const rightText = [pct, stats].filter(Boolean).join(" · ");
-              return rightText ? (
-                <span className="font-mono text-xs text-muted-foreground">
-                  {rightText}
-                </span>
-              ) : null;
-            })()}
-          </div>
+        <div className="grid gap-3">
           <PipelineStepper steps={activeSteps} />
-          <Progress value={stageEvent?.percent ?? null} />
-          {stageEvent && (
-            <p
-              className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]"
-              role="status"
-            >
-              {stageEvent.targetIndex && stageEvent.targetTotal
-                ? `[${stageEvent.targetIndex}/${stageEvent.targetTotal}] `
-                : ""}
-              {localizeFlashText(stageEvent.message)}
-            </p>
-          )}
-          {(anticipation?.upNext ||
-            anticipation?.actionRequired ||
-            anticipation?.expectation) && (
-            <div className="flash-anticipation">
-              {anticipation.upNext && (
-                <div className="flex items-start gap-1.5 text-foreground">
-                  <ArrowRight
-                    aria-hidden="true"
-                    size={13}
-                    className="mt-0.5 shrink-0 text-primary"
-                  />
-                  <span>
-                    <span className="font-medium">
-                      {t("directFlash.upNextLabel")}
-                    </span>{" "}
-                    {anticipation.upNext}
-                  </span>
+          {(() => {
+            const overallPct =
+              stageEvent?.percent !== null && stageEvent?.percent !== undefined
+                ? Math.round(stageEvent.percent)
+                : null;
+            const partName = stageEvent?.currentPartition ?? null;
+            const partPct =
+              stageEvent?.partitionPercent !== null &&
+              stageEvent?.partitionPercent !== undefined
+                ? Math.round(stageEvent.partitionPercent)
+                : null;
+            const partCounter =
+              stageEvent?.partitionIndex && stageEvent?.partitionTotal
+                ? `${stageEvent.partitionIndex}/${stageEvent.partitionTotal}`
+                : null;
+            const showPartBar =
+              partName !== null && partPct !== null && partPct !== overallPct;
+            const stats = formatTransferStats(
+              stageEvent?.bytesPerSec,
+              stageEvent?.etaSeconds,
+            );
+            const telemetryRight = [
+              elapsedSeconds > 0 ? formatElapsedDuration(elapsedSeconds) : null,
+              stats || null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            const progressTone =
+              stageEvent?.stage === "verifying" || stageEvent?.stage === "done"
+                ? "success"
+                : "default";
+
+            return (
+              <div className="grid gap-2.5 rounded-lg border bg-card/70 p-3.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold">
+                    <Zap
+                      aria-hidden="true"
+                      size={15}
+                      className="shrink-0 text-primary"
+                    />
+                    <span className="truncate">{runningPhaseHeadline}</span>
+                    {stageEvent?.targetIndex && stageEvent?.targetTotal ? (
+                      <span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">
+                        [{stageEvent.targetIndex}/{stageEvent.targetTotal}]
+                      </span>
+                    ) : null}
+                  </h2>
+                  {overallPct !== null ? (
+                    <span className="font-mono text-2xl font-semibold leading-none tabular-nums text-foreground">
+                      {overallPct}%
+                    </span>
+                  ) : elapsedSeconds > 0 ? (
+                    <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                      {formatElapsedDuration(elapsedSeconds)}
+                    </span>
+                  ) : null}
                 </div>
-              )}
-              {anticipation.actionRequired ? (
+                <Progress
+                  value={overallPct}
+                  size="md"
+                  tone={progressTone}
+                  noBackwardTransition
+                />
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+                  {partName ? (
+                    <div
+                      className="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground"
+                      role="status"
+                    >
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+                        {partName}
+                      </code>
+                      {partCounter && (
+                        <span className="font-mono text-[11px] tabular-nums">
+                          {partCounter}
+                        </span>
+                      )}
+                      {partPct !== null && (
+                        <span className="font-mono text-[11px] tabular-nums">
+                          · {partPct}%
+                        </span>
+                      )}
+                    </div>
+                  ) : stageEvent ? (
+                    <p
+                      className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]"
+                      role="status"
+                    >
+                      {localizeFlashText(stageEvent.message)}
+                    </p>
+                  ) : (
+                    <span />
+                  )}
+                  {telemetryRight && (
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                      {telemetryRight}
+                    </span>
+                  )}
+                </div>
+                {showPartBar && (
+                  <Progress
+                    value={partPct}
+                    size="xs"
+                    tone="muted"
+                    noBackwardTransition
+                  />
+                )}
+              </div>
+            );
+          })()}
+          {(anticipation?.actionRequired ||
+            anticipation?.upNext ||
+            anticipation?.expectation) && (
+            <div className="grid gap-1.5 text-xs">
+              {anticipation.actionRequired && (
                 <div className="flash-anticipation-warning" role="alert">
                   <AlertTriangle
                     aria-hidden="true"
@@ -553,11 +637,26 @@ export function CurrentAttemptCard({
                   />
                   <span>{anticipation.actionRequired}</span>
                 </div>
-              ) : anticipation.expectation ? (
-                <p className="text-muted-foreground">
-                  {anticipation.expectation}
-                </p>
-              ) : null}
+              )}
+              {(anticipation.upNext ||
+                (!anticipation.actionRequired && anticipation.expectation)) && (
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-0.5 text-muted-foreground">
+                  {anticipation.upNext && (
+                    <span>
+                      <span className="font-medium text-foreground">
+                        {t("directFlash.upNextLabel")}
+                      </span>{" "}
+                      <span>{anticipation.upNext}</span>
+                    </span>
+                  )}
+                  {!anticipation.actionRequired && anticipation.expectation && (
+                    <>
+                      {anticipation.upNext && <span aria-hidden="true">·</span>}
+                      <span>{anticipation.expectation}</span>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {(stageEvent?.actionRequired === "approve_usb_debugging" ||
@@ -601,6 +700,9 @@ export function CurrentAttemptCard({
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
           )}
+          {lastKnownPercent !== null && (
+            <Progress value={lastKnownPercent} size="md" tone="danger" />
+          )}
           <div
             className="grid gap-1 text-sm text-muted-foreground"
             role="status"
@@ -642,6 +744,9 @@ export function CurrentAttemptCard({
           </h2>
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
+          )}
+          {lastKnownPercent !== null && (
+            <Progress value={lastKnownPercent} size="md" tone="danger" />
           )}
           <div
             className="grid gap-1 text-sm text-muted-foreground"
@@ -688,6 +793,9 @@ export function CurrentAttemptCard({
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
           )}
+          {lastKnownPercent !== null && (
+            <Progress value={lastKnownPercent} size="md" tone="danger" />
+          )}
           <p className="text-sm text-muted-foreground" role="status">
             {t("directFlash.outcome.noPartitionsWritten")}
           </p>
@@ -711,6 +819,9 @@ export function CurrentAttemptCard({
           {advice && <p className="text-sm">{advice}</p>}
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
+          )}
+          {lastKnownPercent !== null && (
+            <Progress value={lastKnownPercent} size="md" tone="danger" />
           )}
           <div
             className="grid gap-0.5 text-sm text-muted-foreground"
@@ -741,6 +852,9 @@ export function CurrentAttemptCard({
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
           )}
+          {lastKnownPercent !== null && (
+            <Progress value={lastKnownPercent} size="md" tone="danger" />
+          )}
           <div
             className="grid gap-0.5 text-sm text-muted-foreground"
             role="status"
@@ -769,6 +883,9 @@ export function CurrentAttemptCard({
           {advice && <p className="text-sm">{advice}</p>}
           {anticipation && stageEvent && (
             <PipelineStepper steps={anticipation.steps} />
+          )}
+          {lastKnownPercent !== null && (
+            <Progress value={lastKnownPercent} size="md" tone="danger" />
           )}
           <p
             className="whitespace-pre-wrap break-words text-sm text-muted-foreground"

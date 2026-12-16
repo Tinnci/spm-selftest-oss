@@ -1,5 +1,7 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::ExitStatus;
+use std::time::Instant;
 
 use super::types::{FlashEngine, FlashStage};
 
@@ -56,6 +58,12 @@ pub struct VendorParsedUpdate {
     pub message: String,
     pub percent: Option<u8>,
     pub substage: Option<String>,
+    pub current_partition: Option<String>,
+    pub partition_percent: Option<u8>,
+    pub partition_index: Option<usize>,
+    pub partition_total: Option<usize>,
+    pub bytes_per_sec: Option<u64>,
+    pub eta_seconds: Option<u64>,
 }
 
 pub struct VendorStreamParser {
@@ -64,13 +72,25 @@ pub struct VendorStreamParser {
     current_message: String,
     current_substage: Option<String>,
     last_percent: Option<u8>,
+    last_partition_percent: Option<u8>,
     detected_port: Option<String>,
     port_enumerated: bool,
     brom_connected: bool,
     da_connected: bool,
     writes_started: bool,
     current_partition: Option<String>,
+    partition_index: Option<usize>,
+    partition_total: Option<usize>,
     last_step_label: Option<String>,
+    partition_plan: Vec<(String, u64)>,
+    total_plan_bytes: u64,
+    completed_partitions: HashSet<String>,
+    completed_bytes: u64,
+    active_partition_bytes: u64,
+    max_overall_percent: u8,
+    write_started_at: Option<Instant>,
+    last_bytes_per_sec: Option<u64>,
+    last_eta_seconds: Option<u64>,
     ended: bool,
     passed: bool,
     passed_after_end: bool,
@@ -81,17 +101,28 @@ pub struct VendorStreamParser {
     vendor_error_code: Option<String>,
 }
 
-fn extract_v6_sent_partition(line: &str) -> Option<String> {
+fn extract_v6_sent_partition(line: &str) -> Option<(String, Option<(usize, usize)>)> {
     let idx = line.find("of [")?;
     let rest = &line[idx + 4..];
     let end = rest.find("] data has been sent")?;
     let inner = rest[..end].trim();
-    let name = inner.split_whitespace().next().unwrap_or(inner).trim();
+    let mut parts = inner.split_whitespace();
+    let name = parts.next()?.trim();
     if name.is_empty() {
-        None
-    } else {
-        Some(name.to_owned())
+        return None;
     }
+    let counter = parts.next().and_then(|token| {
+        let stripped = token.trim_matches(|c| c == '[' || c == ']');
+        let (cur, total) = stripped.split_once('/')?;
+        let cur_num = cur.parse::<usize>().ok()?;
+        let total_num = total.parse::<usize>().ok()?;
+        if cur_num > 0 && total_num > 0 {
+            Some((cur_num, total_num))
+        } else {
+            None
+        }
+    });
+    Some((name.to_owned(), counter))
 }
 
 fn extract_com_port_label(line: &str) -> Option<String> {
@@ -181,19 +212,42 @@ pub fn extract_vendor_error_code(line: &str) -> Option<String> {
 
 impl VendorStreamParser {
     pub fn new(engine: FlashEngine) -> Self {
+        Self::with_partition_plan(engine, &[])
+    }
+
+    pub fn with_partition_plan(engine: FlashEngine, plan: &[(String, u64)]) -> Self {
+        let normalized_plan: Vec<(String, u64)> = plan
+            .iter()
+            .filter(|(name, _)| !name.trim().is_empty())
+            .map(|(name, size)| (name.trim().to_ascii_lowercase(), *size))
+            .collect();
+        let total_plan_bytes = normalized_plan.iter().map(|(_, size)| *size).sum();
+        let partition_total = (!normalized_plan.is_empty()).then_some(normalized_plan.len());
         Self {
             engine,
             current_stage: FlashStage::Flashing,
             current_message: "Running vendor flash tool…".into(),
             current_substage: None,
             last_percent: None,
+            last_partition_percent: None,
             detected_port: None,
             port_enumerated: false,
             brom_connected: false,
             da_connected: false,
             writes_started: false,
             current_partition: None,
+            partition_index: None,
+            partition_total,
             last_step_label: None,
+            partition_plan: normalized_plan,
+            total_plan_bytes,
+            completed_partitions: HashSet::new(),
+            completed_bytes: 0,
+            active_partition_bytes: 0,
+            max_overall_percent: 0,
+            write_started_at: None,
+            last_bytes_per_sec: None,
+            last_eta_seconds: None,
             ended: false,
             passed: false,
             passed_after_end: false,
@@ -205,20 +259,97 @@ impl VendorStreamParser {
         }
     }
 
-    pub fn current_event(&self) -> (FlashStage, String, Option<u8>, Option<String>) {
-        (
-            self.current_stage,
-            self.current_message.clone(),
-            self.last_percent,
-            self.current_substage.clone(),
-        )
+    pub fn current_event(&self) -> VendorParsedUpdate {
+        VendorParsedUpdate {
+            stage: self.current_stage,
+            message: self.current_message.clone(),
+            percent: self.last_percent,
+            substage: self.current_substage.clone(),
+            current_partition: self.current_partition.clone(),
+            partition_percent: self.last_partition_percent,
+            partition_index: self.partition_index,
+            partition_total: self.partition_total,
+            bytes_per_sec: self.last_bytes_per_sec,
+            eta_seconds: self.last_eta_seconds,
+        }
     }
 
     pub fn sync_stage(&mut self, stage: FlashStage, message: String, substage: Option<&str>) {
         self.current_stage = stage;
         self.current_message = message;
         self.last_percent = None;
+        self.last_partition_percent = None;
         self.current_substage = substage.map(str::to_owned);
+    }
+
+    fn set_active_partition(&mut self, name: &str, reported_counter: Option<(usize, usize)>) {
+        if let Some(prev) = self.current_partition.clone() {
+            let prev_key = prev.to_ascii_lowercase();
+            if prev_key != name.to_ascii_lowercase() && self.completed_partitions.insert(prev_key) {
+                self.completed_bytes = self
+                    .completed_bytes
+                    .saturating_add(self.active_partition_bytes);
+            }
+        }
+        let key = name.to_ascii_lowercase();
+        let matched = self
+            .partition_plan
+            .iter()
+            .enumerate()
+            .find(|(_, (plan_name, _))| plan_name == &key);
+        if let Some((idx, (_, size))) = matched {
+            self.active_partition_bytes = *size;
+            self.partition_index = Some(idx + 1);
+            self.partition_total = Some(self.partition_plan.len());
+        } else {
+            self.active_partition_bytes = 0;
+            if let Some((cur, total)) = reported_counter {
+                self.partition_index = Some(cur);
+                self.partition_total = Some(total);
+            }
+        }
+        if self.write_started_at.is_none() {
+            self.write_started_at = Some(Instant::now());
+        }
+        self.current_partition = Some(name.to_owned());
+        self.last_step_label = Some(name.to_owned());
+        self.last_partition_percent = None;
+    }
+
+    fn compute_write_metrics(&mut self, part_pct: u8) -> (u8, Option<u64>, Option<u64>) {
+        self.last_partition_percent = Some(part_pct);
+        if self.total_plan_bytes == 0 {
+            return (part_pct, None, None);
+        }
+        let sent_in_active = self
+            .active_partition_bytes
+            .saturating_mul(u64::from(part_pct))
+            / 100;
+        let overall_sent = self
+            .completed_bytes
+            .saturating_add(sent_in_active)
+            .min(self.total_plan_bytes);
+        let raw_overall =
+            ((u128::from(overall_sent) * 100) / u128::from(self.total_plan_bytes)).min(100) as u8;
+        let overall_pct = raw_overall.max(self.max_overall_percent);
+        self.max_overall_percent = overall_pct;
+
+        let (bps, eta) = if let Some(started) = self.write_started_at {
+            let elapsed = started.elapsed().as_secs_f64();
+            if elapsed >= 0.5 && overall_sent > 0 {
+                let speed = (overall_sent as f64 / elapsed).round() as u64;
+                let remaining = self.total_plan_bytes.saturating_sub(overall_sent);
+                let eta_secs = remaining.checked_div(speed);
+                (Some(speed), eta_secs)
+            } else {
+                (self.last_bytes_per_sec, self.last_eta_seconds)
+            }
+        } else {
+            (None, None)
+        };
+        self.last_bytes_per_sec = bps;
+        self.last_eta_seconds = eta;
+        (overall_pct, bps, eta)
     }
 
     pub fn reset_reported(&self) -> bool {
@@ -253,6 +384,12 @@ impl VendorStreamParser {
             message,
             percent,
             substage: substage_owned,
+            current_partition: self.current_partition.clone(),
+            partition_percent: self.last_partition_percent,
+            partition_index: self.partition_index,
+            partition_total: self.partition_total,
+            bytes_per_sec: self.last_bytes_per_sec,
+            eta_seconds: self.last_eta_seconds,
         }
     }
 
@@ -381,23 +518,22 @@ impl VendorStreamParser {
             ));
         }
 
-        if let Some(part) = extract_v6_sent_partition(line) {
+        if let Some((part, counter)) = extract_v6_sent_partition(line) {
             let changed = self.current_partition.as_deref() != Some(part.as_str());
             if changed {
-                self.current_partition = Some(part.clone());
-                self.last_step_label = Some(part);
-                self.last_percent = None;
+                self.set_active_partition(&part, counter);
             }
             self.writes_started = true;
-            if let Some(pct) = parse_vendor_progress_percent(line) {
-                if self.last_percent == Some(pct) {
+            if let Some(part_pct) = parse_vendor_progress_percent(line) {
+                if self.last_partition_percent == Some(part_pct) && !changed {
                     return None;
                 }
-                let msg = self.format_write_progress(pct);
+                let (overall_pct, _, _) = self.compute_write_metrics(part_pct);
+                let msg = self.format_write_progress(part_pct);
                 return Some(self.apply_update(
                     FlashStage::Flashing,
                     msg,
-                    Some(pct),
+                    Some(overall_pct),
                     Some("partition_write"),
                 ));
             }
@@ -406,10 +542,11 @@ impl VendorStreamParser {
                     "Writing {}…",
                     self.current_partition.as_deref().unwrap_or("firmware")
                 );
+                let overall = (self.total_plan_bytes > 0).then_some(self.max_overall_percent);
                 return Some(self.apply_update(
                     FlashStage::Flashing,
                     msg,
-                    None,
+                    overall,
                     Some("partition_write"),
                 ));
             }
@@ -418,20 +555,22 @@ impl VendorStreamParser {
 
         if lower.contains("write to partition") {
             self.writes_started = true;
-            self.last_percent = None;
             let part = extract_bracket_partition(line);
             if let Some(ref name) = part {
-                self.last_step_label = Some(name.clone());
+                self.set_active_partition(name, None);
+            } else {
+                self.current_partition = None;
+                self.last_partition_percent = None;
             }
-            self.current_partition = part.clone();
             let msg = match part {
                 Some(name) => format!("Writing {name}…"),
                 None => "Writing firmware…".into(),
             };
+            let overall = (self.total_plan_bytes > 0).then_some(self.max_overall_percent);
             return Some(self.apply_update(
                 FlashStage::Flashing,
                 msg,
-                None,
+                overall,
                 Some("partition_write"),
             ));
         }
@@ -442,6 +581,9 @@ impl VendorStreamParser {
             || lower.contains("cmd:write-flash command execute successed")
         {
             self.passed = true;
+            self.last_partition_percent = Some(100);
+            self.max_overall_percent = 100;
+            self.last_eta_seconds = Some(0);
             return Some(self.apply_update(
                 FlashStage::Verifying,
                 "Firmware written".into(),
@@ -458,19 +600,20 @@ impl VendorStreamParser {
             return None;
         }
 
-        if let Some(pct) = parse_vendor_progress_percent(line) {
-            if self.last_percent == Some(pct) {
+        if let Some(part_pct) = parse_vendor_progress_percent(line) {
+            if self.last_partition_percent == Some(part_pct) {
                 return None;
             }
             if !self.brom_connected && !self.da_connected && self.current_partition.is_none() {
                 return None;
             }
             self.writes_started = true;
-            let msg = self.format_write_progress(pct);
+            let (overall_pct, _, _) = self.compute_write_metrics(part_pct);
+            let msg = self.format_write_progress(part_pct);
             return Some(self.apply_update(
                 FlashStage::Flashing,
                 msg,
-                Some(pct),
+                Some(overall_pct),
                 Some("partition_write"),
             ));
         }
@@ -904,11 +1047,11 @@ mod tests {
             Some("adb_reboot"),
         );
         assert!(mtk.observe("still polling usb pool").is_none());
-        let (stage, msg, pct, substage) = mtk.current_event();
-        assert_eq!(stage, FlashStage::Rebooting);
-        assert!(msg.contains("SER1"));
-        assert_eq!(pct, None);
-        assert_eq!(substage.as_deref(), Some("adb_reboot"));
+        let event = mtk.current_event();
+        assert_eq!(event.stage, FlashStage::Rebooting);
+        assert!(event.message.contains("SER1"));
+        assert_eq!(event.percent, None);
+        assert_eq!(event.substage.as_deref(), Some("adb_reboot"));
 
         assert_eq!(
             mtk.observe("USB port is obtained")
@@ -1077,5 +1220,53 @@ mod tests {
             FlashStage::Verifying
         );
         assert!(parser.complete(ok_exit(), log).is_ok());
+    }
+
+    #[test]
+    fn computes_monotonic_byte_weighted_overall_progress_across_partitions() {
+        let plan = vec![
+            ("boot_a".to_owned(), 100_000_000_u64),
+            ("super".to_owned(), 800_000_000_u64),
+            ("userdata".to_owned(), 100_000_000_u64),
+        ];
+        let mut parser = VendorStreamParser::with_partition_plan(FlashEngine::MtkV6, &plan);
+        parser.observe("enter 2nd DA mode successed.");
+
+        let b50 = parser
+            .observe("50% of [boot_a [1/3]] data has been sent (about 50.00M)")
+            .unwrap();
+        assert_eq!(b50.percent, Some(5));
+        assert_eq!(b50.partition_percent, Some(50));
+        assert_eq!(b50.current_partition.as_deref(), Some("boot_a"));
+        assert_eq!(b50.partition_index, Some(1));
+        assert_eq!(b50.partition_total, Some(3));
+
+        let b100 = parser
+            .observe("100% of [boot_a [1/3]] data has been sent (about 100.00M)")
+            .unwrap();
+        assert_eq!(b100.percent, Some(10));
+        assert_eq!(b100.partition_percent, Some(100));
+
+        let s10 = parser
+            .observe("10% of [super [2/3]] data has been sent (about 80.00M)")
+            .unwrap();
+        assert_eq!(s10.percent, Some(18));
+        assert_eq!(s10.partition_percent, Some(10));
+        assert_eq!(s10.current_partition.as_deref(), Some("super"));
+        assert_eq!(s10.partition_index, Some(2));
+        assert_eq!(s10.partition_total, Some(3));
+
+        let s50 = parser
+            .observe("50% of [super [2/3]] data has been sent (about 400.00M)")
+            .unwrap();
+        assert_eq!(s50.percent, Some(50));
+        assert_eq!(s50.partition_percent, Some(50));
+
+        let u50 = parser
+            .observe("50% of [userdata [3/3]] data has been sent (about 50.00M)")
+            .unwrap();
+        assert_eq!(u50.percent, Some(95));
+        assert_eq!(u50.partition_percent, Some(50));
+        assert_eq!(u50.partition_index, Some(3));
     }
 }

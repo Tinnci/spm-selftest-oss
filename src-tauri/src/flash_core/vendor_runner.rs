@@ -72,6 +72,7 @@ fn run_vendor_process_inner<F>(
     engine: FlashEngine,
     log_path: &Path,
     start_offset: u64,
+    partition_plan: &[(String, u64)],
     mut on_tick: F,
 ) -> Result<VendorProcessResult, String>
 where
@@ -101,7 +102,7 @@ where
             .map_err(|error| error.to_string())?;
     }
     let mut reader = BufReader::new(reader_file);
-    let mut parser = VendorStreamParser::new(engine);
+    let mut parser = VendorStreamParser::with_partition_plan(engine, partition_plan);
     let mut chunk = [0_u8; 4096];
     let mut complete = Vec::new();
     loop {
@@ -152,23 +153,33 @@ pub fn run_vendor_process<F>(
 where
     F: FnMut(&str, Option<VendorParsedUpdate>, &VendorStreamParser),
 {
-    run_vendor_process_inner(exe, args, engine, log_path, start_offset, |tick, parser| {
-        if let Some((text, parsed)) = tick {
-            on_line(text, parsed, parser);
-        }
-        Ok(())
-    })
+    run_vendor_process_inner(
+        exe,
+        args,
+        engine,
+        log_path,
+        start_offset,
+        &[],
+        |tick, parser| {
+            if let Some((text, parsed)) = tick {
+                on_line(text, parsed, parser);
+            }
+            Ok(())
+        },
+    )
 }
 
 pub type ReadyTriggerFn<'a> =
     &'a mut (dyn FnMut(&mut (dyn FnMut(FlashProgressEvent) + Send)) -> Result<(), String> + Send);
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_vendor_streaming_with_trigger(
     exe: &Path,
     args: &[OsString],
     engine: FlashEngine,
     log_path: &Path,
     ctx: Option<(&str, usize, usize)>,
+    partition_plan: &[(String, u64)],
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
     mut on_ready: Option<ReadyTriggerFn<'_>>,
 ) -> Result<(i32, bool, String, Option<String>), String> {
@@ -197,23 +208,24 @@ pub fn run_vendor_streaming_with_trigger(
         FlashEngine::Unisoc => Duration::from_secs(20),
         _ => Duration::from_secs(5),
     };
-    let result =
-        run_vendor_process_inner(exe, args, engine, log_path, start_offset, |tick, parser| {
+    let result = run_vendor_process_inner(
+        exe,
+        args,
+        engine,
+        log_path,
+        start_offset,
+        partition_plan,
+        |tick, parser| {
             match tick {
                 Some((text, parsed)) => {
                     if tail.len() >= 40 {
                         tail.remove(0);
                     }
                     tail.push(text.to_owned());
-                    let (stage, message, percent, substage) = match parsed {
-                        Some(update) => (
-                            update.stage,
-                            update.message,
-                            update.percent,
-                            update.substage,
-                        ),
-                        None => parser.current_event(),
-                    };
+                    let event = parsed.unwrap_or_else(|| parser.current_event());
+                    let stage = event.stage;
+                    let percent = event.percent;
+                    let substage = event.substage;
                     let stage_changed =
                         last_stage != Some(stage) || last_substage.as_ref() != Some(&substage);
                     let terminal = percent == Some(100) || stage == FlashStage::Verifying;
@@ -232,16 +244,20 @@ pub fn run_vendor_streaming_with_trigger(
                         last_emit = Some(Instant::now());
                         on_progress(FlashProgressEvent {
                             stage,
-                            message,
+                            message: event.message,
                             percent,
                             log_line: Some(text.to_owned()),
                             target_id: ctx.map(|(id, _, _)| id.to_owned()),
                             target_index: ctx.map(|(_, idx, _)| idx),
                             target_total: ctx.map(|(_, _, total)| total),
-                            bytes_per_sec: None,
-                            eta_seconds: None,
+                            bytes_per_sec: event.bytes_per_sec,
+                            eta_seconds: event.eta_seconds,
                             substage,
                             action_required: None,
+                            current_partition: event.current_partition,
+                            partition_percent: event.partition_percent,
+                            partition_index: event.partition_index,
+                            partition_total: event.partition_total,
                         });
                     }
                     if !triggered
@@ -281,7 +297,8 @@ pub fn run_vendor_streaming_with_trigger(
                 }
             }
             Ok(())
-        })?;
+        },
+    )?;
     if let Some(warning) = vendor_exit_warning(result.exit_code) {
         tail.push(warning);
     }
@@ -299,10 +316,19 @@ pub fn run_vendor_streaming(
     engine: FlashEngine,
     log_path: &Path,
     ctx: Option<(&str, usize, usize)>,
+    partition_plan: &[(String, u64)],
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
-    let (exit_code, verified, tail, _) =
-        run_vendor_streaming_with_trigger(exe, args, engine, log_path, ctx, on_progress, None)?;
+    let (exit_code, verified, tail, _) = run_vendor_streaming_with_trigger(
+        exe,
+        args,
+        engine,
+        log_path,
+        ctx,
+        partition_plan,
+        on_progress,
+        None,
+    )?;
     Ok((exit_code, verified, tail))
 }
 

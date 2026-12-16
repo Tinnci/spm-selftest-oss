@@ -196,6 +196,10 @@ pub fn wait_for_adb_device(
                         eta_seconds: None,
                         substage: Some("adb_unauthorized".into()),
                         action_required: Some(FlashUserAction::ApproveUsbDebugging),
+                        current_partition: None,
+                        partition_percent: None,
+                        partition_index: None,
+                        partition_total: None,
                     });
                     notified_unauthorized = true;
                 }

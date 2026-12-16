@@ -104,6 +104,10 @@ pub fn emit_transfer_event(
         eta_seconds,
         substage: None,
         action_required: None,
+        current_partition: None,
+        partition_percent: None,
+        partition_index: None,
+        partition_total: None,
     });
 }
 

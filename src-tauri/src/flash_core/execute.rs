@@ -51,7 +51,28 @@ fn emit_event(
         eta_seconds: None,
         substage: substage.map(str::to_owned),
         action_required,
+        current_partition: None,
+        partition_percent: None,
+        partition_index: None,
+        partition_total: None,
     });
+}
+
+fn build_partition_progress_plan(
+    resolved: &ResolvedFirmware,
+    selected_partitions: Option<&[String]>,
+) -> Vec<(String, u64)> {
+    resolved
+        .partition_table
+        .iter()
+        .filter(|part| match selected_partitions {
+            Some(selected) => selected
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&part.name)),
+            None => part.default_enabled,
+        })
+        .map(|part| (part.name.clone(), part.size_bytes.unwrap_or(0)))
+        .collect()
 }
 
 struct TargetExecutionParams<'a> {
@@ -274,6 +295,7 @@ fn run_download_tool_target<F>(
     used_port: &mut Option<u16>,
     params: &TargetExecutionParams<'_>,
     label: &str,
+    partition_plan: &[(String, u64)],
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
     build_args: F,
 ) -> Result<(i32, bool, String), String>
@@ -314,6 +336,7 @@ where
             engine,
             log_path,
             params.ctx,
+            partition_plan,
             on_progress,
             Some(&mut trigger),
         )?;
@@ -337,7 +360,15 @@ where
         None,
         params.ctx,
     );
-    run_vendor_streaming(exe, &args, engine, log_path, params.ctx, on_progress)
+    run_vendor_streaming(
+        exe,
+        &args,
+        engine,
+        log_path,
+        params.ctx,
+        partition_plan,
+        on_progress,
+    )
 }
 
 fn resolve_target_file(
@@ -391,6 +422,10 @@ fn verify_unisoc_pac_once(
                 eta_seconds,
                 substage: Some("pac_verify".to_owned()),
                 action_required: None,
+                current_partition: None,
+                partition_percent: None,
+                partition_index: None,
+                partition_total: None,
             });
         },
     )?;
@@ -434,6 +469,7 @@ fn execute_unisoc_target(
         used_port,
         params,
         "UNISOC PAC",
+        &[],
         on_progress,
         move |port| {
             let mut args = vec![
@@ -504,6 +540,7 @@ fn execute_mtk_v5_target(
     let label = format!("MTK V5 ({chip})");
     let config_path = staging.path().join(format!("v5-console{suffix}.xml"));
 
+    let partition_plan = build_partition_progress_plan(resolved, params.selected_partitions);
     run_download_tool_target(
         FlashEngine::MtkV5,
         &exe,
@@ -511,6 +548,7 @@ fn execute_mtk_v5_target(
         used_port,
         params,
         &label,
+        &partition_plan,
         on_progress,
         move |port| {
             let port_name = port.map(|p| format!("COM{p}")).unwrap_or_default();
@@ -571,6 +609,7 @@ fn execute_mtk_v6_target(
     validate_v6(&preflight_xml, "COM1")?;
     let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
 
+    let partition_plan = build_partition_progress_plan(resolved, params.selected_partitions);
     run_download_tool_target(
         FlashEngine::MtkV6,
         &exe,
@@ -578,6 +617,7 @@ fn execute_mtk_v6_target(
         used_port,
         params,
         "MTK V6",
+        &partition_plan,
         on_progress,
         move |port| {
             let port_name = port.map(|p| format!("COM{p}")).unwrap_or_default();
@@ -719,15 +759,23 @@ fn execute_fastboot_target(
             local_root.join(&img.relative_path)
         };
         let (start_percent, end_percent) = fastboot_partition_percents(idx, total_images);
-        emit_event(
-            on_progress,
-            FlashStage::Flashing,
-            format!("Flashing {} ({}/{})…", img.partition, idx + 1, total_images),
-            Some(start_percent),
-            Some("partition_write"),
-            None,
-            params.ctx,
-        );
+        on_progress(FlashProgressEvent {
+            stage: FlashStage::Flashing,
+            message: format!("Flashing {} ({}/{})…", img.partition, idx + 1, total_images),
+            percent: Some(start_percent),
+            log_line: None,
+            target_id: params.ctx.map(|(id, _, _)| id.to_owned()),
+            target_index: params.ctx.map(|(_, i, _)| i),
+            target_total: params.ctx.map(|(_, _, total)| total),
+            bytes_per_sec: None,
+            eta_seconds: None,
+            substage: Some("partition_write".into()),
+            action_required: None,
+            current_partition: Some(img.partition.clone()),
+            partition_percent: Some(0),
+            partition_index: Some(idx + 1),
+            partition_total: Some(total_images),
+        });
         let res = run_capture(
             &fastboot,
             &[
@@ -738,15 +786,23 @@ fn execute_fastboot_target(
                 image_path.as_os_str(),
             ],
         )?;
-        emit_event(
-            on_progress,
-            FlashStage::Flashing,
-            format!("Flashed {} ({}/{})", img.partition, idx + 1, total_images),
-            Some(end_percent),
-            Some("partition_write"),
-            None,
-            params.ctx,
-        );
+        on_progress(FlashProgressEvent {
+            stage: FlashStage::Flashing,
+            message: format!("Flashed {} ({}/{})", img.partition, idx + 1, total_images),
+            percent: Some(end_percent),
+            log_line: None,
+            target_id: params.ctx.map(|(id, _, _)| id.to_owned()),
+            target_index: params.ctx.map(|(_, i, _)| i),
+            target_total: params.ctx.map(|(_, _, total)| total),
+            bytes_per_sec: None,
+            eta_seconds: None,
+            substage: Some("partition_write".into()),
+            action_required: None,
+            current_partition: Some(img.partition.clone()),
+            partition_percent: Some(100),
+            partition_index: Some(idx + 1),
+            partition_total: Some(total_images),
+        });
         if !res.is_empty() {
             outputs.push(res);
         }
@@ -1309,6 +1365,10 @@ mod tests {
             eta_seconds: None,
             substage: Some("adb_unauthorized".into()),
             action_required: Some(FlashUserAction::EnterDownloadMode),
+            current_partition: None,
+            partition_percent: None,
+            partition_index: None,
+            partition_total: None,
         };
         let json = serde_json::to_value(&event).unwrap();
         assert_eq!(json["substage"], "adb_unauthorized");
@@ -1326,6 +1386,10 @@ mod tests {
             eta_seconds: None,
             substage: None,
             action_required: None,
+            current_partition: None,
+            partition_percent: None,
+            partition_index: None,
+            partition_total: None,
         };
         let plain_json = serde_json::to_value(&plain).unwrap();
         assert!(plain_json.get("substage").is_none());
