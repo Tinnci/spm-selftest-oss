@@ -1,6 +1,6 @@
 [package]
 name = "tauri-plugin-spm-selftest"
-version = "0.1.59-dev.8"
+version = "0.1.59-dev.9"
 edition = "2024"
 license = "Apache-2.0"
 links = "tauri-plugin-spm-selftest"
