@@ -78,6 +78,9 @@ const SINGLE_CDD_PROP_BY_CODE: Record<string, string> = {
   vendor_baseos_format_invalid: "ro.vendor.build.version.base_os",
   crypto_not_encrypted: "ro.crypto.state",
   preview_sdk_nonzero: "ro.build.version.preview_sdk",
+  kernel_eol_expired: "cdd.kernel.release",
+  kernel_eol_expiring: "cdd.kernel.release",
+  kernel_eol_valid: "cdd.kernel.release",
 };
 
 const KNOWN_FIELD_SET = new Set<string>(FIELD_ORDER);

@@ -36,6 +36,9 @@ const CDD_CHECK_CODES = new Set([
   "crypto_not_encrypted",
   "preview_sdk_nonzero",
   "lcd_density_changed",
+  "kernel_eol_expired",
+  "kernel_eol_expiring",
+  "kernel_eol_valid",
 ]);
 
 export type ChecksPanelHandle = {

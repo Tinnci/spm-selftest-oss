@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Local, NaiveDate};
 
+use crate::kernel_lifetimes::{KERNEL_EOL_WARN_DAYS, bundled_db, lookup_eol};
 use crate::self_test::{SelfTestCheck, SelfTestRecord};
 
 pub const DEFAULT_PATCH_VALID_DAYS: u32 = 90;
@@ -418,8 +419,73 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
 
     evaluate_gemini_placement(record, &mut checks);
     evaluate_cdd_checks(record, baseline, &mut checks);
+    evaluate_kernel_eol_check(record, reference, &mut checks);
 
     checks
+}
+
+fn evaluate_kernel_eol_check(
+    record: &SelfTestRecord,
+    reference: NaiveDate,
+    checks: &mut Vec<SelfTestCheck>,
+) {
+    let Some(kernel_raw) = record.cdd_props.get("cdd.kernel.release") else {
+        return;
+    };
+    let kernel = kernel_raw.trim();
+    if !present(kernel) {
+        return;
+    }
+    let android_ver = record
+        .fields
+        .get("android")
+        .map(String::as_str)
+        .filter(|v| present(v));
+    let Some(matched) = lookup_eol(bundled_db(), kernel, android_ver) else {
+        return;
+    };
+    let remaining = (matched.eol - reference).num_days();
+    let eol_str = matched.eol.format("%Y-%m-%d").to_string();
+    let ref_str = reference.format("%Y-%m-%d").to_string();
+    if remaining < 0 {
+        checks.push(with(
+            "error",
+            "kernel_eol_expired",
+            [
+                ("kernel", kernel.to_owned()),
+                ("version", matched.matched_version),
+                ("branch", matched.branch),
+                ("eol", eol_str),
+                ("reference", ref_str),
+                ("days_overdue", (-remaining).to_string()),
+            ],
+        ));
+    } else if remaining <= KERNEL_EOL_WARN_DAYS {
+        checks.push(with(
+            "warn",
+            "kernel_eol_expiring",
+            [
+                ("kernel", kernel.to_owned()),
+                ("version", matched.matched_version),
+                ("branch", matched.branch),
+                ("eol", eol_str),
+                ("reference", ref_str),
+                ("remaining", remaining.to_string()),
+            ],
+        ));
+    } else {
+        checks.push(with(
+            "pass",
+            "kernel_eol_valid",
+            [
+                ("kernel", kernel.to_owned()),
+                ("version", matched.matched_version),
+                ("branch", matched.branch),
+                ("eol", eol_str),
+                ("remaining", remaining.to_string()),
+            ],
+        ));
+    }
 }
 
 const SMR_API_LEVEL_PROPS: &[&str] = &[
@@ -1275,5 +1341,39 @@ mod tests {
         assert!(has(&bad_checks, "smr_features_changed", "error"));
         assert!(has(&bad_checks, "smr_packages_changed", "warn"));
         assert!(!bad_checks.iter().any(|c| c.code == "smr_cdd_frozen_ok"));
+    }
+
+    #[test]
+    fn kernel_eol_reports_expired_expiring_and_valid() {
+        let mut expired = record("SMR");
+        expired.patch_reference = "2026-12-16".into();
+        expired
+            .cdd_props
+            .insert("cdd.kernel.release".into(), "5.15.185-android14-11-g1234".into());
+        let expired_checks = evaluate(&expired, None);
+        assert!(has(&expired_checks, "kernel_eol_expired", "error"));
+
+        let mut expiring = record("SMR");
+        expiring.patch_reference = "2026-12-16".into();
+        expiring
+            .cdd_props
+            .insert("cdd.kernel.release".into(), "6.1.145-android14-11-4k".into());
+        let expiring_checks = evaluate(&expiring, None);
+        let warn = expiring_checks
+            .iter()
+            .find(|c| c.code == "kernel_eol_expiring")
+            .unwrap();
+        assert_eq!(warn.level, "warn");
+        assert_eq!(warn.params.get("eol").map(String::as_str), Some("2027-01-01"));
+        assert_eq!(warn.params.get("remaining").map(String::as_str), Some("16"));
+
+        let mut valid = record("MR");
+        valid.patch_reference = "2026-12-16".into();
+        valid.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "6.12.58-android16-0-gabcdef".into(),
+        );
+        let valid_checks = evaluate(&valid, None);
+        assert!(has(&valid_checks, "kernel_eol_valid", "pass"));
     }
 }

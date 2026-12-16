@@ -25,6 +25,7 @@
     "format:check": "prettier --check --cache --cache-location node_modules/.cache/prettier \"src/**/*.{ts,tsx}\" \"packages/selftest-ui/{src,scripts}/**/*.{ts,tsx,mjs}\" \"packages/selftest-ui/*.{ts,json}\" \"tests/**/*.{ts,tsx}\" \"scripts/**/*.mjs\" \"*.{js,ts,json,html}\"",
     "check:buttons": "node scripts/check-buttons.mjs",
     "check:versions": "node scripts/check-versions.mjs",
+    "sync:kernel-lifetimes": "node scripts/sync-kernel-lifetimes.mjs",
     "cli:build": "cargo build --manifest-path src-tauri/Cargo.toml --bin spm-selftest-cli",
     "fmt:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     "clippy": "cargo clippy --workspace --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
