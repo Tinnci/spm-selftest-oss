@@ -337,6 +337,107 @@ fn log_job_memory(stage: &str) {
     }
 }
 
+fn is_webview_busy_error_message(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("0x800700aa")
+        || lower.contains("error_busy")
+        || lower.contains("requested resource is in use")
+        || message.contains("请求的资源在使用中")
+}
+
+fn cleanup_stale_webview_fallback_dirs(base_dir: &std::path::Path) {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return;
+    };
+    let cutoff = std::time::Duration::from_secs(3600);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with("EBWebView-recovery-") {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > cutoff);
+        if stale {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
+    let Some(win_cfg) = app.config().app.windows.first() else {
+        return Ok(());
+    };
+    if let Ok(local_data) = app.path().app_local_data_dir() {
+        std::thread::spawn(move || cleanup_stale_webview_fallback_dirs(&local_data));
+    }
+
+    let delays_ms = [300_u64, 600, 1000, 1500, 2000];
+    let mut last_err = match tauri::WebviewWindowBuilder::from_config(app, win_cfg)?.build() {
+        Ok(_) => return Ok(()),
+        Err(err) => err,
+    };
+
+    if !is_webview_busy_error_message(&last_err.to_string()) {
+        return Err(last_err);
+    }
+
+    for (idx, delay_ms) in delays_ms.iter().enumerate() {
+        app_log::log_event(
+            "WARN",
+            "app",
+            &format!(
+                "webview2_busy_retry attempt={} delay_ms={} error={}",
+                idx + 1,
+                delay_ms,
+                last_err
+            ),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(*delay_ms));
+        match tauri::WebviewWindowBuilder::from_config(app, win_cfg)?.build() {
+            Ok(_) => {
+                app_log::log_event(
+                    "INFO",
+                    "app",
+                    &format!("webview2_busy_recovered attempt={}", idx + 1),
+                );
+                return Ok(());
+            }
+            Err(err) => {
+                if !is_webview_busy_error_message(&err.to_string()) {
+                    return Err(err);
+                }
+                last_err = err;
+            }
+        }
+    }
+
+    let fallback_dir = app
+        .path()
+        .app_local_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join(format!("EBWebView-recovery-{}", std::process::id()));
+    app_log::log_event(
+        "WARN",
+        "app",
+        &format!(
+            "webview2_busy_fallback path={} error={}",
+            fallback_dir.display(),
+            last_err
+        ),
+    );
+    tauri::WebviewWindowBuilder::from_config(app, win_cfg)?
+        .data_directory(fallback_dir)
+        .build()?;
+    Ok(())
+}
+
 fn main() {
     install_panic_hook();
     desktop_update::ensure_tls_provider();
@@ -373,6 +474,7 @@ fn main() {
     };
     builder
         .setup(|app| {
+            create_main_window_resilient(app)?;
             if let Ok(cache_dir) = app.path().app_cache_dir() {
                 std::thread::spawn(move || {
                     spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
@@ -564,5 +666,26 @@ mod job_tests {
 
         let _ = child.kill();
         let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod webview_recovery_tests {
+    use super::is_webview_busy_error_message;
+
+    #[test]
+    fn detects_webview2_error_busy_hresult_and_localized_messages() {
+        assert!(is_webview_busy_error_message(
+            "failed to create webview: WebView2 error: WindowsError(Error { code: HRESULT(0x800700AA), message: \"请求的资源在使用中。\" })"
+        ));
+        assert!(is_webview_busy_error_message(
+            "WebView2 failed with ERROR_BUSY"
+        ));
+        assert!(is_webview_busy_error_message(
+            "The requested resource is in use."
+        ));
+        assert!(!is_webview_busy_error_message(
+            "WebView2 runtime not found (0x80070002)"
+        ));
     }
 }
