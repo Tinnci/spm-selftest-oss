@@ -22,7 +22,10 @@ export function useHorizontalScroll<T extends HTMLElement>() {
 
     const scheduleSync = () => {
       syncScrollState();
-      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      if (
+        typeof window !== "undefined" &&
+        typeof window.requestAnimationFrame === "function"
+      ) {
         window.cancelAnimationFrame(rafId);
         rafId = window.requestAnimationFrame(syncScrollState);
       }

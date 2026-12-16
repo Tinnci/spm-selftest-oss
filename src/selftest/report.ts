@@ -126,7 +126,8 @@ export function isSameModelRecord(
 }
 
 function rankBaseOsCandidate(a: SelfTestSummary, b: SelfTestSummary): number {
-  const lockDiff = Number(Boolean(b.locked_baseline)) - Number(Boolean(a.locked_baseline));
+  const lockDiff =
+    Number(Boolean(b.locked_baseline)) - Number(Boolean(a.locked_baseline));
   if (lockDiff !== 0) return lockDiff;
   const userDiff =
     Number(cleanValue(b.build_type).toLowerCase() === "user") -
@@ -209,7 +210,9 @@ export function findBaseOsPromotionCandidate(
   return candidate;
 }
 
-export function collectBaseOsReferencedIds(all: SelfTestSummary[]): Set<string> {
+export function collectBaseOsReferencedIds(
+  all: SelfTestSummary[],
+): Set<string> {
   const referenced = new Set<string>();
   for (const record of all) {
     const baseOs = cleanValue(record.base_os);
