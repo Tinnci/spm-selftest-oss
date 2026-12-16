@@ -765,3 +765,47 @@ test("all details summaries hide native disclosure marker and render a Chevron v
   walk(srcRoot);
   assert.deepEqual(violations, []);
 });
+
+test("select controls are styled and selftest.css avoids WebView2 content-visibility tear", () => {
+  const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
+  const violations = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.name.endsWith(".tsx")) {
+        const text = readFileSync(full, "utf8");
+        for (const match of text.matchAll(/<select\b([^>]*)>/g)) {
+          if (!match[1].includes("className=")) {
+            violations.push(`${full}: unstyled <select> missing className`);
+          }
+        }
+        if (!full.includes(`${join("components", "ui")}`)) {
+          for (const match of text.matchAll(
+            /<input\b[^>]*type=["']checkbox["'][^>]*>/g,
+          )) {
+            const idx = match.index ?? 0;
+            const before = text.slice(Math.max(0, idx - 120), idx);
+            if (!before.includes("settings-check")) {
+              violations.push(
+                `${full}: raw <input type="checkbox"> outside ui/Checkbox or .settings-check`,
+              );
+            }
+          }
+        }
+      }
+    }
+  };
+  walk(srcRoot);
+  const selftestCss = readFileSync(
+    fileURLToPath(new URL("../src/styles/selftest.css", import.meta.url)),
+    "utf8",
+  );
+  if (/content-visibility\s*:\s*auto/.test(selftestCss)) {
+    violations.push(
+      "src/styles/selftest.css: avoid content-visibility: auto (triggers Windows WebView2 scanline tears)",
+    );
+  }
+  assert.deepEqual(violations, []);
+});

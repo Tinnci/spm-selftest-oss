@@ -66,12 +66,20 @@ function auditButtons(scope) {
       paint(layers.at(-1).color);
       textRatio = Math.min(textRatio, contrast(background, luminance()));
     }
+    const label =
+      el.dataset.sample ||
+      el.getAttribute("aria-label") ||
+      el.textContent.trim().slice(0, 40) ||
+      el.className;
+    if (
+      !el.textContent.trim() &&
+      !el.getAttribute("aria-label") &&
+      !el.getAttribute("aria-labelledby") &&
+      !el.getAttribute("title")
+    ) {
+      failures.push(`${label || el.tagName} (missing accessible name)`);
+    }
     if (el.tagName === "SUMMARY") {
-      const label =
-        el.dataset.sample ||
-        el.getAttribute("aria-label") ||
-        el.textContent.trim().slice(0, 40) ||
-        el.className;
       if (style.listStyleType !== "none") {
         failures.push(
           `${label} (native summary disclosure marker: list-style-type=${style.listStyleType})`,
@@ -80,16 +88,59 @@ function auditButtons(scope) {
       if (!el.querySelector("svg")) {
         failures.push(`${label} (summary missing vector chevron icon)`);
       }
+      const rects = Array.from(el.children)
+        .filter((child) => {
+          const cs = getComputedStyle(child);
+          return cs.display !== "none" && cs.visibility === "visible";
+        })
+        .map((child) => child.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0);
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const a = rects[i];
+          const b = rects[j];
+          const overlapX =
+            Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const overlapY =
+            Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (overlapX > 1 && overlapY > 1) {
+            failures.push(`${label} (overlapping summary children)`);
+          }
+        }
+      }
     }
     if (fillRatio < 1.1 || textRatio < (el.textContent.trim() ? 4.5 : 3)) {
-      const label =
-        el.dataset.sample ||
-        el.getAttribute("aria-label") ||
-        el.textContent.trim().slice(0, 40) ||
-        el.className;
       failures.push(
         `${label} (fill ${fillRatio.toFixed(2)}, foreground ${textRatio.toFixed(2)})`,
       );
+    }
+  }
+  for (const row of root.querySelectorAll(".selftest-check-row")) {
+    if (!row.getClientRects().length) continue;
+    const kids = Array.from(row.children).filter((child) => {
+      const cs = getComputedStyle(child);
+      return cs.display !== "none" && cs.visibility === "visible";
+    });
+    if (kids.length > 3) {
+      failures.push(
+        `.selftest-check-row has ${kids.length} direct children (expected <= 3 for 3-col grid)`,
+      );
+    }
+    const rects = kids
+      .map((child) => child.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0);
+    for (let i = 0; i < rects.length; i++) {
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i];
+        const b = rects[j];
+        const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (overlapX > 1 && overlapY > 1) {
+          failures.push(
+            `.selftest-check-row direct children overlap (${row.textContent.trim().slice(0, 40)})`,
+          );
+        }
+      }
     }
   }
   return { count, failures };
