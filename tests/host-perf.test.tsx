@@ -59,8 +59,8 @@ describe("useHostPerfMode", () => {
     render(<Harness pref="auto" />);
     await waitFor(() => {
       expect(screen.getByTestId("tier").textContent).toBe("low");
+      expect(document.documentElement.dataset.perfTier).toBe("low");
     });
-    expect(document.documentElement.dataset.perfTier).toBe("low");
     expect(screen.getByTestId("cores").textContent).toBe("2");
   });
 
@@ -69,9 +69,9 @@ describe("useHostPerfMode", () => {
     render(<Harness pref="low" />);
     await waitFor(() => {
       expect(screen.getByTestId("cores").textContent).toBe("16");
+      expect(document.documentElement.dataset.perfTier).toBe("low");
     });
     expect(screen.getByTestId("tier").textContent).toBe("low");
-    expect(document.documentElement.dataset.perfTier).toBe("low");
   });
 
   it("forces normal tier when perfMode is normal even on low-spec hardware", async () => {
@@ -79,9 +79,9 @@ describe("useHostPerfMode", () => {
     render(<Harness pref="normal" />);
     await waitFor(() => {
       expect(screen.getByTestId("cores").textContent).toBe("2");
+      expect(document.documentElement.dataset.perfTier).toBe("normal");
     });
     expect(screen.getByTestId("tier").textContent).toBe("normal");
-    expect(document.documentElement.dataset.perfTier).toBe("normal");
   });
 
   it("applies long-task hysteresis before entering and exiting dynamic low tier", async () => {
