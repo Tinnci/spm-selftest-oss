@@ -586,6 +586,10 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
             .filter(|value| value.as_str() != "(not set)")
             .cloned()
             .unwrap_or_default(),
+        fingerprint: field_or_cdd(rec, "fingerprint", "ro.build.fingerprint"),
+        base_os: field_or_cdd(rec, "base_os", "ro.build.version.base_os"),
+        device: field_or_cdd(rec, "device", "ro.product.device"),
+        build_type: field_or_cdd(rec, "build_type", "ro.build.type"),
     }
 }
 

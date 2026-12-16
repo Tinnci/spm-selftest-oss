@@ -65,30 +65,167 @@ function code(value: string): string {
 type BaselineTarget = {
   id: string;
   serial: string;
+  collected_at?: string;
   model_code?: string;
   model?: string;
+  device?: string;
+  base_os?: string;
+  fingerprint?: string;
   fields?: Record<string, string>;
+  cdd_props?: Record<string, string>;
 };
+
+export type SmartBaselineSource = "base_os" | "locked" | "previous" | "none";
+
+export type SmartBaselineMatch = {
+  id: string;
+  source: SmartBaselineSource;
+};
+
+function cleanValue(value?: string | null): string {
+  const trimmed = (value ?? "").trim();
+  return trimmed && trimmed !== "(not set)" ? trimmed : "";
+}
+
+function targetBaseOs(target: BaselineTarget): string {
+  return cleanValue(
+    target.base_os ??
+      target.fields?.base_os ??
+      target.cdd_props?.["ro.build.version.base_os"],
+  );
+}
+
+function targetDevice(target: BaselineTarget): string {
+  return cleanValue(
+    target.device ??
+      target.fields?.device ??
+      target.cdd_props?.["ro.product.device"],
+  );
+}
+
+export function isSameModelRecord(
+  target: BaselineTarget,
+  candidate: SelfTestSummary,
+): boolean {
+  if (candidate.id === target.id) return false;
+  const targetCode = cleanValue(target.model_code);
+  const candidateCode = cleanValue(candidate.model_code);
+  if (targetCode && candidateCode) {
+    return targetCode.toLowerCase() === candidateCode.toLowerCase();
+  }
+  const targetModel = cleanValue(target.fields?.model ?? target.model);
+  const candidateModel = cleanValue(candidate.model);
+  if (!targetModel || !candidateModel) return false;
+  if (targetModel.toLowerCase() !== candidateModel.toLowerCase()) return false;
+  const tDev = targetDevice(target);
+  const cDev = cleanValue(candidate.device);
+  if (tDev && cDev) {
+    return tDev.toLowerCase() === cDev.toLowerCase();
+  }
+  return true;
+}
+
+function rankBaseOsCandidate(a: SelfTestSummary, b: SelfTestSummary): number {
+  const lockDiff = Number(Boolean(b.locked_baseline)) - Number(Boolean(a.locked_baseline));
+  if (lockDiff !== 0) return lockDiff;
+  const userDiff =
+    Number(cleanValue(b.build_type).toLowerCase() === "user") -
+    Number(cleanValue(a.build_type).toLowerCase() === "user");
+  if (userDiff !== 0) return userDiff;
+  return b.collected_at.localeCompare(a.collected_at);
+}
+
+export function pickSmartBaselineWithSource(
+  target: BaselineTarget | null,
+  all: SelfTestSummary[],
+): SmartBaselineMatch {
+  if (!target || all.length < 2) return { id: "", source: "none" };
+  const sameModel = all.filter((record) => isSameModelRecord(target, record));
+  if (!sameModel.length) return { id: "", source: "none" };
+
+  const baseOs = targetBaseOs(target);
+  if (baseOs) {
+    const baseOsMatches = sameModel
+      .filter((record) => cleanValue(record.fingerprint) === baseOs)
+      .sort(rankBaseOsCandidate);
+    if (baseOsMatches.length > 0) {
+      return { id: baseOsMatches[0].id, source: "base_os" };
+    }
+  }
+
+  const targetCollectedAt = cleanValue(target.collected_at);
+  const locked = sameModel
+    .filter(
+      (record) =>
+        record.locked_baseline &&
+        (!targetCollectedAt || record.collected_at <= targetCollectedAt),
+    )
+    .sort((a, b) => b.collected_at.localeCompare(a.collected_at));
+  if (locked.length > 0) {
+    return { id: locked[0].id, source: "locked" };
+  }
+
+  const earlier = targetCollectedAt
+    ? sameModel
+        .filter((record) => record.collected_at < targetCollectedAt)
+        .sort((a, b) => b.collected_at.localeCompare(a.collected_at))
+    : [];
+  if (earlier.length > 0) {
+    return { id: earlier[0].id, source: "previous" };
+  }
+
+  const latestSameModel = [...sameModel].sort((a, b) =>
+    b.collected_at.localeCompare(a.collected_at),
+  );
+  return { id: latestSameModel[0].id, source: "previous" };
+}
 
 export function pickSmartBaseline(
   target: BaselineTarget | null,
   all: SelfTestSummary[],
 ): string {
-  if (!target || all.length < 2) return "";
-  const others = all.filter((record) => record.id !== target.id);
-  if (!others.length) return "";
-  const targetModelCode = target.model_code?.trim();
-  const targetModel = target.fields?.model ?? target.model;
-  const sameModel = others.find(
-    (record) =>
-      (targetModelCode && record.model_code === targetModelCode) ||
-      (targetModel && record.model === targetModel),
-  );
-  return (
-    sameModel ??
-    others.find((record) => record.serial === target.serial) ??
-    others[0]
-  ).id;
+  return pickSmartBaselineWithSource(target, all).id;
+}
+
+export function findBaseOsPromotionCandidate(
+  target: BaselineTarget | null,
+  all: SelfTestSummary[],
+  dismissedIds?: ReadonlySet<string>,
+): SelfTestSummary | null {
+  if (!target || all.length < 2) return null;
+  const baseOs = targetBaseOs(target);
+  if (!baseOs) return null;
+  const matches = all
+    .filter(
+      (record) =>
+        isSameModelRecord(target, record) &&
+        cleanValue(record.fingerprint) === baseOs,
+    )
+    .sort(rankBaseOsCandidate);
+  if (!matches.length) return null;
+  if (matches.some((record) => record.locked_baseline)) return null;
+  const candidate = matches[0];
+  if (dismissedIds?.has(candidate.id)) return null;
+  return candidate;
+}
+
+export function collectBaseOsReferencedIds(all: SelfTestSummary[]): Set<string> {
+  const referenced = new Set<string>();
+  for (const record of all) {
+    const baseOs = cleanValue(record.base_os);
+    if (!baseOs) continue;
+    const matches = all
+      .filter(
+        (candidate) =>
+          isSameModelRecord(record, candidate) &&
+          cleanValue(candidate.fingerprint) === baseOs,
+      )
+      .sort(rankBaseOsCandidate);
+    if (matches.length > 0) {
+      referenced.add(matches[0].id);
+    }
+  }
+  return referenced;
 }
 
 export function recordMarkdown(record: SelfTestRecord): string {

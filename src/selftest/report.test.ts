@@ -7,7 +7,10 @@ import type {
 } from "../api/self_test";
 import {
   fieldLabel,
+  collectBaseOsReferencedIds,
+  findBaseOsPromotionCandidate,
   pickSmartBaseline,
+  pickSmartBaselineWithSource,
   recordMarkdown,
   diffMarkdown,
 } from "./report";
@@ -151,19 +154,82 @@ beforeEach(async () => {
 });
 
 describe("pickSmartBaseline", () => {
+  it("prioritizes exact same-model BaseOS fingerprint over newer locked baselines", () => {
+    const baseV06: SelfTestSummary = {
+      ...summaries[0],
+      id: "v06",
+      collected_at: "2026-11-25T08:00:00Z",
+      model_code: "E6765GDL",
+      model: "GigaX Y32",
+      fingerprint: "GigaX/Y32/Y32:16/V06:user/release-keys",
+      build_type: "user",
+      locked_baseline: false,
+    };
+    const newerLocked: SelfTestSummary = {
+      ...summaries[0],
+      id: "v07-locked",
+      collected_at: "2026-12-01T08:00:00Z",
+      model_code: "E6765GDL",
+      model: "GigaX Y32",
+      fingerprint: "GigaX/Y32/Y32:16/V07:user/release-keys",
+      locked_baseline: true,
+    };
+    const current: SelfTestSummary = {
+      ...summaries[1],
+      id: "v08-smr",
+      collected_at: "2026-12-16T08:00:00Z",
+      model_code: "E6765GDL",
+      model: "GigaX Y32",
+      base_os: "GigaX/Y32/Y32:16/V06:user/release-keys",
+    };
+    expect(
+      pickSmartBaselineWithSource(current, [current, newerLocked, baseV06]),
+    ).toEqual({ id: "v06", source: "base_os" });
+  });
+
   it("prefers the same model code and excludes the target", () => {
     expect(pickSmartBaseline(summaries[1], summaries)).toBe("a");
   });
 
-  it("falls back to the same serial", () => {
+  it("never falls back to other models automatically", () => {
     expect(
-      pickSmartBaseline({ ...summaries[1], model_code: "NEW" }, summaries),
-    ).toBe("a");
+      pickSmartBaseline(
+        { ...summaries[1], model_code: "NEW", model: "Other Phone" },
+        summaries,
+      ),
+    ).toBe("");
   });
 
   it("returns empty when there is nothing to compare", () => {
     expect(pickSmartBaseline(null, summaries)).toBe("");
     expect(pickSmartBaseline(summaries[0], [summaries[0]])).toBe("");
+  });
+
+  it("detects unlocked BaseOS promotion candidates and collects referenced IDs", () => {
+    const v06: SelfTestSummary = {
+      ...summaries[0],
+      id: "v06",
+      model_code: "E6765GDL",
+      fingerprint: "GigaX/Y32/Y32:16/V06:user/release-keys",
+      locked_baseline: false,
+    };
+    const v08: SelfTestSummary = {
+      ...summaries[1],
+      id: "v08",
+      model_code: "E6765GDL",
+      base_os: "GigaX/Y32/Y32:16/V06:user/release-keys",
+    };
+    expect(findBaseOsPromotionCandidate(v08, [v08, v06])?.id).toBe("v06");
+    expect(
+      findBaseOsPromotionCandidate(v08, [v08, v06], new Set(["v06"])),
+    ).toBeNull();
+    expect(
+      findBaseOsPromotionCandidate(v08, [
+        v08,
+        { ...v06, locked_baseline: true },
+      ]),
+    ).toBeNull();
+    expect(collectBaseOsReferencedIds([v08, v06]).has("v06")).toBe(true);
   });
 });
 

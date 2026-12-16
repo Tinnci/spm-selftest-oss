@@ -89,6 +89,7 @@ export function RecordSidebar({
   recordContextActions,
   handleExport,
   pinnedIds = [],
+  baseOsReferencedIds,
   capturedId,
   sidebarDensity = "comfortable",
   onTogglePin,
@@ -134,6 +135,7 @@ export function RecordSidebar({
   recordContextActions: (record: SelfTestSummary) => ContextAction[];
   handleExport: (id: string, format: SelfTestExportFormat) => void;
   pinnedIds?: string[];
+  baseOsReferencedIds?: ReadonlySet<string>;
   capturedId?: string;
   sidebarDensity?: "comfortable" | "compact";
   onTogglePin?: (id: string) => void;
@@ -611,7 +613,16 @@ export function RecordSidebar({
                               >
                                 <Lock size={10} aria-hidden="true" />
                                 <ShieldCheck size={11} aria-hidden="true" />
-                                {t("selftest.baseline.lockedBadge")}
+                                {baseOsReferencedIds?.has(rec.id)
+                                  ? t("selftest.baseline.baseOsLockedBadge")
+                                  : t("selftest.baseline.lockedBadge")}
+                              </Badge>
+                            ) : baseOsReferencedIds?.has(rec.id) ? (
+                              <Badge
+                                variant="outline"
+                                className="selftest-cts-badge"
+                              >
+                                {t("selftest.baseline.baseOsBadge")}
                               </Badge>
                             ) : null}
                             {rec.tags?.includes("cts-deviceinfo") ? (

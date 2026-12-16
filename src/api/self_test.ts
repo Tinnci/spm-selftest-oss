@@ -307,6 +307,10 @@ export type SelfTestSummary = {
   vendor_boot_debug?: string;
   soc_vendor?: string;
   soc_model?: string;
+  fingerprint?: string;
+  base_os?: string;
+  device?: string;
+  build_type?: string;
 };
 
 export type SelfTestDiff = {

@@ -2,19 +2,78 @@ use std::collections::BTreeSet;
 
 use super::*;
 
+fn non_empty_value(value: Option<&str>) -> Option<&str> {
+    value
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "(not set)")
+}
+
 fn same_model_record(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
-    item.id != record.id
-        && ((!record.model_code.is_empty() && item.model_code == record.model_code)
-            || (record
-                .fields
-                .get("model")
-                .is_some_and(|model| *model != "(not set)" && *model == item.model)))
+    if item.id == record.id {
+        return false;
+    }
+    let rec_code = non_empty_value(Some(&record.model_code));
+    let item_code = non_empty_value(Some(&item.model_code));
+    if let (Some(a), Some(b)) = (rec_code, item_code) {
+        return a.eq_ignore_ascii_case(b);
+    }
+    let rec_model = non_empty_value(record.fields.get("model").map(String::as_str));
+    let item_model = non_empty_value(Some(&item.model));
+    let Some((rm, im)) = rec_model.zip(item_model) else {
+        return false;
+    };
+    if !rm.eq_ignore_ascii_case(im) {
+        return false;
+    }
+    let rec_device = non_empty_value(
+        record
+            .fields
+            .get("device")
+            .or_else(|| record.cdd_props.get("ro.product.device"))
+            .map(String::as_str),
+    );
+    let item_device = non_empty_value(Some(&item.device));
+    match (rec_device, item_device) {
+        (Some(rd), Some(id)) => rd.eq_ignore_ascii_case(id),
+        _ => true,
+    }
 }
 
 pub fn select_auto_baseline_id<'a>(
     record: &SelfTestRecord,
     index: &'a [SelfTestSummary],
 ) -> Option<&'a str> {
+    let record_base_os = non_empty_value(
+        record
+            .fields
+            .get("base_os")
+            .or_else(|| record.cdd_props.get("ro.build.version.base_os"))
+            .map(String::as_str),
+    );
+    if let Some(base_os) = record_base_os {
+        let base_os_match = index
+            .iter()
+            .filter(|item| {
+                same_model_record(record, item)
+                    && non_empty_value(Some(&item.fingerprint)) == Some(base_os)
+            })
+            .max_by(|a, b| {
+                (
+                    a.locked_baseline,
+                    a.build_type.eq_ignore_ascii_case("user"),
+                    a.collected_at.as_str(),
+                )
+                    .cmp(&(
+                        b.locked_baseline,
+                        b.build_type.eq_ignore_ascii_case("user"),
+                        b.collected_at.as_str(),
+                    ))
+            });
+        if let Some(chosen) = base_os_match {
+            return Some(chosen.id.as_str());
+        }
+    }
+
     let locked = index
         .iter()
         .filter(|item| {

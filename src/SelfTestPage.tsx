@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CheckCircle2,
@@ -96,7 +96,9 @@ import {
 } from "./preferences";
 import {
   FIELD_ORDER,
+  collectBaseOsReferencedIds,
   diffMarkdown,
+  findBaseOsPromotionCandidate,
   pickSmartBaseline,
   recordMarkdown,
 } from "./selftest/report";
@@ -358,6 +360,11 @@ export function SelfTestPage({
     (selectId?: string) => Promise<SelfTestSummary[]>
   >(async () => []);
   const openRecordRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const promptedBaseOsIdsRef = useRef<Set<string>>(new Set());
+  const baseOsReferencedIds = useMemo(
+    () => collectBaseOsReferencedIds(records),
+    [records],
+  );
 
   const metaEditor = useRecordMetaEditor({
     detail,
@@ -457,6 +464,33 @@ export function SelfTestPage({
             }
           : undefined,
       });
+      const baseOsCandidate = findBaseOsPromotionCandidate(
+        record,
+        list,
+        promptedBaseOsIdsRef.current,
+      );
+      if (baseOsCandidate) {
+        promptedBaseOsIdsRef.current.add(baseOsCandidate.id);
+        const candidateName =
+          baseOsCandidate.name ||
+          `${baseOsCandidate.model} · ${baseOsCandidate.build}`;
+        toast.info(t("selftest.baseline.promoteTitle"), {
+          description: t("selftest.baseline.promoteDesc", {
+            name: candidateName,
+          }),
+          timeout: 12000,
+          action: {
+            label: t("selftest.baseline.promoteAction"),
+            onClick: () => {
+              void requestToggleBaselineLock(
+                baseOsCandidate.id,
+                candidateName,
+                false,
+              );
+            },
+          },
+        });
+      }
     },
   });
   const busy = collection.busy || loadingRecords;
@@ -530,6 +564,37 @@ export function SelfTestPage({
       if (smart) setCompareId(smart);
     }
   }, [detailTab, detail, compareId, records]);
+
+  useEffect(() => {
+    if (!detail || records.length < 2) return;
+    const baseOsCandidate = findBaseOsPromotionCandidate(
+      detail,
+      records,
+      promptedBaseOsIdsRef.current,
+    );
+    if (!baseOsCandidate) return;
+    promptedBaseOsIdsRef.current.add(baseOsCandidate.id);
+    const candidateName =
+      baseOsCandidate.name ||
+      `${baseOsCandidate.model} · ${baseOsCandidate.build}`;
+    toast.info(t("selftest.baseline.promoteTitle"), {
+      description: t("selftest.baseline.promoteDesc", {
+        name: candidateName,
+      }),
+      timeout: 12000,
+      action: {
+        label: t("selftest.baseline.promoteAction"),
+        onClick: () => {
+          void requestToggleBaselineLock(
+            baseOsCandidate.id,
+            candidateName,
+            false,
+          );
+        },
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.id, records]);
 
   useEffect(() => {
     if (!active && perfTier === "low") {
@@ -1416,6 +1481,7 @@ export function SelfTestPage({
       recordContextActions={recordContextActions}
       handleExport={(id, format) => void handleExport(id, format)}
       pinnedIds={pinnedIds}
+      baseOsReferencedIds={baseOsReferencedIds}
       capturedId={capturedId}
       sidebarDensity={sidebarDensity}
       onTogglePin={togglePin}

@@ -7,11 +7,25 @@ export function useHorizontalScroll<T extends HTMLElement>() {
     const el = ref.current;
     if (!el) return;
 
+    let rafId = 0;
     const syncScrollState = () => {
-      const canLeft = el.scrollLeft > 1;
-      const canRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      const hasOverflow = el.scrollWidth > el.clientWidth + 2;
+      if (!hasOverflow && el.scrollLeft !== 0) {
+        el.scrollLeft = 0;
+      }
+      const canLeft = hasOverflow && el.scrollLeft > 2;
+      const canRight =
+        hasOverflow && el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
       el.dataset.scrollLeft = canLeft ? "true" : "false";
       el.dataset.scrollRight = canRight ? "true" : "false";
+    };
+
+    const scheduleSync = () => {
+      syncScrollState();
+      if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+        rafId = window.requestAnimationFrame(syncScrollState);
+      }
     };
 
     const onWheel = (event: WheelEvent) => {
@@ -43,17 +57,17 @@ export function useHorizontalScroll<T extends HTMLElement>() {
 
     el.addEventListener("wheel", onWheel, { passive: false });
     el.addEventListener("scroll", syncScrollState, { passive: true });
-    window.addEventListener("resize", syncScrollState);
+    window.addEventListener("resize", scheduleSync);
 
     const resizeObserver =
       typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(syncScrollState)
+        ? new ResizeObserver(scheduleSync)
         : null;
     resizeObserver?.observe(el);
 
     const mutationObserver =
       typeof MutationObserver !== "undefined"
-        ? new MutationObserver(syncScrollState)
+        ? new MutationObserver(scheduleSync)
         : null;
     mutationObserver?.observe(el, {
       childList: true,
@@ -61,12 +75,15 @@ export function useHorizontalScroll<T extends HTMLElement>() {
       characterData: true,
     });
 
-    syncScrollState();
+    scheduleSync();
 
     return () => {
+      if (rafId && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
       el.removeEventListener("wheel", onWheel);
       el.removeEventListener("scroll", syncScrollState);
-      window.removeEventListener("resize", syncScrollState);
+      window.removeEventListener("resize", scheduleSync);
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
     };

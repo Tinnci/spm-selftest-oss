@@ -260,6 +260,14 @@ pub struct SelfTestSummary {
     pub soc_vendor: String,
     #[serde(default)]
     pub soc_model: String,
+    #[serde(default)]
+    pub fingerprint: String,
+    #[serde(default)]
+    pub base_os: String,
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub build_type: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -757,25 +765,78 @@ pub async fn self_test_overlay_lookup(
     lookup_overlay_resource(&adb, &serial, &package, &resource).await
 }
 
+fn field_or_cdd(record: &SelfTestRecord, field_key: &str, cdd_key: &str) -> String {
+    record
+        .fields
+        .get(field_key)
+        .filter(|value| !value.trim().is_empty() && value.as_str() != "(not set)")
+        .or_else(|| {
+            record
+                .cdd_props
+                .get(cdd_key)
+                .filter(|value| !value.trim().is_empty() && value.as_str() != "(not set)")
+        })
+        .map(|value| value.trim().to_owned())
+        .unwrap_or_default()
+}
+
+fn hydrate_summary_identity(item: &mut SelfTestSummary, record: &SelfTestRecord) {
+    item.vendor_boot_debug = record.artifacts.vendor_boot_debug.path.clone();
+    item.soc_vendor = record
+        .fields
+        .get("soc_vendor")
+        .filter(|value| value.as_str() != "(not set)")
+        .cloned()
+        .unwrap_or_default();
+    item.soc_model = record
+        .fields
+        .get("soc_model")
+        .filter(|value| value.as_str() != "(not set)")
+        .cloned()
+        .unwrap_or_default();
+    item.locked_baseline = record.locked_baseline;
+    item.evaluation_mode = record.evaluation_mode.clone();
+    item.fingerprint = field_or_cdd(record, "fingerprint", "ro.build.fingerprint");
+    item.base_os = field_or_cdd(record, "base_os", "ro.build.version.base_os");
+    item.device = field_or_cdd(record, "device", "ro.product.device");
+    item.build_type = field_or_cdd(record, "build_type", "ro.build.type");
+}
+
+fn read_hydrated_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
+    let mut items = read_index()?;
+    for item in &mut items {
+        if item.fingerprint.is_empty()
+            && let Ok(record) = load_record_raw(&item.id)
+        {
+            hydrate_summary_identity(item, &record);
+        }
+    }
+    Ok(items)
+}
+
 pub fn self_test_list() -> Result<Vec<SelfTestSummary>, SelfTestError> {
     let mut items = read_index()?;
-    let snapshot = items.clone();
+    let mut loaded: Vec<Option<SelfTestRecord>> = Vec::with_capacity(items.len());
     for item in &mut items {
-        let Ok(record) = load_record_raw(&item.id) else {
+        if let Ok(record) = load_record_raw(&item.id) {
+            let record = record_with_checks(record);
+            hydrate_summary_identity(item, &record);
+            loaded.push(Some(record));
+        } else {
+            loaded.push(None);
+        }
+    }
+    let snapshot = items.clone();
+    for (item, maybe_record) in items.iter_mut().zip(loaded) {
+        let Some(record) = maybe_record else {
             continue;
         };
-        let record = record_with_checks(record);
         let plan = review_plan_for(&record, None, &snapshot);
         let status = review::status_of(&plan);
         item.review_status = status.state;
         item.review_pending = status.pending;
         item.reviewer = record.review.reviewer.clone();
         item.reviewed_at = record.review.updated_at.clone();
-        item.vendor_boot_debug = record.artifacts.vendor_boot_debug.path.clone();
-        item.soc_vendor = record.fields.get("soc_vendor").cloned().unwrap_or_default();
-        item.soc_model = record.fields.get("soc_model").cloned().unwrap_or_default();
-        item.locked_baseline = record.locked_baseline;
-        item.evaluation_mode = record.evaluation_mode.clone();
     }
     Ok(items)
 }
@@ -797,14 +858,14 @@ pub fn self_test_review_plan(
     baseline_id: Option<String>,
 ) -> Result<review::ReviewPlan, SelfTestError> {
     let record = record_with_checks(load_record_raw(&id)?);
-    let index = read_index()?;
+    let index = read_hydrated_index()?;
     Ok(review_plan_for(&record, baseline_id.as_deref(), &index))
 }
 
 pub fn self_test_review_status(
     ids: Vec<String>,
 ) -> Result<Vec<review::ReviewStatusSummary>, SelfTestError> {
-    let index = read_index()?;
+    let index = read_hydrated_index()?;
     let mut out = Vec::new();
     for id in ids {
         let Ok(record) = load_record_raw(&id) else {
@@ -827,7 +888,7 @@ pub fn self_test_review_save(
 ) -> Result<SelfTestRecord, SelfTestError> {
     let mut record = record_with_checks(load_record_raw(&id)?);
     record.artifacts = review::normalize_artifacts(artifacts);
-    let index = read_index()?;
+    let index = read_hydrated_index()?;
     let plan = review_plan_for(&record, baseline_id.as_deref(), &index);
     let ledger = review::validate_and_build_ledger(
         &plan,
@@ -1439,6 +1500,79 @@ mod tests {
 
         current.baseline_id = "missing-record-id".into();
         assert!(baseline_for(&current, &index).is_none());
+    }
+
+    #[test]
+    fn auto_baseline_prioritizes_base_os_fingerprint_and_never_falls_back_to_other_models() {
+        let mut base_v06_debug = sample_record();
+        base_v06_debug.id = "rec-v06-debug".into();
+        base_v06_debug.model_code = "E6765GDL".into();
+        base_v06_debug.collected_at = "2026-11-25T10:00:00Z".into();
+        base_v06_debug
+            .fields
+            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+        base_v06_debug
+            .fields
+            .insert("build_type".into(), "userdebug".into());
+
+        let mut base_v06_user = sample_record();
+        base_v06_user.id = "rec-v06-user".into();
+        base_v06_user.model_code = "E6765GDL".into();
+        base_v06_user.collected_at = "2026-11-24T10:00:00Z".into();
+        base_v06_user
+            .fields
+            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+        base_v06_user
+            .fields
+            .insert("build_type".into(), "user".into());
+
+        let mut newer_locked = sample_record();
+        newer_locked.id = "rec-v07-locked".into();
+        newer_locked.model_code = "E6765GDL".into();
+        newer_locked.collected_at = "2026-12-01T10:00:00Z".into();
+        newer_locked.locked_baseline = true;
+        newer_locked
+            .fields
+            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V07:user/release-keys".into());
+
+        let mut other_model = sample_record();
+        other_model.id = "rec-other-model".into();
+        other_model.model_code = "E6751SM".into();
+        other_model.collected_at = "2026-12-02T10:00:00Z".into();
+        other_model.locked_baseline = true;
+        other_model
+            .fields
+            .insert("model".into(), "Other Phone".into());
+        other_model
+            .fields
+            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+
+        let mut current = sample_record();
+        current.id = "rec-v08-smr".into();
+        current.model_code = "E6765GDL".into();
+        current.collected_at = "2026-12-16T10:00:00Z".into();
+        current
+            .fields
+            .insert("base_os".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+
+        let index = vec![
+            summary_of(&other_model),
+            summary_of(&newer_locked),
+            summary_of(&base_v06_debug),
+            summary_of(&base_v06_user),
+            summary_of(&current),
+        ];
+
+        assert_eq!(
+            select_auto_baseline_id(&current, &index),
+            Some("rec-v06-user")
+        );
+
+        let mut isolated = sample_record();
+        isolated.id = "rec-isolated".into();
+        isolated.model_code = "BRAND_NEW_MODEL".into();
+        isolated.fields.insert("model".into(), "Brand New".into());
+        assert_eq!(select_auto_baseline_id(&isolated, &index), None);
     }
 
     #[test]
