@@ -1734,6 +1734,7 @@ export function SelfTestPage({
                       }),
                     )}
                     summaryProps={detail.cdd_props ?? {}}
+                    checks={detail.checks}
                     jumpProp={
                       gmsCddPropTarget?.recordId === detail.id
                         ? gmsCddPropTarget.prop

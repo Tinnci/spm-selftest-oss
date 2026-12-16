@@ -2711,6 +2711,15 @@ details[open] > summary > .selftest-disclosure-chevron {
   font-weight: 600;
   line-height: 1.5;
 }
+.selftest-cdd-mismatch-tag.is-error {
+  background: var(--danger-surface);
+  color: var(--danger-strong);
+}
+.selftest-cdd-mismatch-tag.is-muted {
+  background: var(--muted);
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
 
 .selftest-cdd-consistent-tag {
   display: inline-flex;

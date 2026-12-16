@@ -79,4 +79,77 @@ describe("CDD snapshot groups", () => {
     ).toContain("Y32_PRO");
     expect(screen.getByText("1 项不一致").closest("details")?.open).toBe(true);
   });
+
+  it("renders kernel EOL badge only for expired, expiring, or uncatalogued kernels", () => {
+    const baseProps = {
+      mode: "single" as const,
+      rows: [
+        {
+          key: "cdd.kernel.release",
+          left: "",
+          right: "5.15.185-android14-11-g1234",
+        },
+      ],
+      summaryProps: {
+        "cdd.kernel.release": "5.15.185-android14-11-g1234",
+      },
+      onCopy: () => {},
+    };
+
+    const { rerender } = render(
+      <CddProgressiveView
+        {...baseProps}
+        checks={[
+          {
+            level: "error",
+            code: "kernel_eol_expired",
+            params: { eol: "2026-06-30", days_overdue: "12" },
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("EOL 2026-06-30 · 已超期 12 天")).toBeTruthy();
+
+    rerender(
+      <CddProgressiveView
+        {...baseProps}
+        checks={[
+          {
+            level: "warn",
+            code: "kernel_eol_expiring",
+            params: { eol: "2027-01-31", remaining: "45" },
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("EOL 2027-01-31 · 剩 45 天")).toBeTruthy();
+
+    rerender(
+      <CddProgressiveView
+        {...baseProps}
+        checks={[
+          {
+            level: "pass",
+            code: "kernel_eol_valid",
+            params: { eol: "2028-07-01", remaining: "500" },
+          },
+        ]}
+      />,
+    );
+    expect(screen.queryByText(/EOL/)).toBeNull();
+
+    rerender(
+      <CddProgressiveView
+        {...baseProps}
+        checks={[
+          {
+            level: "pass",
+            code: "patch_ok",
+            params: {},
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByText("未收录 EOL")).toBeTruthy();
+  });
 });

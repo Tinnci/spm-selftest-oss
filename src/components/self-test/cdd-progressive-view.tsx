@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { CheckLevel } from "@/api/self_test";
+import type { CheckLevel, SelfTestCheck } from "@/api/self_test";
 import { Button } from "@/components/ui/button";
 import { HighlightText } from "@/components/ui/highlight-text";
 import {
@@ -48,6 +48,7 @@ export function CddProgressiveView({
   rightMissing = false,
   jumpProp,
   jumpLevel = "warn",
+  checks,
   frozenOnly,
   onToggleFrozenOnly,
   onCopy,
@@ -60,6 +61,7 @@ export function CddProgressiveView({
   rightMissing?: boolean;
   jumpProp?: string;
   jumpLevel?: CheckLevel;
+  checks?: SelfTestCheck[];
   frozenOnly?: boolean;
   onToggleFrozenOnly?: () => void;
   onCopy: (text: string) => void;
@@ -70,6 +72,37 @@ export function CddProgressiveView({
   const summaryCards = buildCddSummaryStrip(summaryProps, alertKeys);
   const partitionCheck = analyzePartitionConsistency(summaryProps);
   const effectiveFrozenOnly = Boolean(frozenOnly) && mode !== "diff";
+
+  const kernelEolBadge = (() => {
+    if (!checks || checks.length === 0) return null;
+    const expired = checks.find((c) => c.code === "kernel_eol_expired");
+    if (expired) {
+      return {
+        tone: "error" as const,
+        label: t("selftest.cddKernelEolExpired", {
+          eol: expired.params?.eol ?? "",
+          days: expired.params?.days_overdue ?? "",
+        }),
+      };
+    }
+    const expiring = checks.find((c) => c.code === "kernel_eol_expiring");
+    if (expiring) {
+      return {
+        tone: "warn" as const,
+        label: t("selftest.cddKernelEolExpiring", {
+          eol: expiring.params?.eol ?? "",
+          days: expiring.params?.remaining ?? "",
+        }),
+      };
+    }
+    if (checks.some((c) => c.code === "kernel_eol_valid")) {
+      return null;
+    }
+    return {
+      tone: "muted" as const,
+      label: t("selftest.cddKernelEolUnknown"),
+    };
+  })();
 
   const visibleRows = effectiveFrozenOnly
     ? rows.filter(
@@ -237,6 +270,16 @@ export function CddProgressiveView({
                       query={filterQuery}
                     />
                     {!rightMissing && mismatchTag}
+                    {!rightMissing &&
+                    row.key === "cdd.kernel.release" &&
+                    row.right &&
+                    kernelEolBadge ? (
+                      <span
+                        className={`selftest-cdd-mismatch-tag${kernelEolBadge.tone === "warn" ? "" : ` is-${kernelEolBadge.tone}`}`}
+                      >
+                        {kernelEolBadge.label}
+                      </span>
+                    ) : null}
                   </td>
                 )}
               </tr>
