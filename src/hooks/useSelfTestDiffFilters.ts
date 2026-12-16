@@ -1,4 +1,4 @@
-import { useDeferredValue, useMemo } from "react";
+import { useMemo } from "react";
 import type {
   SelfTestDiff,
   SelfTestRecord,
@@ -15,28 +15,13 @@ export function useSelfTestDiffFilters({
   records,
   detail,
   diff,
-  listFilter,
   diffFilter,
 }: {
   records: SelfTestSummary[];
   detail: SelfTestRecord | null;
   diff: SelfTestDiff | null;
-  listFilter: string;
   diffFilter: string;
 }) {
-  const deferredListFilter = useDeferredValue(listFilter);
-  const listTerm = deferredListFilter.trim().toLowerCase();
-
-  const filteredPackages = useMemo(
-    () => (detail ? filterStringList(detail.packages, listTerm) : []),
-    [detail, listTerm],
-  );
-
-  const filteredFeatures = useMemo(
-    () => (detail ? filterStringList(detail.features, listTerm) : []),
-    [detail, listTerm],
-  );
-
   const compareCandidates = useMemo(() => {
     const model = detail?.model_code || detail?.fields.model || "";
     return records
@@ -115,8 +100,6 @@ export function useSelfTestDiffFilters({
   );
 
   return {
-    filteredPackages,
-    filteredFeatures,
     compareCandidates,
     diffCounts,
     diffTotal,

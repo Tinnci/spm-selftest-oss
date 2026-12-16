@@ -49,7 +49,6 @@ import {
 } from "./api/shell";
 import { desktop, formatErrorMessage } from "./api/transport";
 import { t, type Language, type LanguagePreference } from "./i18n";
-import { compactPath } from "./selftest/flash-i18n";
 import { formatBackupImportMessage } from "./selftest/report";
 import type { Theme } from "./theme";
 import {
@@ -381,11 +380,7 @@ export function SettingsDialog({
                 <span>{t("settings.storage")}</span>
                 <div className="settings-path">
                   <code title={storage || undefined}>
-                    {loadingStorage
-                      ? "…"
-                      : storage
-                        ? compactPath(storage, 56)
-                        : "—"}
+                    {loadingStorage ? "…" : storage ? storage : "—"}
                   </code>
                   <Button
                     variant="outline"

@@ -1,4 +1,5 @@
-import { History, Info } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { ChevronRight, History, Info } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { HighlightText } from "@/components/ui/highlight-text";
 
@@ -42,6 +43,44 @@ export function LegacySectionNotice({
   );
 }
 
+export function DiffDisclosure({
+  className,
+  query,
+  title,
+  children,
+}: {
+  className: string;
+  query: string;
+  title: ReactNode;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const term = query.trim();
+  const [search, setSearch] = useState({ term, open: true });
+  if (search.term !== term) setSearch({ term, open: true });
+  const open = term ? search.open : expanded;
+  return (
+    <details className={className} open={open}>
+      <summary
+        className="selftest-diff-disclosure"
+        onClick={(event) => {
+          event.preventDefault();
+          if (term) setSearch({ term, open: !open });
+          else setExpanded(!open);
+        }}
+      >
+        <span>{title}</span>
+        <ChevronRight
+          className="selftest-disclosure-chevron"
+          size={16}
+          aria-hidden="true"
+        />
+      </summary>
+      {children}
+    </details>
+  );
+}
+
 export function NewlyTrackedDiffGroup({
   items,
   query,
@@ -53,20 +92,25 @@ export function NewlyTrackedDiffGroup({
   if (!items.length) return null;
   const uncapturedLabel = t("selftest.legacy.notInOlder");
   return (
-    <details className="selftest-newly-tracked">
-      <summary className="selftest-newly-tracked-summary">
-        <Info
-          size={14}
-          className="selftest-newly-tracked-icon"
-          aria-hidden="true"
-        />
-        <span className="selftest-legacy-badge">
-          {t("selftest.legacy.newlyTrackedBadge", { count: items.length })}
-        </span>
-        <span className="selftest-newly-tracked-caption">
-          {t("selftest.diffNewlyTrackedHint")}
-        </span>
-      </summary>
+    <DiffDisclosure
+      className="selftest-newly-tracked"
+      query={query}
+      title={
+        <>
+          <Info
+            size={14}
+            className="selftest-newly-tracked-icon"
+            aria-hidden="true"
+          />
+          <span className="selftest-legacy-badge">
+            {t("selftest.legacy.newlyTrackedBadge", { count: items.length })}
+          </span>
+          <span className="selftest-newly-tracked-caption">
+            {t("selftest.diffNewlyTrackedHint")}
+          </span>
+        </>
+      }
+    >
       <dl className="selftest-fields">
         {items.map((item) => (
           <div key={item.key} className="selftest-field-row">
@@ -99,6 +143,6 @@ export function NewlyTrackedDiffGroup({
           </div>
         ))}
       </dl>
-    </details>
+    </DiffDisclosure>
   );
 }

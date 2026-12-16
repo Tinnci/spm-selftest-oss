@@ -24,9 +24,16 @@ export function PathDisplay({
   const toast = useToast();
   useEffect(() => {
     const node = text.current;
-    if (!node || typeof ResizeObserver === "undefined") return;
+    const row = node?.parentElement;
+    if (!node || !row || typeof ResizeObserver === "undefined") return;
+    const siblings = Array.from(row.children).filter((child) => child !== node);
     const measure = () => {
-      const available = node.clientWidth;
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+      const available = siblings.reduce(
+        (remaining, child) =>
+          remaining - child.getBoundingClientRect().width - gap,
+        row.clientWidth,
+      );
       if (available <= 0) return;
       const context = document.createElement("canvas").getContext("2d");
       if (!context) return;
@@ -46,13 +53,14 @@ export function PathDisplay({
       setWidth(lo);
     };
     const observer = new ResizeObserver(measure);
-    observer.observe(node);
+    observer.observe(row);
+    siblings.forEach((child) => observer.observe(child));
     document.fonts?.addEventListener("loadingdone", measure);
     return () => {
       observer.disconnect();
       document.fonts?.removeEventListener("loadingdone", measure);
     };
-  }, [summary]);
+  }, [summary, label, reveal]);
   const fail = (err: unknown) => toast.error(formatErrorMessage(err));
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1 text-xs">
@@ -64,7 +72,7 @@ export function PathDisplay({
         aria-expanded={expanded}
         aria-label={t("fwPath.expand", { path })}
         onClick={() => setExpanded(!expanded)}
-        className={`min-w-0 flex-1 cursor-pointer text-left font-mono hover:underline ${expanded ? "select-text break-all" : "truncate"}`}
+        className={`min-w-0 flex-initial cursor-pointer text-left font-mono hover:underline ${expanded ? "select-text break-all" : "truncate"}`}
       >
         {expanded ? path : compactPath(summary, width)}
       </button>

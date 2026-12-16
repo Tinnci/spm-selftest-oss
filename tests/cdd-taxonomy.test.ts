@@ -15,6 +15,12 @@ describe("cdd-taxonomy", () => {
       "identity_channel",
     );
     expect(classifyCddDomain("ro.crypto.state")).toBe("security");
+    expect(classifyCddDomain("ro.vendor.build.version.security_patch")).toBe(
+      "security",
+    );
+    expect(classifyCddDomain("ro.vendor.build.version.base_os")).toBe(
+      "security",
+    );
     expect(classifyCddDomain("cdd.pkg.com.google.android.gms")).toBe(
       "gms_mainline",
     );
@@ -30,6 +36,7 @@ describe("cdd-taxonomy", () => {
       "ro.product.system.model": "Y32",
       "ro.product.vendor.model": "Y32_PRO",
     });
+    expect(res.comparedKeys.size).toBe(2);
     expect(res.mismatchKeys.has("ro.product.vendor.model")).toBe(true);
     expect(res.mismatchKeys.has("ro.product.system.model")).toBe(false);
     expect(res.expectedByKey["ro.product.vendor.model"]).toBe("Y32");

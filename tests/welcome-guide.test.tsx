@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WelcomeGuide } from "../src/components/welcome-guide";
 import App from "../src/App";
 import { setLanguage } from "../src/i18n";
 import { readPreferences } from "../src/preferences";
@@ -81,6 +82,74 @@ beforeEach(async () => {
 });
 
 describe("Welcome guide", () => {
+  it("distinguishes automatic checks from review and shows release-specific verification steps", async () => {
+    await setLanguage("zh-CN");
+    const user = userEvent.setup();
+    render(<WelcomeGuide onStart={vi.fn()} onOpenSettings={vi.fn()} />);
+    const values = (name: string) =>
+      Array.from(
+        screen
+          .getByRole("rowheader", { name })
+          .closest("tr")!
+          .querySelectorAll("td"),
+        (el) => el.dataset.rule,
+      );
+    expect(values("BaseOS")).toEqual(["empty", "empty", "match", "empty"]);
+    expect(values("FirstAPI")).toEqual([
+      "required",
+      "required",
+      "frozen",
+      "sdk",
+    ]);
+    expect(values("补丁日期不变")).toEqual([
+      "warn",
+      "exception",
+      "warn",
+      "warn",
+    ]);
+    expect(values("屏幕密度变化")).toEqual(["warn", "warn", "block", "warn"]);
+    expect(values("其他 CDD 冻结项变化")).toEqual([
+      "compare",
+      "compare",
+      "block",
+      "compare",
+    ]);
+    expect(values("系统特性增删")).toEqual([
+      "compare",
+      "compare",
+      "block",
+      "compare",
+    ]);
+    expect(values("软件包增删")).toEqual([
+      "compare",
+      "compare",
+      "warn",
+      "compare",
+    ]);
+    expect(values("Unisoc 交付物")).toEqual([
+      "required",
+      "required",
+      "optional",
+      "recommended",
+    ]);
+    for (const [code, text] of [
+      ["IR", "首次发布的 API"],
+      ["MR", "基线补丁是否仍有效"],
+      ["SMR", "基线系统指纹"],
+      ["LR", "不相等会阻断"],
+    ]) {
+      const button = screen.getByRole("button", { name: code });
+      await user.click(button);
+      expect(button.getAttribute("aria-pressed")).toBe("true");
+      const table = screen.getByRole("table");
+      expect(table.textContent).toContain(text);
+      expect(table.textContent).not.toContain("guide.");
+      expect(table.querySelectorAll(".guide-method")).toHaveLength(8);
+    }
+    await user.click(screen.getByRole("button", { name: "全部对比" }));
+    expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+  });
+
   it("opens the guide from rail or strip and persists dismissal", async () => {
     const { unmount } = render(<App />);
     const user = userEvent.setup();

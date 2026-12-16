@@ -606,26 +606,6 @@ export function LauncherLayoutPanel({
                         )}
                       </div>
                     </div>
-                    {selectedItem.component ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        aria-label={t("selftest.ctxCopyValue")}
-                        onClick={() =>
-                          void handleCopyValue(
-                            "component",
-                            selectedItem.component,
-                          )
-                        }
-                      >
-                        {copiedKey === "component" ? (
-                          <Check size={12} aria-hidden="true" />
-                        ) : (
-                          <Copy size={12} aria-hidden="true" />
-                        )}
-                      </Button>
-                    ) : null}
                   </div>
                   <dl className="selftest-launcher-kv">
                     <dt>{t("selftest.launcher.position")}</dt>
@@ -642,7 +622,7 @@ export function LauncherLayoutPanel({
                         <dd className="selftest-launcher-mono">
                           <button
                             type="button"
-                            className="selftest-kv-value"
+                            className="selftest-kv-value selftest-value-actions"
                             title={t("selftest.ctxCopyValue")}
                             onClick={() =>
                               void handleCopyValue(
@@ -651,7 +631,14 @@ export function LauncherLayoutPanel({
                               )
                             }
                           >
-                            {selectedItem.component || selectedItem.package}
+                            <span>
+                              {selectedItem.component || selectedItem.package}
+                            </span>
+                            {copiedKey === "component" ? (
+                              <Check size={12} aria-hidden="true" />
+                            ) : (
+                              <Copy size={12} aria-hidden="true" />
+                            )}
                           </button>
                         </dd>
                       </>
@@ -759,7 +746,7 @@ export function LauncherLayoutPanel({
                             </strong>
                             <span className="selftest-launcher-item-comp">
                               <HighlightText
-                                text={item.package || item.component}
+                                text={item.component || item.package}
                                 query={filter}
                               />
                             </span>

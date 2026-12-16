@@ -20,6 +20,7 @@ export type CddSummaryCard = {
 };
 
 export type CddPartitionCheck = {
+  comparedKeys: Set<string>;
   mismatchKeys: Set<string>;
   expectedByKey: Record<string, string>;
 };
@@ -134,6 +135,12 @@ export function classifyCddDomain(key: string): CddDomainId {
     return "partitions";
   }
   if (
+    key === "ro.vendor.build.version.base_os" ||
+    key.includes("security_patch")
+  ) {
+    return "security";
+  }
+  if (
     key.startsWith("ro.board.") ||
     key.startsWith("ro.vendor.api") ||
     key.startsWith("ro.product.first_api") ||
@@ -177,8 +184,6 @@ export function classifyCddDomain(key: string): CddDomainId {
     key.startsWith("ro.boot.") ||
     key.startsWith("ro.hardware.") ||
     key === "ro.build.version.base_os" ||
-    key === "ro.vendor.build.version.base_os" ||
-    key.includes("security_patch") ||
     key === "ro.build.type" ||
     key === "ro.build.tags" ||
     key === "ro.debuggable" ||
@@ -200,6 +205,7 @@ export function cddPropLabelKey(key: string): string | undefined {
 export function analyzePartitionConsistency(
   props: Record<string, string>,
 ): CddPartitionCheck {
+  const comparedKeys = new Set<string>();
   const mismatchKeys = new Set<string>();
   const expectedByKey: Record<string, string> = {};
   for (const field of ["brand", "model", "device", "name", "manufacturer"]) {
@@ -208,13 +214,15 @@ export function analyzePartitionConsistency(
     for (const prefix of PARTITION_PREFIXES) {
       const fullKey = `${prefix}${field}`;
       const val = props[fullKey]?.trim();
-      if (val && val !== primary) {
+      if (!val) continue;
+      comparedKeys.add(fullKey);
+      if (val !== primary) {
         mismatchKeys.add(fullKey);
         expectedByKey[fullKey] = primary;
       }
     }
   }
-  return { mismatchKeys, expectedByKey };
+  return { comparedKeys, mismatchKeys, expectedByKey };
 }
 
 export function buildCddSummaryStrip(

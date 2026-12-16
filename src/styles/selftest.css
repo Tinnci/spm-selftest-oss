@@ -1,3 +1,8 @@
+:where(:root, .dark, .selftest-root, .review-dialog) {
+  --selftest-control-fill: color-mix(in srgb, var(--primary) 10%, transparent);
+  --selftest-control-hover: color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
 :where(.selftest-root) {
   --mono:
     "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo,
@@ -795,14 +800,13 @@
 
 .selftest-record-top strong {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
   min-width: 0;
 }
 .selftest-record-top strong span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .selftest-meta-toggle {
@@ -858,6 +862,9 @@
     overflow: visible;
     padding-bottom: var(--selftest-panel-pad);
   }
+  .selftest-list-toolbar {
+    top: 0;
+  }
   .selftest-tabs {
     position: static;
     margin-top: 0;
@@ -897,6 +904,9 @@
   .selftest-detail {
     overflow: visible;
     padding-bottom: var(--selftest-panel-pad);
+  }
+  .selftest-list-toolbar {
+    top: 0;
   }
   .selftest-tabs {
     position: static;
@@ -962,11 +972,14 @@
   display: grid;
   gap: 2px;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.selftest-diff-controls > .cal-model-select {
+  flex: 1 1 260px;
+  min-width: 0;
+  max-width: 100%;
 }
 .selftest-diff-side strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 13px;
 }
 .selftest-diff-side.is-target strong {
@@ -996,12 +1009,13 @@
   padding: 4px 10px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: var(--muted-foreground);
   font-size: 12px;
   cursor: pointer;
 }
 .selftest-diff-scopes button:hover {
+  background: var(--selftest-control-hover);
   border-color: var(--brand-soft);
   color: var(--foreground);
 }
@@ -1011,7 +1025,7 @@
 }
 .selftest-diff-scopes button.is-active {
   border-color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 8%, transparent);
+  background: var(--selftest-control-hover);
   color: var(--brand);
 }
 .selftest-diff-scopes button.is-active span {
@@ -1141,12 +1155,18 @@
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: var(--card);
+  background: var(--selftest-control-fill);
   color: var(--muted-foreground);
   font-size: 12px;
   cursor: pointer;
 }
 
+.selftest-launcher-pill:hover,
+.selftest-launcher-child-chip:hover,
+.selftest-drm-fact-btn:hover,
+.selftest-pre-copy:hover {
+  background: var(--selftest-control-hover);
+}
 .selftest-launcher-pill.is-active {
   background: var(--secondary);
   color: var(--secondary-foreground);
@@ -1223,7 +1243,7 @@
   padding: 4px;
   border-radius: 10px;
   border: 1px solid var(--border);
-  background: var(--card);
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
   color: var(--card-foreground);
   font-size: 10px;
   min-width: 0;
@@ -1368,7 +1388,7 @@
   padding: 4px 8px;
   border-radius: 999px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--selftest-control-fill);
   color: var(--foreground);
   font-size: 11px;
   cursor: pointer;
@@ -1409,29 +1429,34 @@
   padding: 5px 8px;
   border: 0;
   border-radius: 6px;
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: var(--foreground);
   cursor: pointer;
 }
 
-.selftest-launcher-row strong {
+.selftest-launcher-row > * {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+@container detail (max-width: 560px) {
+  .selftest-launcher-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 3px 8px;
+  }
+  .selftest-launcher-item-comp {
+    grid-column: 1 / -1;
+  }
 }
 
 .selftest-launcher-row:hover,
 .selftest-launcher-row.is-selected {
-  background: var(--secondary);
+  background: var(--selftest-control-hover);
 }
 
 .selftest-launcher-item-pos,
 .selftest-launcher-item-comp {
   color: var(--muted-foreground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .selftest-meta-bar {
@@ -1488,23 +1513,38 @@
   color: inherit;
 }
 
+.selftest-field-row dd.selftest-kv {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.selftest-value-actions {
+  display: inline-flex;
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+  gap: 6px;
+}
+
 .selftest-mono-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  align-items: baseline;
   gap: 8px;
   width: 100%;
   padding: 2px 4px;
   border: 0;
   border-radius: 4px;
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
 }
-.selftest-mono-item:hover {
-  background: var(--muted);
+.selftest-mono-item:hover,
+.selftest-mono-item:focus-visible {
+  background: color-mix(in srgb, var(--accent), var(--primary) 10%);
+  color: var(--accent-foreground);
 }
 .selftest-mono-item-text {
   min-width: 0;
@@ -1512,7 +1552,7 @@
 }
 .selftest-mono-item-icon {
   flex: none;
-  opacity: 0;
+  opacity: 0.7;
   color: var(--muted-foreground);
   transition: opacity 120ms ease;
 }
@@ -1523,8 +1563,7 @@
   opacity: 1;
 }
 @media (hover: none) {
-  .selftest-mono-item-icon,
-  .selftest-pin-btn {
+  .selftest-mono-item-icon {
     opacity: 1;
   }
 }
@@ -1533,27 +1572,27 @@
 }
 
 .selftest-pre-wrap {
-  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+}
+.selftest-pre-wrap > pre {
+  min-width: 0;
+  overflow-x: auto;
 }
 .selftest-pre-copy {
-  position: absolute;
-  top: 6px;
-  right: 6px;
+  flex: none;
+  margin-top: 6px;
   display: grid;
   place-items: center;
   width: 24px;
   height: 24px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--surface);
-  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--primary) 12%, var(--card));
+  color: var(--primary);
   cursor: pointer;
-  opacity: 0.75;
-}
-.selftest-pre-copy:hover,
-.selftest-pre-copy.is-copied {
-  opacity: 1;
-  color: var(--foreground);
 }
 .selftest-pre-copy.is-copied {
   color: var(--ok);
@@ -1563,18 +1602,17 @@
   padding: 0 4px;
   border: 0;
   border-radius: 4px;
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: inherit;
   font: inherit;
   cursor: pointer;
 }
 .selftest-meta-chip:hover {
-  background: var(--muted);
+  background: var(--selftest-control-hover);
   color: var(--foreground);
 }
 
 .selftest-patch-pill {
-  margin-left: 6px;
   font-size: 11px;
 }
 
@@ -1593,37 +1631,31 @@
   height: 22px;
   border: 0;
   border-radius: 5px;
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: var(--muted-foreground);
   cursor: pointer;
-  opacity: 0;
   transition:
-    opacity 120ms ease,
     color 120ms ease,
     background 120ms ease;
 }
-.selftest-record-card:hover .selftest-pin-btn,
-.selftest-record-card:focus-within .selftest-pin-btn,
-.selftest-pin-btn:focus-visible,
-.selftest-pin-btn.is-pinned {
-  opacity: 1;
-}
 .selftest-pin-btn:hover {
-  background: var(--muted);
+  background: var(--selftest-control-hover);
   color: var(--foreground);
 }
 .selftest-pin-btn.is-pinned {
-  color: var(--accent);
+  color: var(--primary-foreground);
+  background: var(--primary);
 }
 
 .selftest-diff-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 .selftest-diff-toolbar > .selftest-search-input-wrap,
 .selftest-diff-toolbar > input {
-  flex: 1 1 auto;
+  flex: 1 1 180px;
   min-width: 0;
 }
 .selftest-diff-changed-only {
@@ -1684,13 +1716,13 @@
   height: 18px;
   border: 0;
   border-radius: 4px;
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: var(--muted-foreground);
   transform: translateY(-50%);
   cursor: pointer;
 }
 .selftest-search-clear:hover {
-  background: var(--muted);
+  background: var(--selftest-control-hover);
   color: var(--foreground);
 }
 
@@ -1726,14 +1758,14 @@
   padding: 2px 7px;
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
   border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: var(--selftest-control-fill);
   color: var(--foreground);
   font-size: 11px;
   line-height: 1.3;
   cursor: pointer;
 }
 .selftest-filter-pill:hover {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--selftest-control-hover);
 }
 
 .selftest-list-tools {
@@ -1775,7 +1807,7 @@
   padding: 2px 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--surface);
+  background: var(--selftest-control-fill);
   color: var(--foreground);
   font-size: 11px;
   font-weight: 500;
@@ -1783,7 +1815,7 @@
   cursor: pointer;
 }
 .selftest-verdict-pill:hover {
-  background: var(--muted);
+  background: var(--selftest-control-hover);
 }
 .selftest-verdict-pill.is-pass {
   background: color-mix(in srgb, var(--ok) 12%, transparent);
@@ -1796,40 +1828,82 @@
   border-color: var(--danger-border);
 }
 
-.selftest-baseline-pill {
-  display: inline-flex;
+.selftest-baseline-trigger {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 4px;
-  max-width: 280px;
-  padding: 2px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface);
-  color: var(--foreground);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 11px;
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--line));
+  border-radius: 8px;
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
   cursor: pointer;
 }
-.selftest-baseline-pill:hover:not(:disabled) {
-  background: var(--muted);
+.selftest-baseline-trigger:is(:hover, [aria-expanded="true"]):not(:disabled) {
+  background: color-mix(in srgb, var(--secondary), var(--primary) 10%);
+  border-color: var(--primary);
 }
-.selftest-baseline-pill:disabled {
-  opacity: 0.6;
+.selftest-baseline-trigger:disabled {
+  background: var(--muted);
+  border-color: var(--line);
+  color: var(--muted-foreground);
   cursor: not-allowed;
 }
-.selftest-baseline-pill.is-empty {
-  color: var(--muted-foreground);
+.selftest-baseline-trigger.is-empty {
+  display: inline-flex;
+  gap: 4px;
+  width: auto;
+  padding: 2px 8px;
+  font-size: 11px;
 }
-.selftest-baseline-pill-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.selftest-baseline-label {
+  font-weight: 500;
+}
+.selftest-baseline-name {
+  color: var(--foreground);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.selftest-baseline-trigger time {
+  font-variant-numeric: tabular-nums;
+}
+@container detail (max-width: 480px) {
+  .selftest-baseline-trigger {
+    grid-template-columns: 1fr auto auto;
+    gap: 3px 8px;
+  }
+  .selftest-baseline-trigger .selftest-baseline-name {
+    grid-area: 2 / 1 / auto / -1;
+  }
 }
 .selftest-baseline-menu {
-  max-height: 280px;
-  max-width: 340px;
-  overflow-y: auto;
+  min-width: min(320px, var(--available-width));
+  max-width: min(520px, var(--available-width));
+  max-height: min(400px, var(--available-height));
+}
+.selftest-baseline-option {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.selftest-baseline-icons {
+  display: flex;
+  flex: 0 0 36px;
+  justify-content: flex-end;
+  gap: 6px;
+  color: var(--primary);
+}
+.selftest-baseline-meta {
+  font-size: 11.5px;
+  color: var(--muted-foreground);
 }
 
 .selftest-submit-actions {
@@ -1838,6 +1912,14 @@
   gap: 6px;
 }
 
+button.selftest-kv-value {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: var(--selftest-control-fill);
+}
+button.selftest-kv-value:hover {
+  background: var(--selftest-control-hover);
+}
 .selftest-kv-value {
   color: inherit;
   font: inherit;
@@ -1953,6 +2035,8 @@
 
 .selftest-launcher-overlay-row {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1966,13 +2050,11 @@
 .selftest-launcher-overlay-row dt {
   color: var(--muted-foreground);
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .selftest-launcher-overlay-row dd {
   margin: 0;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2095,17 +2177,37 @@
   background: color-mix(in srgb, var(--info) 5%, var(--card));
 }
 
-.selftest-newly-tracked-summary {
+.selftest-diff-disclosure {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
   list-style: none;
+  background: var(--selftest-control-fill);
 }
-
-.selftest-newly-tracked-summary::-webkit-details-marker {
+.selftest-diff-disclosure:hover {
+  background: var(--selftest-control-hover);
+}
+.selftest-diff-disclosure > span {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.selftest-diff-disclosure::-webkit-details-marker {
   display: none;
+}
+.selftest-diff-same[open] > summary,
+.selftest-list-pane + .selftest-list-pane {
+  margin-block: 6px;
+}
+.selftest-list-pane:not([role]) > .selftest-list-toolbar {
+  justify-content: flex-end;
 }
 
 .selftest-newly-tracked-icon {
@@ -2154,31 +2256,14 @@
 }
 
 .selftest-drm-fact-btn {
-  padding: 0;
+  padding: 1px;
+  border-radius: 999px;
   border: 0;
-  background: transparent;
+  background: var(--selftest-control-fill);
   cursor: pointer;
 }
 .selftest-drm-fact-btn:hover [data-slot="badge"] {
   background: var(--muted);
-}
-
-.selftest-newly-tracked {
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface);
-}
-.selftest-newly-tracked > summary {
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-.selftest-newly-tracked > .quiet {
-  margin: 8px 0;
-  font-size: 12px;
 }
 
 .selftest-cdd-tag {
@@ -2194,15 +2279,15 @@
 }
 
 .selftest-cdd-tag.is-error {
-  border-color: color-mix(in srgb, var(--danger) 48%, transparent);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
+  border-color: color-mix(in srgb, var(--destructive) 48%, transparent);
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
+  color: var(--destructive);
 }
 
 .selftest-cdd-tag.is-warn {
-  border-color: color-mix(in srgb, var(--warn) 48%, transparent);
-  background: color-mix(in srgb, var(--warn) 12%, transparent);
-  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warning) 48%, transparent);
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--warning);
 }
 
 .selftest-cdd-tag.is-pass {
@@ -2235,15 +2320,23 @@
 }
 
 .selftest-cdd-prop-btn {
+  max-width: 100%;
+  flex-wrap: wrap;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 0;
+  padding: 3px 6px;
   border: 0;
-  background: transparent;
-  color: inherit;
+  border-radius: 5px;
+  background: var(--selftest-control-fill);
+  color: var(--accent-foreground);
   text-align: left;
   cursor: pointer;
+}
+
+.selftest-cdd-prop-btn:hover,
+.selftest-cdd-prop-btn:focus-visible {
+  background: color-mix(in srgb, var(--accent), var(--primary) 10%);
 }
 
 .selftest-cdd-prop-name {
@@ -2268,13 +2361,13 @@
 }
 
 .selftest-cdd-kind.is-added {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
+  background: color-mix(in srgb, var(--destructive) 14%, transparent);
+  color: var(--destructive);
 }
 
 .selftest-cdd-kind.is-removed {
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
 }
 
 .selftest-cdd-kind.is-changed {
@@ -2283,11 +2376,11 @@
 }
 
 .selftest-cdd-diff-table tr.is-cdd-critical {
-  background: color-mix(in srgb, var(--danger) 6%, transparent);
+  background: color-mix(in srgb, var(--destructive) 6%, transparent);
 }
 
 .selftest-cdd-diff-table tr.is-cdd-frozen {
-  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  background: color-mix(in srgb, var(--warning) 7%, transparent);
 }
 
 .selftest-diff-scopes button span.is-cdd-uncompared {
@@ -2296,8 +2389,8 @@
   gap: 4px;
   padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
   font-size: 11px;
   font-weight: 600;
 }
@@ -2307,7 +2400,7 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--warn);
+  background: var(--warning);
 }
 
 .selftest-cdd-coverage-strip {
@@ -2317,9 +2410,9 @@
   justify-content: space-between;
   gap: 10px 14px;
   padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--warn) 34%, var(--line));
+  border: 1px solid color-mix(in srgb, var(--warning) 34%, var(--line));
   border-radius: 10px;
-  background: color-mix(in srgb, var(--warn) 8%, var(--card));
+  background: color-mix(in srgb, var(--warning) 8%, var(--card));
 }
 
 .selftest-cdd-coverage-sides {
@@ -2379,8 +2472,8 @@
   flex: none;
   padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.5;
@@ -2392,24 +2485,7 @@
   font-style: italic;
 }
 
-.selftest-check-row.is-navigable {
-  position: relative;
-  cursor: pointer;
-  border-radius: 6px;
-  transition: background-color 140ms ease;
-}
-
-.selftest-check-row.is-navigable:hover {
-  background: color-mix(in srgb, var(--accent) 55%, transparent);
-}
-
-.selftest-check-row.is-navigable .selftest-check-jump-btn::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-}
-
-.selftest-check-row.is-navigable:hover .selftest-check-jump-btn svg {
+.selftest-check-jump-btn:is(:hover, :focus-visible) svg {
   transform: translate(1px, -1px);
 }
 
@@ -2419,7 +2495,6 @@
 
 .selftest-jump-return-btn {
   margin-left: auto;
-  color: var(--info);
 }
 
 .is-jump-highlight {
@@ -2430,13 +2505,13 @@
 }
 
 .is-jump-highlight.is-error {
-  outline-color: color-mix(in srgb, var(--danger) 75%, transparent);
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  outline-color: color-mix(in srgb, var(--destructive) 75%, transparent);
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
 }
 
 .is-jump-highlight.is-warn {
-  outline-color: color-mix(in srgb, var(--warn) 78%, transparent);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  outline-color: color-mix(in srgb, var(--warning) 78%, transparent);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
 }
 
 @keyframes selftest-jump-pulse {
@@ -2451,23 +2526,64 @@
   }
 }
 
-.selftest-gms-cdd-details {
-  margin-top: 12px;
-  padding: 8px 10px;
+.selftest-gms-cdd-details,
+.selftest-cdd-groups {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--card);
+  overflow: hidden;
 }
 
-.selftest-gms-cdd-summary {
+.selftest-gms-cdd-details {
+  margin-top: 12px;
+}
+
+.selftest-gms-cdd-details > .selftest-cdd-progressive {
+  padding: 12px;
+}
+
+.selftest-gms-cdd-summary,
+.selftest-cdd-group-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 9px 12px;
   cursor: pointer;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--foreground);
+  list-style: none;
+  font-size: 13px;
+  color: var(--muted-foreground);
+  background: var(--muted);
 }
 
-.selftest-gms-cdd-details[open] .selftest-gms-cdd-summary {
-  margin-bottom: 8px;
+.selftest-gms-cdd-summary::-webkit-details-marker,
+.selftest-cdd-group-summary::-webkit-details-marker {
+  display: none;
+}
+
+.selftest-gms-cdd-summary:focus-visible,
+.selftest-cdd-group-summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.selftest-disclosure-chevron {
+  color: var(--primary);
+  flex: none;
+  transition: transform 150ms ease;
+}
+
+details[open] > :is(.selftest-gms-cdd-summary, .selftest-cdd-group-summary) {
+  background: var(--accent);
+  border-bottom: 1px solid var(--line);
+}
+
+details > :is(.selftest-gms-cdd-summary, .selftest-cdd-group-summary):hover {
+  background: color-mix(in srgb, var(--accent), var(--primary) 10%);
+}
+
+details[open] > summary > .selftest-disclosure-chevron {
+  transform: rotate(90deg);
 }
 
 .selftest-cdd-progressive {
@@ -2493,8 +2609,8 @@
 }
 
 .selftest-cdd-summary-card.is-alert {
-  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
-  background: color-mix(in srgb, var(--danger) 5%, var(--card));
+  border-color: color-mix(in srgb, var(--destructive) 40%, var(--line));
+  background: color-mix(in srgb, var(--destructive) 5%, var(--card));
 }
 
 .selftest-cdd-summary-label {
@@ -2518,13 +2634,13 @@
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--danger);
+  background: var(--destructive);
   flex: none;
 }
 
 .selftest-cdd-frozen-card {
-  border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--line));
-  border-left: 3px solid var(--danger);
+  border: 1px solid color-mix(in srgb, var(--destructive) 36%, var(--line));
+  border-left: 3px solid var(--destructive);
   border-radius: 10px;
   background: var(--card);
   overflow: hidden;
@@ -2535,45 +2651,38 @@
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
-  background: color-mix(in srgb, var(--danger) 8%, var(--card));
+  background: color-mix(in srgb, var(--destructive) 8%, var(--card));
   color: var(--danger-strong);
   font-size: 12.5px;
 }
 
-.selftest-cdd-group {
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--card);
-  overflow: hidden;
+.selftest-cdd-group + .selftest-cdd-group {
+  border-top: 1px solid var(--line);
 }
 
-.selftest-cdd-group.is-mismatch {
-  border-color: color-mix(in srgb, var(--warn) 44%, var(--line));
-}
-
-.selftest-cdd-group-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  cursor: pointer;
-  font-size: 12.5px;
-}
-
-.selftest-cdd-group[open] > .selftest-cdd-group-summary {
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--muted) 45%, transparent);
+.selftest-cdd-group.is-mismatch > summary {
+  box-shadow: inset 3px 0 var(--warning-fill);
 }
 
 .selftest-cdd-group-title {
+  flex: 1;
   font-weight: 600;
   color: var(--foreground);
+  overflow-wrap: anywhere;
 }
 
 .selftest-cdd-group-count {
-  font-size: 11.5px;
-  color: var(--muted-foreground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.selftest-cdd-diff-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.selftest-cdd-diff-table thead th:first-child,
+.selftest-cdd-diff-table tbody th {
+  width: 40%;
 }
 
 .selftest-cdd-prop-stack {
@@ -2595,7 +2704,7 @@
   margin-left: 6px;
   padding: 0 6px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
   color: var(--warning-strong);
   font-size: 10.5px;
   font-weight: 600;
@@ -2615,7 +2724,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .selftest-check-row.is-navigable,
+  .selftest-disclosure-chevron,
   .selftest-check-jump-btn svg,
   .is-jump-highlight {
     animation: none;

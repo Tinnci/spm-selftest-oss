@@ -14,8 +14,10 @@ import { SearchInput } from "@/components/ui/search-input";
 import { Spinner } from "@/components/ui/spinner";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
 import { formatIsoTimestamp } from "@/selftest/date";
+import { MonoList } from "./filterable-mono-list";
 import { CddProgressiveView } from "./cdd-progressive-view";
 import {
+  DiffDisclosure,
   LegacySectionNotice,
   NewlyTrackedDiffGroup,
   type NewlyTrackedRow,
@@ -31,47 +33,6 @@ type DiffCounts = {
   features: number;
   drm: number;
 };
-
-function DiffMonoList({
-  items,
-  query,
-  onCopy,
-  tone,
-  prefix = "",
-  keyPrefix = "",
-}: {
-  items: string[];
-  query: string;
-  onCopy: (text: string) => void;
-  tone?: "add" | "del";
-  prefix?: string;
-  keyPrefix?: string;
-}) {
-  const itemClass =
-    tone === "add"
-      ? "selftest-diff-add"
-      : tone === "del"
-        ? "selftest-diff-del"
-        : undefined;
-  return (
-    <ul className="selftest-mono-list">
-      {items.map((item) => (
-        <li key={`${keyPrefix}${item}`} className={itemClass}>
-          <button
-            type="button"
-            className="selftest-mono-item"
-            onClick={() => onCopy(item)}
-          >
-            <span>
-              {prefix}
-              <HighlightText text={item} query={query} />
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 export function DiffPanel({
   detail,
@@ -186,17 +147,20 @@ export function DiffPanel({
     const timer = window.setTimeout(() => onClearJumpTarget(), 2400);
     return () => window.clearTimeout(timer);
   }, [activeJump, frozenOnly, onClearJumpTarget]);
-  const visibleKeyFields = diff
-    ? changedOnly
-      ? diff.key_fields.filter((f) => f.left !== f.right)
-      : diff.key_fields
-    : [];
   const showFields = diffScope === "all" || diffScope === "fields";
   const showCdd = diffScope === "all" || diffScope === "cdd";
   const showDrm = diffScope === "all" || diffScope === "drm";
   const showPackages = diffScope === "all" || diffScope === "packages";
   const showFeatures = diffScope === "all" || diffScope === "features";
   const diffTerm = diffFilter.trim().toLowerCase();
+  const visibleKeyFields = (diff?.key_fields ?? []).filter((field) => {
+    if (changedOnly && field.left === field.right) return false;
+    if (!diffTerm) return true;
+    const label = t(`selftest.field.${field.key}`, { defaultValue: field.key });
+    return `${label} ${field.key} ${field.left} ${field.right}`
+      .toLowerCase()
+      .includes(diffTerm);
+  });
   const shownOverlayDiffs = (diff?.launcher_overlay_diffs ?? []).filter((c) =>
     !diffTerm
       ? true
@@ -217,22 +181,15 @@ export function DiffPanel({
         ? t("selftest.legacy.cddDescLeft")
         : t("selftest.legacy.cddDescRight");
   const rawReadonlyCddProps = cddUnavailable
-    ? (diff?.cdd_readonly_props?.length
-        ? diff.cdd_readonly_props
-        : cddLeftMissing && !cddRightMissing
-          ? Object.entries(detail.cdd_props ?? {}).map(([key, right]) => ({
-              key,
-              left: "",
-              right,
-            }))
-          : []
-      )
-        .slice()
-        .sort((a, b) => {
-          const aCrit = isFrozenCddProp(a.key) ? 0 : 1;
-          const bCrit = isFrozenCddProp(b.key) ? 0 : 1;
-          return aCrit - bCrit || a.key.localeCompare(b.key);
-        })
+    ? diff?.cdd_readonly_props?.length
+      ? diff.cdd_readonly_props
+      : cddLeftMissing && !cddRightMissing
+        ? Object.entries(detail.cdd_props ?? {}).map(([key, right]) => ({
+            key,
+            left: "",
+            right,
+          }))
+        : []
     : [];
   const shownReadonlyCddProps = rawReadonlyCddProps.filter((c) => {
     if (!diffTerm) return true;
@@ -284,7 +241,7 @@ export function DiffPanel({
         {diffScope === "all" && rawReadonlyCddProps.length > 0 ? (
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => setDiffScope("cdd")}
           >
@@ -313,7 +270,7 @@ export function DiffPanel({
         {cddCoverageStrip}
         {rawReadonlyCddProps.length > 0 ? (
           <CddProgressiveView
-            recordKey={`${detail.id}:${compareId}:readonly`}
+            key={`${detail.id}:${compareId}:readonly`}
             mode="readonly"
             rows={shownReadonlyCddProps}
             summaryProps={readonlySummaryProps}
@@ -361,9 +318,18 @@ export function DiffPanel({
       right: c.right,
     })),
   ];
-  const hasScopeChanges =
+  const showSamePackages =
+    !changedOnly && showPackages && shownPkgsSame.length > 0;
+  const showSameFeatures =
+    !changedOnly && showFeatures && shownFeatsSame.length > 0;
+  const hasScopeRows =
+    showSamePackages ||
+    showSameFeatures ||
     (showFields &&
-      (shownFieldChanges.length > 0 || shownOverlayDiffs.length > 0)) ||
+      (visibleKeyFields.length > 0 ||
+        newlyTrackedRows.length > 0 ||
+        shownFieldChanges.length > 0 ||
+        shownOverlayDiffs.length > 0)) ||
     (showCdd && shownCddPropDiffs.length > 0) ||
     (showDrm && (shownDrmAdded.length > 0 || shownDrmRemoved.length > 0)) ||
     (showPackages &&
@@ -384,11 +350,21 @@ export function DiffPanel({
           <span className="selftest-diff-role">
             {t("selftest.diffCompareRef")}
           </span>
-          <strong>{baselineRecord?.name || t("selftest.compareNone")}</strong>
+          <strong>
+            {baselineRecord?.name ||
+              baselineRecord?.model_code ||
+              baselineRecord?.model ||
+              t("selftest.compareNone")}
+          </strong>
           {baselineRecord ? (
             <span className="quiet">
-              {baselineRecord.build} ·{" "}
-              {baselineRecord.collected_at.slice(0, 10)}
+              {[
+                baselineRecord.ota_version,
+                baselineRecord.build,
+                baselineRecord.collected_at.slice(0, 10),
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           ) : null}
         </div>
@@ -397,7 +373,13 @@ export function DiffPanel({
           <span className="selftest-diff-role">{t("selftest.diffTarget")}</span>
           <strong>{detail.name || detail.fields.build}</strong>
           <span className="quiet">
-            {detail.fields.build} · {detail.collected_at.slice(0, 10)}
+            {[
+              detail.ota_version,
+              detail.fields.build,
+              detail.collected_at.slice(0, 10),
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </span>
         </div>
       </div>
@@ -538,7 +520,7 @@ export function DiffPanel({
             {activeJump && onReturnToChecks ? (
               <Button
                 type="button"
-                variant="ghost"
+                variant="secondary"
                 size="sm"
                 className="selftest-jump-return-btn"
                 onClick={onReturnToChecks}
@@ -549,15 +531,17 @@ export function DiffPanel({
             ) : null}
           </div>
 
-          {!hasScopeChanges ? (
+          {!hasScopeRows ? (
             diffScope === "cdd" && cddUnavailable ? (
               cddReadonlySection
             ) : (
               <>
                 <p className="quiet">
-                  {diffTotal === 0
-                    ? t("selftest.diffEmpty")
-                    : t("selftest.diffScopeEmpty")}
+                  {diffTerm
+                    ? t("selftest.diffNoMatches")
+                    : diffTotal === 0
+                      ? t("selftest.diffEmpty")
+                      : t("selftest.diffScopeEmpty")}
                 </p>
                 {showCdd && cddUnavailable ? cddCoverageStrip : null}
               </>
@@ -595,13 +579,24 @@ export function DiffPanel({
                                 .join(" ")}
                             >
                               <th scope="row">
-                                {t(`selftest.field.${field.key}`, {
-                                  defaultValue: field.key,
-                                })}
+                                <HighlightText
+                                  text={t(`selftest.field.${field.key}`, {
+                                    defaultValue: field.key,
+                                  })}
+                                  query={diffFilter}
+                                />
                               </th>
-                              <td>{field.left || "-"}</td>
+                              <td>
+                                <HighlightText
+                                  text={field.left || "-"}
+                                  query={diffFilter}
+                                />
+                              </td>
                               <td className={changed ? "is-after" : ""}>
-                                {field.right || "-"}
+                                <HighlightText
+                                  text={field.right || "-"}
+                                  query={diffFilter}
+                                />
                               </td>
                             </tr>
                           );
@@ -675,7 +670,7 @@ export function DiffPanel({
                     })}
                   </h4>
                   <CddProgressiveView
-                    recordKey={`${detail.id}:${compareId}:diff`}
+                    key={`${detail.id}:${compareId}:diff`}
                     mode="diff"
                     rows={shownCddPropDiffs}
                     summaryProps={detail.cdd_props ?? {}}
@@ -735,34 +730,20 @@ export function DiffPanel({
                       removed: shownDrmRemoved.length,
                     })}
                   </h4>
-                  <ul className="selftest-mono-list">
-                    {shownDrmAdded.map((x) => (
-                      <li key={`da-${x}`} className="selftest-diff-add">
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(x)}
-                        >
-                          <span>
-                            + <HighlightText text={x} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                    {shownDrmRemoved.map((x) => (
-                      <li key={`dr-${x}`} className="selftest-diff-del">
-                        <button
-                          type="button"
-                          className="selftest-mono-item"
-                          onClick={() => void copyWithToast(x)}
-                        >
-                          <span>
-                            - <HighlightText text={x} query={diffFilter} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  {shownDrmAdded.length > 0 && (
+                    <MonoList
+                      items={shownDrmAdded}
+                      query={diffFilter}
+                      tone="add"
+                    />
+                  )}
+                  {shownDrmRemoved.length > 0 && (
+                    <MonoList
+                      items={shownDrmRemoved}
+                      query={diffFilter}
+                      tone="del"
+                    />
+                  )}
                 </div>
               ) : null}
 
@@ -781,12 +762,10 @@ export function DiffPanel({
                       count: shownPkgsAdded.length,
                     })}
                   </h4>
-                  <DiffMonoList
+                  <MonoList
                     items={shownPkgsAdded}
                     query={diffFilter}
-                    onCopy={(text) => void copyWithToast(text)}
                     tone="add"
-                    prefix="+ "
                   />
                 </div>
               ) : null}
@@ -806,12 +785,10 @@ export function DiffPanel({
                       count: shownPkgsRemoved.length,
                     })}
                   </h4>
-                  <DiffMonoList
+                  <MonoList
                     items={shownPkgsRemoved}
                     query={diffFilter}
-                    onCopy={(text) => void copyWithToast(text)}
                     tone="del"
-                    prefix="- "
                   />
                 </div>
               ) : null}
@@ -831,12 +808,10 @@ export function DiffPanel({
                       count: shownFeatsAdded.length,
                     })}
                   </h4>
-                  <DiffMonoList
+                  <MonoList
                     items={shownFeatsAdded}
                     query={diffFilter}
-                    onCopy={(text) => void copyWithToast(text)}
                     tone="add"
-                    prefix="+ "
                   />
                 </div>
               ) : null}
@@ -856,53 +831,44 @@ export function DiffPanel({
                       count: shownFeatsRemoved.length,
                     })}
                   </h4>
-                  <DiffMonoList
+                  <MonoList
                     items={shownFeatsRemoved}
                     query={diffFilter}
-                    onCopy={(text) => void copyWithToast(text)}
                     tone="del"
-                    prefix="- "
                   />
                 </div>
               ) : null}
 
-              {!changedOnly &&
-              (diffScope === "all" || diffScope === "packages") &&
-              shownPkgsSame.length ? (
-                <details className="selftest-diff-same">
-                  <summary>
-                    {t("selftest.diffUnchangedPkgs", {
-                      count: shownPkgsSame.length,
-                    })}
-                  </summary>
-                  <DiffMonoList
-                    items={shownPkgsSame}
-                    query={diffFilter}
-                    onCopy={(text) => void copyWithToast(text)}
-                  />
-                </details>
+              {showSamePackages ? (
+                <DiffDisclosure
+                  key={`${detail.id}:${compareId}:Pkgs`}
+                  query={diffFilter}
+                  className="selftest-diff-same"
+                  title={t("selftest.diffUnchangedPkgs", {
+                    count: shownPkgsSame.length,
+                  })}
+                >
+                  <MonoList items={shownPkgsSame} query={diffFilter} />
+                </DiffDisclosure>
               ) : null}
 
-              {!changedOnly &&
-              (diffScope === "all" || diffScope === "features") &&
-              shownFeatsSame.length ? (
-                <details className="selftest-diff-same">
-                  <summary>
-                    {t("selftest.diffUnchangedFeats", {
-                      count: shownFeatsSame.length,
-                    })}
-                  </summary>
-                  <DiffMonoList
-                    items={shownFeatsSame}
-                    query={diffFilter}
-                    onCopy={(text) => void copyWithToast(text)}
-                  />
-                </details>
+              {showSameFeatures ? (
+                <DiffDisclosure
+                  key={`${detail.id}:${compareId}:Feats`}
+                  query={diffFilter}
+                  className="selftest-diff-same"
+                  title={t("selftest.diffUnchangedFeats", {
+                    count: shownFeatsSame.length,
+                  })}
+                >
+                  <MonoList items={shownFeatsSame} query={diffFilter} />
+                </DiffDisclosure>
               ) : null}
             </div>
           )}
           {showFields && newlyTrackedRows.length ? (
             <NewlyTrackedDiffGroup
+              key={`${detail.id}:${compareId}`}
               items={newlyTrackedRows}
               query={diffFilter}
             />

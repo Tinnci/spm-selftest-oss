@@ -8,7 +8,6 @@ import {
 } from "@/api/flash";
 import { formatErrorMessage } from "@/api/transport";
 import { t } from "@/i18n";
-import { compactPath } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -130,10 +129,10 @@ export function DownloaderSettingsPanel({ disabled }: { disabled?: boolean }) {
         </div>
         {overview?.resolvedPython && (
           <p
-            className="min-w-0 truncate font-mono text-[11px] text-muted-foreground"
+            className="min-w-0 wrap-anywhere font-mono text-[11px] text-muted-foreground"
             title={overview.resolvedPython}
           >
-            {compactPath(overview.resolvedPython, 56)}
+            {overview.resolvedPython}
           </p>
         )}
       </div>

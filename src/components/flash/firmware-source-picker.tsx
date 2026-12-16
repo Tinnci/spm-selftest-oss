@@ -22,7 +22,6 @@ import { Progress } from "@/components/ui/progress";
 import { locale, t } from "@/i18n";
 import { formatRelativeTime } from "@/selftest/date";
 import {
-  compactPath,
   formatBytes,
   formatDownloadPhase,
   formatTransferStats,
@@ -103,16 +102,19 @@ export function FirmwareSourcePicker({
       ? cachedMatch.download
       : null;
   const primaryMatch = matchedExtracted ?? matchedDownload;
-  const shownCachedEntries = cachedEntries.slice(0, 5);
+  const [allCached, setAllCached] = useState(false);
+  const shownCachedEntries = allCached
+    ? cachedEntries
+    : cachedEntries.slice(0, 5);
   const cachedPathSet = new Set(
-    shownCachedEntries.flatMap((entry) => [
+    cachedEntries.flatMap((entry) => [
       entry.payloadPath.trim().toLowerCase(),
       entry.sourcePath.trim().toLowerCase(),
     ]),
   );
-  const visibleRecentPaths = recentPaths
-    .filter((recent) => !cachedPathSet.has(recent.trim().toLowerCase()))
-    .slice(0, 3);
+  const visibleRecentPaths = recentPaths.filter(
+    (recent) => !cachedPathSet.has(recent.trim().toLowerCase()),
+  );
 
   return (
     <div className="grid gap-2">
@@ -318,10 +320,10 @@ export function FirmwareSourcePicker({
           <div className="grid gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2.5 text-xs">
             <p className="font-medium">{t("directFlash.trustFolder.title")}</p>
             <code
-              className="min-w-0 max-w-full truncate rounded bg-muted px-2 py-1 font-mono"
+              className="min-w-0 max-w-full wrap-anywhere rounded bg-muted px-2 py-1 font-mono"
               title={remoteRoute.suggestedRoot}
             >
-              {compactPath(remoteRoute.suggestedRoot, 64)}
+              {remoteRoute.suggestedRoot}
             </code>
             <p className="text-muted-foreground">
               {t("directFlash.trustFolder.body")}
@@ -545,12 +547,12 @@ export function FirmwareSourcePicker({
               key={recent}
               variant="ghost"
               size="sm"
-              className="h-6 max-w-64 truncate px-2 text-xs"
+              className="h-auto max-w-full px-2 py-1 text-left text-xs whitespace-normal wrap-anywhere"
               disabled={busy}
               title={recent}
               onClick={() => onSelectRecent(recent)}
             >
-              {compactPath(recent, 36)}
+              {recent}
             </Button>
           ))}
         </div>
@@ -560,26 +562,43 @@ export function FirmwareSourcePicker({
           <span className="text-muted-foreground">
             {t("directFlash.cachedSection")}:
           </span>
+          {cachedEntries.length > 5 && (
+            <Button
+              variant="secondary"
+              size="xs"
+              aria-expanded={allCached}
+              onClick={() => setAllCached((v) => !v)}
+            >
+              {allCached
+                ? t("selftest.list.collapse")
+                : t("selftest.list.showAll") +
+                  " (" +
+                  cachedEntries.length +
+                  ")"}
+            </Button>
+          )}
           {shownCachedEntries.map((entry) => (
-            <div key={entry.key} className="flex items-center gap-0.5">
+            <div key={entry.key} className="flex max-w-full items-center gap-1">
               <Button
                 variant="outline"
                 size="sm"
-                className="h-6 max-w-80 gap-1.5 px-2 text-xs"
+                className="h-auto min-w-0 shrink flex-wrap justify-start gap-1.5 px-2 py-1 text-left text-xs whitespace-normal"
                 disabled={busy}
                 title={`${entry.sourcePath}\n${entry.payloadPath}`}
                 onClick={() => onUseCachedEntry?.(entry)}
               >
-                <Badge variant="secondary" className="h-4 px-1 text-[10px]">
+                <Badge
+                  variant="secondary"
+                  className="min-h-4 px-1 py-0 text-[10px] leading-tight"
+                >
                   {t(
                     entry.kind === "extracted"
                       ? "flashCache.kind.extracted"
                       : "flashCache.kind.download",
                   )}
                 </Badge>
-                <span className="truncate">
-                  {compactPath(entry.fileName, 24)}{" "}
-                  {distinctCacheLabel(entry, shownCachedEntries)}
+                <span className="min-w-0 wrap-anywhere">
+                  {entry.fileName} {distinctCacheLabel(entry, cachedEntries)}
                 </span>
                 <span className="shrink-0 text-muted-foreground">
                   {formatBytes(entry.cachedBytes)} ·{" "}

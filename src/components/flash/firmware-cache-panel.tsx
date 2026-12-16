@@ -310,10 +310,10 @@ export function FirmwareCachePanel({
                         {t("flashCache.pinned")}
                       </Badge>
                     )}
-                    <span className="truncate font-medium" title={tooltip}>
+                    <span className="wrap-anywhere font-medium" title={tooltip}>
                       {entry.fileName}
                     </span>
-                    <span className="max-w-24 truncate text-muted-foreground">
+                    <span className="max-w-full wrap-anywhere text-muted-foreground">
                       {distinctCacheLabel(entry, overview.entries)}
                     </span>
                     <span className="shrink-0 text-muted-foreground">
@@ -450,7 +450,7 @@ export function FirmwareCachePanel({
                     <PathDisplay path={log.sourcePath} />
                   ) : (
                     <span
-                      className="min-w-0 flex-1 truncate text-muted-foreground"
+                      className="min-w-0 flex-1 wrap-anywhere text-muted-foreground"
                       title={rawDetail || undefined}
                     >
                       {rawDetail}

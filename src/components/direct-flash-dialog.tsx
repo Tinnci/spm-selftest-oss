@@ -45,11 +45,7 @@ import {
   type TargetDiscovery,
 } from "@/api/flash";
 import { t, type Language } from "@/i18n";
-import {
-  compactPath,
-  formatExitCode,
-  localizeFlashText,
-} from "@/selftest/flash-i18n";
+import { formatExitCode, localizeFlashText } from "@/selftest/flash-i18n";
 import { extractLogPathFromError } from "@/selftest/flash-outcome";
 import {
   buildFlashRunPlan,
@@ -1163,11 +1159,11 @@ export function DirectFlashDialog({
                 : t("directFlash.footer.selectTarget")
               : batchMode
                 ? t("directFlash.footer.readyBatch", {
-                    file: compactPath(resolved.selectedFile ?? path.trim(), 28),
+                    file: resolved.selectedFile ?? path.trim(),
                     count: batchIds.length,
                   })
                 : t("directFlash.footer.ready", {
-                    file: compactPath(resolved.selectedFile ?? path.trim(), 28),
+                    file: resolved.selectedFile ?? path.trim(),
                     target: activeTargetLabel,
                   });
 
@@ -1542,8 +1538,8 @@ export function DirectFlashDialog({
                 <span
                   className={
                     !canFlash && !flashing
-                      ? "min-w-0 flex-1 truncate text-xs text-amber-700 dark:text-amber-300"
-                      : "min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                      ? "min-w-0 flex-auto basis-52 wrap-anywhere text-xs text-amber-700 dark:text-amber-300"
+                      : "min-w-0 flex-auto basis-52 wrap-anywhere text-xs text-muted-foreground"
                   }
                   title={footerHint}
                 >
@@ -1624,8 +1620,8 @@ export function DirectFlashDialog({
             <span
               className={
                 !canFlash && !flashing
-                  ? "min-w-0 flex-1 truncate text-xs text-amber-700 dark:text-amber-300"
-                  : "min-w-0 flex-1 truncate text-xs text-muted-foreground"
+                  ? "min-w-0 flex-auto basis-52 wrap-anywhere text-xs text-amber-700 dark:text-amber-300"
+                  : "min-w-0 flex-auto basis-52 wrap-anywhere text-xs text-muted-foreground"
               }
               title={footerHint}
             >

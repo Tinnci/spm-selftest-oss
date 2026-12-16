@@ -16,7 +16,7 @@ Thank you for contributing! Please follow the project conventions and verificati
 ```bash
 npm ci
 npm run tauri dev   # Launch desktop app
-npm run check       # Full local CI gate
+npm run check       # Static checks and tests
 ```
 
 Individual checks:
@@ -28,11 +28,19 @@ npm run lint
 npm run lint:comments
 npm run format:check
 npm run build
+npx playwright-core install --only-shell chromium
+npm run check:buttons
 npm test
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
+
+## Button visibility
+
+Run `npm run check:buttons` after changing controls or theme colors. The browser check composites solid background colors through each control’s ancestors in both themes. It flags a fill contrast below 1.1 against the surrounding surface, text contrast below 4.5, or icon contrast below 3. These are project regression thresholds. Gradients, background images and overlays need visual review.
+
+The check opens the app, collection dialog, guide and settings. It checks nested text colors, expands the firmware cache list and checks long record names, launcher rows and firmware file names for clipping at 320, 800 and 1440 pixels. It also measures the gap between rendered text and copy controls at panel widths of 360, 800 and 1440 pixels in `tests/copy-layout.tsx`. Add samples for controls that require saved records or desktop hardware in `scripts/check-buttons.mjs`. Include the parent class when a selector depends on it.
 
 ## Coding Standards
 

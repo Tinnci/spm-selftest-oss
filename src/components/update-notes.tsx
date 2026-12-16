@@ -84,7 +84,7 @@ export function UpdateNotes({
       {collapsible ? (
         <Button
           type="button"
-          variant="ghost"
+          variant="secondary"
           size="sm"
           className="settings-update-notes-toggle"
           onClick={() => setExpanded((prev) => !prev)}

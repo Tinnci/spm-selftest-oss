@@ -85,7 +85,7 @@ export function FlashHistoryPanel({
         <div className="flex items-center gap-1">
           {entries.length > RECENT_HISTORY_LIMIT && (
             <Button
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onClick={() => setShowAll((current) => !current)}
             >

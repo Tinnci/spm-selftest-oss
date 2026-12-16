@@ -250,7 +250,7 @@ export function PartitionTablePanel({
                         {item.critical && (
                           <Badge
                             variant="destructive"
-                            className="h-4 px-1 text-[10px]"
+                            className="min-h-4 px-1 py-0 text-[10px] leading-tight"
                           >
                             {t("directFlash.partitions.critical", {
                               defaultValue: "Critical",
@@ -260,7 +260,7 @@ export function PartitionTablePanel({
                         {item.region && (
                           <Badge
                             variant="outline"
-                            className="h-4 px-1 text-[10px]"
+                            className="min-h-4 px-1 py-0 text-[10px] leading-tight"
                           >
                             {item.region}
                           </Badge>
@@ -268,7 +268,7 @@ export function PartitionTablePanel({
                       </div>
                     </td>
                     <td
-                      className="max-w-[180px] truncate px-2 py-1.5 font-mono text-muted-foreground"
+                      className="max-w-[180px] wrap-anywhere px-2 py-1.5 font-mono text-muted-foreground"
                       title={item.fileName}
                     >
                       {item.fileName || "—"}

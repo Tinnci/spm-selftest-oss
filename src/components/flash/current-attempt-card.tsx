@@ -107,7 +107,7 @@ function BatchLookaheadStrip({
           })}
         </span>
         <span className="text-muted-foreground">·</span>
-        <span className="truncate text-muted-foreground">
+        <span className="wrap-anywhere text-muted-foreground">
           {lookahead.nextLabel
             ? t("directFlash.batch.nextDevice", { target: lookahead.nextLabel })
             : t("directFlash.batch.lastDevice")}
@@ -462,7 +462,7 @@ export function CurrentAttemptCard({
                 <div className="flex justify-end">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
                     onClick={() => setShowAllLogs((current) => !current)}
                   >

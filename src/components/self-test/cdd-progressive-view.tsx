@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, CheckCircle2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronRight } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { CheckLevel } from "@/api/self_test";
 import { Button } from "@/components/ui/button";
@@ -15,8 +15,31 @@ import {
   type CddPropRow,
 } from "@/selftest/cdd-taxonomy";
 
+type GroupExpansion = Partial<Record<CddDomainId, boolean>>;
+
+function useGroupExpansion(query: string, frozen: boolean, jumpProp?: string) {
+  const [manual, setManual] = useState<GroupExpansion>(() =>
+    jumpProp ? { [classifyCddDomain(jumpProp)]: true } : {},
+  );
+  const [filtered, setFiltered] = useState<GroupExpansion>({});
+  const [previous, setPrevious] = useState({ query, frozen, jumpProp });
+  const current =
+    query || frozen
+      ? ([filtered, setFiltered] as const)
+      : ([manual, setManual] as const);
+  const filterChanged = previous.query !== query || previous.frozen !== frozen;
+  if (filterChanged || previous.jumpProp !== jumpProp) {
+    setPrevious({ query, frozen, jumpProp });
+    if (filterChanged) setFiltered({});
+    if (jumpProp && previous.jumpProp !== jumpProp) {
+      const [, setOpen] = current;
+      setOpen((prev) => ({ ...prev, [classifyCddDomain(jumpProp)]: true }));
+    }
+  }
+  return current;
+}
+
 export function CddProgressiveView({
-  recordKey,
   mode,
   rows,
   summaryProps,
@@ -29,7 +52,6 @@ export function CddProgressiveView({
   onToggleFrozenOnly,
   onCopy,
 }: {
-  recordKey: string;
   mode: "diff" | "readonly" | "single";
   rows: CddPropRow[];
   summaryProps: Record<string, string>;
@@ -43,23 +65,6 @@ export function CddProgressiveView({
   onCopy: (text: string) => void;
 }) {
   const { t } = useTranslation();
-  const [manualByRecord, setManualByRecord] = useState<{
-    key: string;
-    open: Partial<Record<CddDomainId, boolean>>;
-  }>({ key: recordKey, open: {} });
-  const manualOpen =
-    manualByRecord.key === recordKey ? manualByRecord.open : {};
-  const setGroupManual = (domain: CddDomainId, next: boolean) => {
-    setManualByRecord((prev) => ({
-      key: recordKey,
-      open: {
-        ...(prev.key === recordKey ? prev.open : {}),
-        [domain]: next,
-      },
-    }));
-  };
-
-  const hasSearch = filterQuery.trim().length > 0;
   const alertKeys =
     mode === "diff" ? new Set(rows.map((row) => row.key)) : undefined;
   const summaryCards = buildCddSummaryStrip(summaryProps, alertKeys);
@@ -75,39 +80,49 @@ export function CddProgressiveView({
       )
     : rows;
 
-  const frozenDiffRows =
-    mode === "diff"
-      ? visibleRows.filter((row) => isFrozenCddProp(row.key))
-      : [];
-  const groupedSource =
-    mode === "diff"
-      ? visibleRows.filter((row) => !isFrozenCddProp(row.key))
-      : visibleRows;
+  const frozenDiffRows: CddPropRow[] = [];
+  const byDomain = new Map<CddDomainId, CddPropRow[]>();
+  for (const row of visibleRows) {
+    if (mode === "diff" && isFrozenCddProp(row.key)) {
+      frozenDiffRows.push(row);
+      continue;
+    }
+    const domain = classifyCddDomain(row.key);
+    const items = byDomain.get(domain) ?? [];
+    items.push(row);
+    byDomain.set(domain, items);
+  }
 
   const grouped = CDD_DOMAIN_ORDER.map((domain) => {
-    const items = groupedSource
-      .filter((row) => classifyCddDomain(row.key) === domain)
-      .sort((a, b) => {
-        const aMis = partitionCheck.mismatchKeys.has(a.key) ? 0 : 1;
-        const bMis = partitionCheck.mismatchKeys.has(b.key) ? 0 : 1;
-        if (aMis !== bMis) return aMis - bMis;
-        const aFroz = isFrozenCddProp(a.key) ? 0 : 1;
-        const bFroz = isFrozenCddProp(b.key) ? 0 : 1;
-        return aFroz - bFroz || a.key.localeCompare(b.key);
-      });
+    const items = (byDomain.get(domain) ?? []).sort((a, b) => {
+      const aMis = partitionCheck.mismatchKeys.has(a.key) ? 0 : 1;
+      const bMis = partitionCheck.mismatchKeys.has(b.key) ? 0 : 1;
+      if (aMis !== bMis) return aMis - bMis;
+      const aFroz = isFrozenCddProp(a.key) ? 0 : 1;
+      const bFroz = isFrozenCddProp(b.key) ? 0 : 1;
+      return aFroz - bFroz || a.key.localeCompare(b.key);
+    });
     const mismatchCount =
       domain === "partitions"
         ? items.filter((item) => partitionCheck.mismatchKeys.has(item.key))
             .length
         : 0;
+    const comparedCount =
+      domain === "partitions"
+        ? items.filter((item) => partitionCheck.comparedKeys.has(item.key))
+            .length
+        : 0;
     const defaultOpen =
-      mode === "diff"
-        ? domain !== "partitions" || mismatchCount > 0 || items.length > 0
-        : effectiveFrozenOnly
-          ? true
-          : domain === "api_vintf" || mismatchCount > 0;
-    return { domain, items, mismatchCount, defaultOpen };
+      mode === "diff" || domain === "api_vintf" || mismatchCount > 0;
+    return { domain, items, mismatchCount, comparedCount, defaultOpen };
   }).filter((group) => group.items.length > 0);
+
+  const filtering = Boolean(filterQuery.trim()) || effectiveFrozenOnly;
+  const [open, setOpen] = useGroupExpansion(
+    filterQuery.trim(),
+    effectiveFrozenOnly,
+    jumpProp,
+  );
 
   const renderPropCell = (row: CddPropRow, showDiffKind: boolean) => {
     const kind = !row.left ? "added" : !row.right ? "removed" : "changed";
@@ -172,6 +187,13 @@ export function CddProgressiveView({
             const frozen = isFrozenCddProp(row.key);
             const jumped = jumpProp === row.key;
             const mismatchExpected = partitionCheck.expectedByKey[row.key];
+            const mismatchTag = mismatchExpected ? (
+              <span className="selftest-cdd-mismatch-tag">
+                {t("selftest.cddMismatchExpected", {
+                  expected: mismatchExpected,
+                })}
+              </span>
+            ) : null;
             const rowClasses = [
               isDiffTable ? "is-changed" : "",
               isDiffTable && frozen ? "is-cdd-critical" : "",
@@ -201,6 +223,7 @@ export function CddProgressiveView({
                       text={row.left || "(not set)"}
                       query={filterQuery}
                     />
+                    {rightMissing && mismatchTag}
                   </td>
                 )}
                 {mode === "readonly" && rightMissing ? (
@@ -213,13 +236,7 @@ export function CddProgressiveView({
                       text={row.right || "(not set)"}
                       query={filterQuery}
                     />
-                    {mismatchExpected ? (
-                      <span className="selftest-cdd-mismatch-tag">
-                        {t("selftest.cddMismatchExpected", {
-                          expected: mismatchExpected,
-                        })}
-                      </span>
-                    ) : null}
+                    {!rightMissing && mismatchTag}
                   </td>
                 )}
               </tr>
@@ -254,11 +271,15 @@ export function CddProgressiveView({
       {onToggleFrozenOnly && mode !== "diff" ? (
         <div className="selftest-cdd-readonly-bar">
           <span className="quiet">
-            {t("selftest.legacy.cddReadonlyFooter", { count: rows.length })}
+            {mode === "single" || filtering
+              ? t("selftest.legacy.cddCapturedCount", {
+                  count: visibleRows.length,
+                })
+              : t("selftest.legacy.cddReadonlyFooter", { count: rows.length })}
           </span>
           <Button
             type="button"
-            variant={effectiveFrozenOnly ? "secondary" : "outline"}
+            variant={effectiveFrozenOnly ? "default" : "secondary"}
             size="sm"
             aria-pressed={effectiveFrozenOnly}
             onClick={onToggleFrozenOnly}
@@ -283,56 +304,64 @@ export function CddProgressiveView({
         </div>
       ) : null}
 
-      {grouped.map((group) => {
-        const hasJump =
-          Boolean(jumpProp) &&
-          group.items.some((item) => item.key === jumpProp);
-        const isOpen = hasJump
-          ? true
-          : hasSearch
-            ? true
-            : manualOpen[group.domain] !== undefined
-              ? Boolean(manualOpen[group.domain])
-              : group.defaultOpen;
-
-        return (
-          <details
-            key={group.domain}
-            className={`selftest-cdd-group${group.mismatchCount > 0 ? " is-mismatch" : ""}`}
-            open={isOpen}
-            onToggle={(event) => {
-              if (!hasJump && !hasSearch) {
-                setGroupManual(group.domain, event.currentTarget.open);
-              }
-            }}
-          >
-            <summary className="selftest-cdd-group-summary">
-              <span className="selftest-cdd-group-title">
-                {t(`selftest.cddDomain.${group.domain}`)}
-              </span>
-              <span className="selftest-cdd-group-count">
-                {t("selftest.legacy.cddCapturedCount", {
-                  count: group.items.length,
-                })}
-              </span>
-              {group.domain === "partitions" ? (
-                group.mismatchCount > 0 ? (
-                  <span className="selftest-cdd-mismatch-tag">
-                    {t("selftest.cddPartitionMismatch", {
-                      count: group.mismatchCount,
+      {!visibleRows.length ? (
+        <p className="quiet" role="status">
+          {t("selftest.cddNoMatches")}
+        </p>
+      ) : null}
+      {grouped.length > 0 ? (
+        <div className="selftest-cdd-groups">
+          {grouped.map((group) => {
+            const isOpen =
+              open[group.domain] ?? (filtering || group.defaultOpen);
+            return (
+              <details
+                key={group.domain}
+                className={`selftest-cdd-group${group.mismatchCount > 0 ? " is-mismatch" : ""}`}
+                open={isOpen}
+              >
+                <summary
+                  className="selftest-cdd-group-summary"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    setOpen((prev) => ({ ...prev, [group.domain]: !isOpen }));
+                  }}
+                >
+                  <span className="selftest-cdd-group-title">
+                    {t(`selftest.cddDomain.${group.domain}`)}
+                  </span>
+                  {group.comparedCount > 0 ? (
+                    group.mismatchCount > 0 ? (
+                      <span className="selftest-cdd-mismatch-tag">
+                        {t("selftest.cddPartitionMismatch", {
+                          count: group.mismatchCount,
+                        })}
+                      </span>
+                    ) : (
+                      <span className="selftest-cdd-consistent-tag">
+                        {t("selftest.cddPartitionConsistent", {
+                          count: group.comparedCount,
+                        })}
+                      </span>
+                    )
+                  ) : null}
+                  <span className="selftest-cdd-group-count">
+                    {t("selftest.legacy.cddCapturedCount", {
+                      count: group.items.length,
                     })}
                   </span>
-                ) : (
-                  <span className="selftest-cdd-consistent-tag">
-                    {t("selftest.cddPartitionConsistent")}
-                  </span>
-                )
-              ) : null}
-            </summary>
-            {renderTable(group.items, mode === "diff")}
-          </details>
-        );
-      })}
+                  <ChevronRight
+                    className="selftest-disclosure-chevron"
+                    size={16}
+                    aria-hidden="true"
+                  />
+                </summary>
+                {renderTable(group.items, mode === "diff")}
+              </details>
+            );
+          })}
+        </div>
+      ) : null}
     </div>
   );
 }

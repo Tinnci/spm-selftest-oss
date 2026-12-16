@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from "react";
+import { Fragment, type ReactNode, type RefObject } from "react";
 import {
   AlertTriangle,
   Check,
@@ -34,7 +34,33 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatIsoTimestamp } from "@/selftest/date";
-import { compactPath } from "@/selftest/path";
+
+function baselineName(record: SelfTestSummary) {
+  return (
+    record.name.trim() ||
+    [record.model_code || record.model, record.build]
+      .filter(Boolean)
+      .join(" · ") ||
+    record.id
+  );
+}
+
+function BaselineName({ name }: { name: string }) {
+  return (
+    <strong className="selftest-baseline-name">
+      {name.split("_").map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 && (
+            <>
+              _<wbr />
+            </>
+          )}
+          {part}
+        </Fragment>
+      ))}
+    </strong>
+  );
+}
 
 export function RecordDetailHeader({
   detail,
@@ -103,6 +129,114 @@ export function RecordDetailHeader({
   extraActions?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const baselineControl = onSelectComplianceBaseline ? (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            ref={baselineRef}
+            type="button"
+            disabled={lockedBaseline || updatingBaseline}
+            className={`selftest-baseline-trigger${baselineSummary ? "" : " is-empty"}${baselineHighlighted ? " is-jump-highlight is-warn" : ""}`}
+            aria-label={[
+              t("selftest.baseline.selectAria"),
+              baselineSummary
+                ? baselineName(baselineSummary)
+                : t("selftest.noBaseline"),
+            ].join(" · ")}
+            title={
+              lockedBaseline ? t("selftest.baseline.readOnlyHint") : undefined
+            }
+          >
+            {baselineSummary ? (
+              <>
+                <span className="selftest-baseline-label">
+                  {t("selftest.baseline.label")}
+                </span>
+                <BaselineName name={baselineName(baselineSummary)} />
+                <time dateTime={baselineSummary.collected_at}>
+                  {baselineSummary.collected_at.slice(0, 10)}
+                </time>
+              </>
+            ) : (
+              t("selftest.noBaseline")
+            )}
+            <ChevronDown size={14} aria-hidden="true" />
+          </button>
+        }
+      />
+      <DropdownMenuContent align="start" className="selftest-baseline-menu">
+        <DropdownMenuItem
+          onClick={() =>
+            onSelectComplianceBaseline(
+              "__auto__",
+              t("selftest.baseline.autoOption"),
+            )
+          }
+        >
+          {t("selftest.baseline.autoOption")}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() =>
+            onSelectComplianceBaseline(null, t("selftest.noBaseline"))
+          }
+        >
+          {!baselineSummary ? <Check size={13} aria-hidden="true" /> : null}
+          {t("selftest.noBaseline")}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        {baselineCandidates.length === 0 ? (
+          <DropdownMenuItem disabled>
+            {t("selftest.baseline.noCandidates")}
+          </DropdownMenuItem>
+        ) : (
+          baselineCandidates.map((candidate) => {
+            const candidateLabel = baselineName(candidate);
+            const metadata = [
+              candidate.model_code || candidate.model,
+              candidate.ota_version,
+              candidate.build,
+            ].filter(
+              (value, index, fields) =>
+                value &&
+                (value === candidate.ota_version ||
+                  !candidateLabel.includes(value)) &&
+                fields.indexOf(value) === index,
+            );
+            const isCurrent = candidate.id === baselineSummary?.id;
+            return (
+              <DropdownMenuItem
+                key={candidate.id}
+                onClick={() =>
+                  onSelectComplianceBaseline(candidate.id, candidateLabel)
+                }
+              >
+                <span className="selftest-baseline-option">
+                  <BaselineName name={candidateLabel} />
+                  <span className="selftest-baseline-meta">
+                    {[
+                      ...metadata,
+                      formatIsoTimestamp(candidate.collected_at, false),
+                    ].join(" · ")}
+                  </span>
+                </span>
+                <span className="selftest-baseline-icons" aria-hidden="true">
+                  {candidate.locked_baseline ? <Lock size={12} /> : null}
+                  {isCurrent ? <Check size={13} /> : null}
+                </span>
+              </DropdownMenuItem>
+            );
+          })
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  ) : baselineSummary ? (
+    <span className="quiet">
+      {t("selftest.autoBaseline", {
+        name: baselineName(baselineSummary),
+      })}
+    </span>
+  ) : null;
 
   return (
     <>
@@ -141,7 +275,10 @@ export function RecordDetailHeader({
             >
               {detail.serial}
             </button>{" "}
-            · {formatIsoTimestamp(detail.collected_at)}
+            ·{" "}
+            <time className="whitespace-nowrap" dateTime={detail.collected_at}>
+              {formatIsoTimestamp(detail.collected_at)}
+            </time>
           </p>
           <div className="selftest-detail-checks">
             {capturedId === detail.id ? (
@@ -221,98 +358,7 @@ export function RecordDetailHeader({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            {onSelectComplianceBaseline ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <button
-                      ref={baselineRef}
-                      type="button"
-                      disabled={lockedBaseline || updatingBaseline}
-                      className={`selftest-baseline-pill${baselineSummary ? "" : " is-empty"}${baselineHighlighted ? " is-jump-highlight is-warn" : ""}`}
-                      aria-label={t("selftest.baseline.selectAria")}
-                      title={
-                        lockedBaseline
-                          ? t("selftest.baseline.readOnlyHint")
-                          : undefined
-                      }
-                    >
-                      <span className="selftest-baseline-pill-label">
-                        {baselineSummary
-                          ? t("selftest.autoBaseline", {
-                              name: baselineSummary.name || baselineSummary.id,
-                            })
-                          : t("selftest.noBaseline")}
-                      </span>
-                      <ChevronDown size={11} aria-hidden="true" />
-                    </button>
-                  }
-                />
-                <DropdownMenuContent
-                  align="start"
-                  className="selftest-baseline-menu"
-                >
-                  <DropdownMenuItem
-                    onClick={() =>
-                      onSelectComplianceBaseline(
-                        "__auto__",
-                        t("selftest.baseline.autoOption"),
-                      )
-                    }
-                  >
-                    {t("selftest.baseline.autoOption")}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() =>
-                      onSelectComplianceBaseline(null, t("selftest.noBaseline"))
-                    }
-                  >
-                    {!baselineSummary ? (
-                      <Check size={13} aria-hidden="true" />
-                    ) : null}
-                    {t("selftest.noBaseline")}
-                  </DropdownMenuItem>
-                  <DropdownMenuSeparator />
-                  {baselineCandidates.length === 0 ? (
-                    <DropdownMenuItem disabled>
-                      {t("selftest.baseline.noCandidates")}
-                    </DropdownMenuItem>
-                  ) : (
-                    baselineCandidates.map((candidate) => {
-                      const candidateLabel =
-                        candidate.name ||
-                        `${candidate.model_code || candidate.model} · ${candidate.build}`;
-                      const isCurrent = candidate.id === baselineSummary?.id;
-                      return (
-                        <DropdownMenuItem
-                          key={candidate.id}
-                          onClick={() =>
-                            onSelectComplianceBaseline(
-                              candidate.id,
-                              candidateLabel,
-                            )
-                          }
-                        >
-                          {isCurrent ? (
-                            <Check size={13} aria-hidden="true" />
-                          ) : null}
-                          {candidate.locked_baseline ? (
-                            <Lock size={12} aria-hidden="true" />
-                          ) : null}
-                          <span>{candidateLabel}</span>
-                        </DropdownMenuItem>
-                      );
-                    })
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : baselineSummary ? (
-              <span className="quiet">
-                {t("selftest.autoBaseline", {
-                  name: baselineSummary.name || baselineSummary.id,
-                })}
-              </span>
-            ) : null}
+            {!baselineSummary && baselineControl}
           </div>
         </div>
         <div className="settings-actions">
@@ -451,6 +497,7 @@ export function RecordDetailHeader({
           </DropdownMenu>
         </div>
       </header>
+      {baselineSummary && baselineControl}
 
       {showHistoricalSuggestion && onSetEvaluationMode ? (
         <div className="selftest-historical-banner" role="status">
@@ -472,7 +519,7 @@ export function RecordDetailHeader({
 
       {exportedPath ? (
         <p className="quiet break-all" role="status" title={exportedPath}>
-          {t("selftest.exported", { path: compactPath(exportedPath, 64) })}
+          {t("selftest.exported", { path: exportedPath })}
         </p>
       ) : null}
     </>

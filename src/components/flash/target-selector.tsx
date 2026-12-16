@@ -602,7 +602,7 @@ export function TargetSelector({
             {t("directFlash.advancedOptions")}
           </span>
           <span
-            className="min-w-0 truncate font-normal text-muted-foreground"
+            className="min-w-0 wrap-anywhere font-normal text-muted-foreground"
             title={optionSummary || undefined}
           >
             {optionSummary || t("directFlash.optionsNone")}

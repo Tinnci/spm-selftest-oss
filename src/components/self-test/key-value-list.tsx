@@ -64,29 +64,31 @@ export function KeyValueList({
             data-field={item.key}
           >
             <dt>{item.label}</dt>
-            <dd>
-              <span
-                className={`selftest-kv-value${item.value === "(not set)" || item.value === t("selftest.notSet") ? " is-unset" : ""}`}
-                title={item.title}
-              >
-                {item.value}
-              </span>
-              {item.badge}
-              {copyable ? (
-                <button
-                  type="button"
-                  className={`selftest-copy-value${isCopied ? " is-copied" : ""}`}
-                  aria-label={`${t("selftest.ctxCopyValue")} ${item.label}`}
-                  title={t("selftest.ctxCopyValue")}
-                  onClick={() => void handleCopy(item.key, item.value)}
+            <dd className="selftest-kv">
+              <div className="selftest-value-actions">
+                <span
+                  className={`selftest-kv-value${item.value === "(not set)" || item.value === t("selftest.notSet") ? " is-unset" : ""}`}
+                  title={item.title}
                 >
-                  {isCopied ? (
-                    <Check size={11} aria-hidden="true" />
-                  ) : (
-                    <Copy size={11} aria-hidden="true" />
-                  )}
-                </button>
-              ) : null}
+                  {item.value}
+                </span>
+                {copyable ? (
+                  <button
+                    type="button"
+                    className={`selftest-copy-value${isCopied ? " is-copied" : ""}`}
+                    aria-label={`${t("selftest.ctxCopyValue")} ${item.label}`}
+                    title={t("selftest.ctxCopyValue")}
+                    onClick={() => void handleCopy(item.key, item.value)}
+                  >
+                    {isCopied ? (
+                      <Check size={11} aria-hidden="true" />
+                    ) : (
+                      <Copy size={11} aria-hidden="true" />
+                    )}
+                  </button>
+                ) : null}
+              </div>
+              {item.badge}
             </dd>
           </div>
         );

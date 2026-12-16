@@ -86,7 +86,7 @@
   width: 100%;
   padding: 9px 12px;
   border: 0;
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: var(--foreground);
   font: inherit;
   font-size: 13px;
@@ -94,7 +94,7 @@
   cursor: pointer;
 }
 .review-section-trigger:hover {
-  background: var(--muted);
+  background: var(--selftest-control-hover);
   border-radius: 8px;
 }
 .review-section-count {
@@ -180,7 +180,7 @@
   padding: 0 9px;
   border: 0;
   border-left: 1px solid var(--line);
-  background: transparent;
+  background: var(--selftest-control-fill);
   color: var(--muted-foreground);
   font: inherit;
   font-size: 11px;
@@ -190,7 +190,7 @@
   border-left: 0;
 }
 .review-choice-button:hover {
-  background: var(--muted);
+  background: var(--selftest-control-hover);
 }
 .review-choice-button[data-pressed] {
   background: var(--primary);

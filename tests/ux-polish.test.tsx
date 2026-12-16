@@ -1,17 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRef } from "react";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ToastProvider } from "@/components/ui/toast";
 import { HighlightText } from "@/components/ui/highlight-text";
 import { UpdateSettings } from "@/components/update-settings";
-import { FilterableMonoList } from "@/components/self-test/filterable-mono-list";
+import {
+  FilterableMonoList,
+  MonoList,
+} from "@/components/self-test/filterable-mono-list";
 import { DiffPanel } from "@/components/self-test/diff-panel";
 import { DrmPanel } from "@/components/self-test/drm-panel";
 import { HardwarePanel } from "@/components/self-test/hardware-panel";
@@ -131,7 +136,12 @@ describe("UX polish helpers and components", () => {
       features_same: [],
     };
     const onToggle = vi.fn();
-    render(
+    const view = (
+      changedOnly: boolean,
+      diffFilter = "",
+      diffScope: "all" | "packages" = "all",
+      shownPkgsSame = diff.packages_same,
+    ) => (
       <TooltipProvider>
         <ToastProvider>
           <DiffPanel
@@ -143,33 +153,68 @@ describe("UX polish helpers and components", () => {
             diffLoading={false}
             diffTotal={1}
             diffCounts={{ fields: 1, packages: 0, features: 0, drm: 0 }}
-            diffScope="all"
+            diffScope={diffScope}
             setDiffScope={vi.fn()}
-            diffFilter=""
+            diffFilter={diffFilter}
             setDiffFilter={vi.fn()}
-            changedOnly={true}
+            changedOnly={changedOnly}
             onToggleChangedOnly={onToggle}
-            shownFieldChanges={diff.field_changes}
+            shownFieldChanges={diffFilter ? [] : diff.field_changes}
             shownDrmAdded={[]}
             shownDrmRemoved={[]}
             shownPkgsAdded={[]}
             shownPkgsRemoved={[]}
             shownFeatsAdded={[]}
             shownFeatsRemoved={[]}
-            shownPkgsSame={["com.same"]}
+            shownPkgsSame={shownPkgsSame}
             shownFeatsSame={[]}
             handleSwapDiff={vi.fn()}
             handleCopyDiffMarkdown={vi.fn()}
           />
         </ToastProvider>
-      </TooltipProvider>,
+      </TooltipProvider>
     );
+    const { rerender, container } = render(view(true));
     expect(screen.queryByText("Demo")).toBeNull();
     expect(screen.queryByText("com.same")).toBeNull();
     fireEvent.click(
       screen.getByRole("button", { name: /Changed only|仅看变更/i }),
     );
     expect(onToggle).toHaveBeenCalledTimes(1);
+    rerender(view(false, "", "packages"));
+    const same = container.querySelector<HTMLDetailsElement>(
+      "details.selftest-diff-same",
+    )!;
+    expect(same.open).toBe(false);
+    rerender(view(false, "same", "packages"));
+    expect(same.open).toBe(true);
+    expect(same.querySelector("mark")?.textContent).toBe("same");
+    fireEvent.click(same.querySelector("summary")!);
+    expect(same.open).toBe(false);
+    rerender(view(false, "", "packages"));
+    rerender(view(false, "same", "packages"));
+    expect(same.open).toBe(true);
+    rerender(view(false, "missing", "all", []));
+    expect(screen.queryByText("Demo")).toBeNull();
+    expect(
+      screen.getByText(/当前分类没有匹配项|No matching items in this category/),
+    ).toBeTruthy();
+  });
+
+  it("limits long comparison lists and copies values without the diff prefix", async () => {
+    const items = Array.from({ length: 250 }, (_, i) => "com.test." + i);
+    const { container } = render(
+      <ToastProvider>
+        <MonoList items={items} tone="add" query="" />
+      </ToastProvider>,
+    );
+    const rows = () =>
+      container.querySelectorAll<HTMLButtonElement>(".selftest-mono-item");
+    expect(rows()).toHaveLength(200);
+    fireEvent.click(screen.getByText(/显示全部|Show all/i));
+    expect(rows()).toHaveLength(250);
+    fireEvent.click(rows()[249]);
+    await waitFor(() => expect(copyText).toHaveBeenCalledWith("com.test.249"));
   });
 
   it("supports inline search clear, active filter pills, density toggle, and bulk actions in RecordSidebar", () => {
@@ -498,6 +543,7 @@ describe("UX polish helpers and components", () => {
     expect(trigger.textContent).toMatch(/No baseline|无对比基线/);
     fireEvent.click(trigger);
 
+    expect(screen.getByText("M1 · V0 · B1 · 2026-12-01 10:00")).toBeTruthy();
     fireEvent.click(screen.getByText("Golden Baseline"));
     expect(onSelectComplianceBaseline).toHaveBeenCalledWith(
       "r-base",
@@ -523,7 +569,10 @@ describe("UX polish helpers and components", () => {
       <RecordDetailHeader
         detail={detail}
         detailPlan={null}
-        baselineSummary={candidate}
+        baselineSummary={{
+          ...candidate,
+          name: "Y32_EU_Android16_GMS_Release_20261205_user_release_keys_OTA_V3.2.8_20261205_1800",
+        }}
         baselineCandidates={[candidate]}
         lockedBaseline={true}
         capturedId={null}
@@ -544,7 +593,10 @@ describe("UX polish helpers and components", () => {
     const lockedTrigger = screen.getByRole("button", {
       name: /Change compliance baseline|调整对比基线/i,
     }) as HTMLButtonElement;
-    expect(lockedTrigger.textContent).toContain("Golden Baseline");
+    expect(lockedTrigger.textContent).toContain(
+      "Y32_EU_Android16_GMS_Release_20261205_user_release_keys_OTA_V3.2.8_20261205_1800",
+    );
+    expect(lockedTrigger.querySelector("time")?.textContent).toBe("2026-12-01");
     expect(lockedTrigger.disabled).toBe(true);
   });
 
@@ -838,6 +890,55 @@ describe("UX polish helpers and components", () => {
       2,
     );
     expect(container.querySelectorAll(".selftest-legacy-badge").length).toBe(2);
+  });
+
+  it("appends near the scroll boundary and supports collapsing a fully expanded list", () => {
+    let append = () => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(
+          callback: (entries: { isIntersecting: boolean }[]) => void,
+        ) {
+          append = () => callback([{ isIntersecting: true }]);
+        }
+        observe() {}
+        disconnect = disconnect;
+      },
+    );
+    try {
+      const { container } = render(
+        <ToastProvider>
+          <FilterableMonoList
+            items={Array.from({ length: 450 }, (_, index) => String(index))}
+            filter=""
+            onFilterChange={vi.fn()}
+            placeholder="Filter"
+            emptyText="Empty"
+            panelId="panel-pkgs"
+            tabId="tab-pkgs"
+          />
+        </ToastProvider>,
+      );
+      const count = () =>
+        container.querySelectorAll(".selftest-mono-item").length;
+      expect(count()).toBe(200);
+      expect(screen.getByText("共 450 项")).toBeTruthy();
+      expect(screen.queryByText(/加载更多/)).toBeNull();
+      const staleAppend = append;
+      act(() => append());
+      expect(count()).toBe(400);
+      expect(disconnect).toHaveBeenCalled();
+      act(() => staleAppend());
+      expect(count()).toBe(400);
+      fireEvent.click(screen.getByText("显示全部"));
+      expect(count()).toBe(450);
+      fireEvent.click(screen.getByText("收起"));
+      expect(count()).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("progressively slices FilterableMonoList by perfTier, expands on Show more/Show all, and filters smoothly", () => {

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CheckCircle2,
+  ChevronRight,
   ClipboardCheck,
+  Layers,
   Copy,
   Download,
   FileSpreadsheet,
@@ -40,8 +42,12 @@ import {
 } from "./components/context-menu";
 import { SelfTestWorkspace } from "./components/self-test/workspace";
 import { CollectionDialog } from "./components/self-test/collection-dialog";
-import { ChecksPanel } from "./components/self-test/checks-panel";
+import {
+  ChecksPanel,
+  type ChecksPanelHandle,
+} from "./components/self-test/checks-panel";
 import { DiffPanel } from "./components/self-test/diff-panel";
+import { isFrozenCddProp } from "./selftest/cdd-taxonomy";
 import { CddProgressiveView } from "./components/self-test/cdd-progressive-view";
 import { LauncherLayoutPanel } from "./components/self-test/launcher-panel";
 import {
@@ -220,7 +226,7 @@ export function SelfTestPage({
     clearFilters,
     restoreFilters,
   } = useRecordBrowser(records, pinnedIds);
-  const checksRef = useRef<HTMLElement>(null);
+  const checksRef = useRef<ChecksPanelHandle>(null);
   const recordTitleRef = useRef<HTMLHeadingElement>(null);
   const focusAfterCapture = useRef(false);
   const [capturedId, setCapturedId] = useState<string>();
@@ -1091,8 +1097,6 @@ export function SelfTestPage({
   const detailDependentCount = detail ? countDependents(detail.id) : 0;
 
   const {
-    filteredPackages,
-    filteredFeatures,
     compareCandidates,
     diffCounts,
     diffTotal,
@@ -1109,21 +1113,17 @@ export function SelfTestPage({
     records,
     detail,
     diff,
-    listFilter,
     diffFilter,
   });
 
   const returnToChecks = () => {
-    const el = checksRef.current;
-    if (!el) return;
     const reduceMotion = window.matchMedia?.(
       "(prefers-reduced-motion: reduce)",
     ).matches;
-    el.scrollIntoView?.({
+    checksRef.current?.focusIssues({
       block: "nearest",
       behavior: reduceMotion ? "auto" : "smooth",
     });
-    el.focus({ preventScroll: true });
   };
 
   const executeCheckNavigation = (check: SelfTestCheck) => {
@@ -1151,6 +1151,7 @@ export function SelfTestPage({
     }
     if (target.kind === "gms_cdd_prop") {
       selectDetailTab("gms");
+      if (!isFrozenCddProp(target.prop)) setGmsCddFrozenOnly(false);
       setGmsCddOpen(true);
       setGmsCddPropTarget({ prop: target.prop, recordId: detail.id, nonce });
       return;
@@ -1534,7 +1535,7 @@ export function SelfTestPage({
               records,
             })}
             onOpenReview={() => setReviewOpen(true)}
-            onFocusIssues={() => checksRef.current?.focus()}
+            onFocusIssues={() => checksRef.current?.focusIssues()}
             onCopyMarkdown={() => void handleCopyMarkdown()}
             onExport={(id, format, encoding) =>
               void handleExport(id, format, encoding)
@@ -1641,14 +1642,23 @@ export function SelfTestPage({
                   onToggle={(event) => setGmsCddOpen(event.currentTarget.open)}
                 >
                   <summary className="selftest-gms-cdd-summary">
-                    <span>
-                      {t("selftest.gmsCddSnapshot", {
+                    <Layers size={16} aria-hidden="true" />
+                    <span className="selftest-cdd-group-title">
+                      {t("selftest.gmsCddSnapshot")}
+                    </span>
+                    <span className="selftest-cdd-group-count">
+                      {t("selftest.legacy.cddCapturedCount", {
                         count: Object.keys(detail.cdd_props ?? {}).length,
                       })}
                     </span>
+                    <ChevronRight
+                      className="selftest-disclosure-chevron"
+                      size={16}
+                      aria-hidden="true"
+                    />
                   </summary>
                   <CddProgressiveView
-                    recordKey={`${detail.id}:gms`}
+                    key={`${detail.id}:gms`}
                     mode="single"
                     rows={Object.entries(detail.cdd_props ?? {}).map(
                       ([key, right]) => ({
@@ -1683,8 +1693,9 @@ export function SelfTestPage({
 
           {detailTab === "packages" || detailTab === "features" ? (
             <FilterableMonoList
+              key={`${detail.id}:${detailTab}`}
               items={
-                detailTab === "packages" ? filteredPackages : filteredFeatures
+                detailTab === "packages" ? detail.packages : detail.features
               }
               filter={listFilter}
               onFilterChange={setListFilter}

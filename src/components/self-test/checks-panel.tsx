@@ -1,4 +1,4 @@
-import { useState, type Ref } from "react";
+import { useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Collapsible } from "@base-ui/react/collapsible";
 import {
   AlertTriangle,
@@ -38,6 +38,10 @@ const CDD_CHECK_CODES = new Set([
   "lcd_density_changed",
 ]);
 
+export type ChecksPanelHandle = {
+  focusIssues: (scroll?: ScrollIntoViewOptions) => void;
+};
+
 export function ChecksPanel({
   ref,
   recordId,
@@ -52,7 +56,7 @@ export function ChecksPanel({
   lockedBaseline = false,
   onSetEvaluationMode,
 }: {
-  ref: Ref<HTMLElement>;
+  ref: Ref<ChecksPanelHandle>;
   recordId: string | undefined;
   groups: CheckGroups;
   loading: boolean;
@@ -67,6 +71,7 @@ export function ChecksPanel({
   lockedBaseline?: boolean;
   onSetEvaluationMode?: (mode: "current" | "build_date") => void;
 }) {
+  const sectionRef = useRef<HTMLElement>(null);
   const { t } = useTranslation();
   const { error, warn, pass } = groups;
   const hasIssues = error.length + warn.length > 0;
@@ -81,6 +86,14 @@ export function ChecksPanel({
   const view = current?.view ?? "auto";
   const selectView = (next: View) =>
     setSelection({ scope, view: next, collapsed: false });
+  useImperativeHandle(ref, () => ({
+    focusIssues(scroll) {
+      selectView("auto");
+      const section = sectionRef.current;
+      if (scroll) section?.scrollIntoView?.(scroll);
+      section?.focus({ preventScroll: !!scroll });
+    },
+  }));
   const collapse = () => setSelection({ scope, view, collapsed: true });
   const visibleLevels =
     view === "auto"
@@ -97,13 +110,10 @@ export function ChecksPanel({
 
   return (
     <section
-      ref={ref}
+      ref={sectionRef}
       className="selftest-checks"
       aria-labelledby="selftest-checks-title"
       tabIndex={-1}
-      onFocus={(event) => {
-        if (event.target === event.currentTarget) selectView("auto");
-      }}
     >
       <Collapsible.Root open={expanded} onOpenChange={changeExpanded}>
         <div className="selftest-checks-toolbar">
@@ -235,7 +245,7 @@ export function ChecksPanel({
                   return (
                     <li
                       key={`${level}-${check.code}-${index}`}
-                      className={`selftest-check-row is-${level}${isCdd ? " is-cdd" : ""}${action ? " is-navigable" : ""}`}
+                      className={`selftest-check-row is-${level}${isCdd ? " is-cdd" : ""}`}
                     >
                       <Icon size={14} aria-hidden="true" />
                       <span className="selftest-check-text">

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   ArrowRight,
   ClipboardCheck,
@@ -5,13 +6,137 @@ import {
   GitCompare,
   Settings,
   Smartphone,
-  Terminal,
+  ShieldCheck,
+  ListChecks,
+  ScanSearch,
+  MonitorSmartphone,
+  GitBranch,
+  CircleAlert,
+  TriangleAlert,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { BrandMark } from "@/components/brand-mark";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { t } from "../i18n";
+
+const types = ["ir", "mr", "smr", "lr"] as const;
+type Release = (typeof types)[number];
+
+type Overrides = Partial<Record<Release, string>>;
+const rules: [
+  key: string,
+  common: string,
+  overrides: Overrides,
+  instructions: Overrides,
+][] = [
+  ["baseos", "empty", { smr: "match" }, { smr: "smrBaseos" }],
+  [
+    "api",
+    "required",
+    { smr: "frozen", lr: "sdk" },
+    { smr: "smrApi", lr: "lrApi" },
+  ],
+  ["samePatch", "warn", { mr: "exception" }, { mr: "mrPatch" }],
+  ["density", "warn", { smr: "block" }, {}],
+  ["cdd", "compare", { smr: "block" }, { smr: "smrCdd" }],
+  ["features", "compare", { smr: "block" }, {}],
+  ["packages", "compare", { smr: "warn" }, {}],
+  ["artifact", "required", { smr: "optional", lr: "recommended" }, {}],
+];
+
+function ScopeTable() {
+  const [selected, setSelected] = useState<Release | null>(null);
+  const columns = selected ? [selected] : types;
+  return (
+    <section aria-labelledby="selftest-guide-types">
+      <div className="guide-heading">
+        <h2 id="selftest-guide-types">{t("guide.typesTitle")}</h2>
+        <div
+          className="guide-switch"
+          role="group"
+          aria-labelledby="selftest-guide-types"
+        >
+          {[null, ...types].map((code) => (
+            <Button
+              key={code ?? "all"}
+              size="sm"
+              variant={selected === code ? "default" : "ghost"}
+              aria-pressed={selected === code}
+              aria-controls="guide-matrix"
+              onClick={() => setSelected(code)}
+            >
+              {code?.toUpperCase() ?? t("guide.all")}
+            </Button>
+          ))}
+        </div>
+      </div>
+      <p className="guide-context">
+        <GitBranch size={16} aria-hidden="true" />
+        {t("guide.baseline")}
+      </p>
+      <div className="guide-table-wrap">
+        <table
+          id="guide-matrix"
+          aria-labelledby="selftest-guide-types"
+          className={selected ? "guide-focus" : "guide-compare"}
+        >
+          {selected && (
+            <caption>
+              {selected.toUpperCase()} · {t("guide.typeTitle." + selected)} ·{" "}
+              {t("guide.how")}
+            </caption>
+          )}
+          <thead>
+            <tr>
+              <th scope="col">{t("guide.rule")}</th>
+              {columns.map((code) => (
+                <th key={code} scope="col">
+                  {code.toUpperCase()}{" "}
+                  <span>{t("guide.typeTitle." + code)}</span>
+                </th>
+              ))}
+              {selected && <th scope="col">{t("guide.how")}</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {rules.map(([key, common, overrides, instructions]) => (
+              <tr key={key}>
+                <th scope="row">{t("guide." + key)}</th>
+                {columns.map((code) => {
+                  const value = overrides[code] ?? common;
+                  return (
+                    <td key={code} data-rule={value}>
+                      <b aria-hidden="true">{code.toUpperCase()}</b>
+                      {t("guide." + value)}
+                    </td>
+                  );
+                })}
+                {selected && (
+                  <td className="guide-method">
+                    {t("guide." + (instructions[selected] ?? key + "How"))}
+                  </td>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <p className="guide-coverage">{t("guide.coverage")}</p>
+      </div>
+    </section>
+  );
+}
+
+const sharedChecks = [
+  ["fields", ListChecks],
+  ["build", ShieldCheck],
+  ["diff", GitCompare],
+  ["launcher", MonitorSmartphone],
+] as const;
+const reviewSteps = [
+  ["fix", CircleAlert],
+  ["verify", TriangleAlert],
+  ["submit", ScanSearch],
+] as const;
 
 export function WelcomeGuide({
   onStart,
@@ -47,13 +172,6 @@ export function WelcomeGuide({
       title: t("guide.step4Title"),
       body: t("guide.step4Body"),
     },
-  ];
-
-  const testTypes = [
-    { code: "IR", desc: t("guide.type.ir") },
-    { code: "MR", desc: t("guide.type.mr") },
-    { code: "SMR", desc: t("guide.type.smr") },
-    { code: "LR", desc: t("guide.type.lr") },
   ];
 
   return (
@@ -98,21 +216,38 @@ export function WelcomeGuide({
         </div>
       </section>
 
-      <section aria-labelledby="selftest-guide-types">
-        <h2 id="selftest-guide-types" className="guide-section-title">
-          {t("guide.typesTitle")}
+      <ScopeTable />
+      <section aria-labelledby="guide-common">
+        <h2 className="guide-section-title" id="guide-common">
+          {t("guide.common")}
         </h2>
-        <div className="guide-grid">
-          {testTypes.map(({ code, desc }) => (
-            <article key={code} className="guide-card guide-card-content">
-              <div className="guide-card-head">
-                <Badge variant="outline">{code}</Badge>
-                <h3>{t(`guide.typeTitle.${code.toLowerCase()}`)}</h3>
+        <div className="guide-shared">
+          {sharedChecks.map(([key, Icon]) => (
+            <article key={key}>
+              <Icon aria-hidden="true" />
+              <div>
+                <h3>{t("guide." + key + "Title")}</h3>
+                <p>{t("guide." + key + "Body")}</p>
               </div>
-              <p className="quiet">{desc}</p>
             </article>
           ))}
         </div>
+      </section>
+      <section aria-labelledby="guide-review">
+        <h2 className="guide-section-title" id="guide-review">
+          {t("guide.reviewTitle")}
+        </h2>
+        <ol className="guide-review">
+          {reviewSteps.map(([key, Icon]) => (
+            <li key={key}>
+              <h3>
+                <Icon aria-hidden="true" />
+                {t("guide." + key + "Title")}
+              </h3>
+              <p>{t("guide." + key + "Body")}</p>
+            </li>
+          ))}
+        </ol>
       </section>
 
       <section className="guide-tips" aria-labelledby="selftest-guide-tips">
@@ -121,7 +256,7 @@ export function WelcomeGuide({
           <p className="quiet">{t("guide.tipsBody")}</p>
         </div>
         <Button variant="outline" size="sm" onClick={onStart}>
-          <Terminal aria-hidden="true" />
+          <ArrowRight aria-hidden="true" />
           {t("guide.returnSelfTest")}
         </Button>
       </section>
