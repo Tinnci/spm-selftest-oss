@@ -578,6 +578,14 @@ pub fn read_json_blob_from_dir<T: serde::de::DeserializeOwned>(
 
 impl StoredSelfTestRecord {
     pub fn into_record(self, blobs_dir: &Path) -> SelfTestRecord {
+        self.into_record_with_options(blobs_dir, true)
+    }
+
+    pub fn into_record_with_options(
+        self,
+        blobs_dir: &Path,
+        hydrate_hardware: bool,
+    ) -> SelfTestRecord {
         let packages = match &self.packages_hash {
             Some(hash) => read_blob_from_dir(blobs_dir, hash).unwrap_or(self.packages),
             None => self.packages,
@@ -586,9 +594,13 @@ impl StoredSelfTestRecord {
             Some(hash) => read_blob_from_dir(blobs_dir, hash).unwrap_or(self.features),
             None => self.features,
         };
-        let hardware = match &self.hardware_hash {
-            Some(hash) => read_json_blob_from_dir(blobs_dir, hash).or(self.hardware),
-            None => self.hardware,
+        let hardware = if hydrate_hardware {
+            match &self.hardware_hash {
+                Some(hash) => read_json_blob_from_dir(blobs_dir, hash).or(self.hardware),
+                None => self.hardware,
+            }
+        } else {
+            None
         };
         SelfTestRecord {
             id: self.id,

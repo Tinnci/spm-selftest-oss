@@ -466,6 +466,26 @@ fn main() {
             tauri_plugin_spm_selftest::Builder::new()
                 .adb_resolver(spm_selftest::device_probe::resolve_adb)
                 .adb_watcher(false)
+                .on_op(|event| {
+                    if event.elapsed_ms < 250 && event.error_code.is_none() {
+                        return;
+                    }
+                    let level = if event.error_code.is_some() || event.elapsed_ms >= 1000 {
+                        "WARN"
+                    } else {
+                        "INFO"
+                    };
+                    let mut line = format!("op={} elapsed_ms={}", event.op, event.elapsed_ms);
+                    if let Some(code) = event.error_code.as_deref() {
+                        line.push_str(&format!(" error={code}"));
+                    }
+                    if let Some(obj) = event.meta.as_object()
+                        && !obj.is_empty()
+                    {
+                        line.push_str(&format!(" meta={}", event.meta));
+                    }
+                    app_log::log_event(level, "perf", &line);
+                })
                 .build(),
         );
     let builder = if context.config().plugins.0.contains_key("updater") {

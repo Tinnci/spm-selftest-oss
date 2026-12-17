@@ -328,6 +328,38 @@ pub struct SelfTestDiff {
     pub cdd_props_right_present: bool,
 }
 
+struct CachedAdbVersion {
+    path: std::path::PathBuf,
+    mtime: Option<std::time::SystemTime>,
+    version: String,
+}
+
+async fn resolve_adb_version_cached(adb: &std::path::Path) -> Result<String, String> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Option<CachedAdbVersion>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+    let mtime = std::fs::metadata(adb)
+        .ok()
+        .and_then(|meta| meta.modified().ok());
+    if let Ok(guard) = CACHE.lock()
+        && let Some(cached) = guard.as_ref()
+        && cached.path == adb
+        && cached.mtime == mtime
+    {
+        return Ok(cached.version.clone());
+    }
+    let out = run_adb(adb, &["version"]).await?;
+    let version = out.lines().next().unwrap_or("").trim().to_owned();
+    if let Ok(mut guard) = CACHE.lock() {
+        *guard = Some(CachedAdbVersion {
+            path: adb.to_path_buf(),
+            mtime,
+            version: version.clone(),
+        });
+    }
+    Ok(version)
+}
+
 pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     let Some(adb) = resolve_adb(adb_path.as_deref()) else {
         return SelfTestEnv {
@@ -341,8 +373,8 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     };
 
     let adb_str = adb.to_string_lossy().into_owned();
-    let version = match run_adb(&adb, &["version"]).await {
-        Ok(out) => out.lines().next().unwrap_or("").trim().to_owned(),
+    let version = match resolve_adb_version_cached(&adb).await {
+        Ok(version) => version,
         Err(err) => {
             return SelfTestEnv {
                 adb_found: false,
@@ -376,13 +408,24 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     }
 }
 
-fn load_record_raw(id: &str) -> Result<SelfTestRecord, SelfTestError> {
+fn load_record_with_options(
+    id: &str,
+    hydrate_hardware: bool,
+) -> Result<SelfTestRecord, SelfTestError> {
     let clean = sanitize_id(id).ok_or_else(|| SelfTestError::new("invalid_id"))?;
     let path = records_dir()?.join(format!("{clean}.json"));
     let bytes = std::fs::read(&path).map_err(|_| SelfTestError::new("record_missing"))?;
     let stored = serde_json::from_slice::<StoredSelfTestRecord>(&bytes)
         .map_err(|_| SelfTestError::new("record_missing"))?;
-    Ok(stored.into_record(&blobs_dir()?))
+    Ok(stored.into_record_with_options(&blobs_dir()?, hydrate_hardware))
+}
+
+fn load_record_raw(id: &str) -> Result<SelfTestRecord, SelfTestError> {
+    load_record_with_options(id, true)
+}
+
+pub(crate) fn load_record_for_analysis(id: &str) -> Result<SelfTestRecord, SelfTestError> {
+    load_record_with_options(id, false)
 }
 
 fn upsert_index_summary(
@@ -1270,7 +1313,7 @@ pub fn self_test_preview_recheck(
     id: String,
     baseline_id: Option<String>,
 ) -> Result<Vec<SelfTestCheck>, SelfTestError> {
-    let mut rec = load_record_raw(&id)?;
+    let mut rec = load_record_for_analysis(&id)?;
     normalize_record(&mut rec);
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
@@ -1290,7 +1333,7 @@ pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, Sel
         if item.rules_version >= current {
             continue;
         }
-        let Ok(mut rec) = load_record_raw(&item.id) else {
+        let Ok(mut rec) = load_record_for_analysis(&item.id) else {
             continue;
         };
         normalize_record(&mut rec);
@@ -1392,8 +1435,8 @@ pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
 }
 
 pub fn self_test_diff(left_id: String, right_id: String) -> Result<SelfTestDiff, SelfTestError> {
-    let left = self_test_get(left_id)?;
-    let right = self_test_get(right_id)?;
+    let left = record_with_checks(load_record_for_analysis(&left_id)?);
+    let right = record_with_checks(load_record_for_analysis(&right_id)?);
     Ok(compute_diff(&left, &right))
 }
 

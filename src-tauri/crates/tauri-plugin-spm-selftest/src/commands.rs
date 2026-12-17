@@ -29,8 +29,20 @@ fn emit_op(
 }
 
 #[tauri::command]
-pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
-    self_test::self_test_env(adb_path).await
+pub async fn self_test_env(
+    state: State<'_, PluginState>,
+    adb_path: Option<String>,
+) -> Result<SelfTestEnv, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_env(adb_path).await;
+    emit_op(
+        &state,
+        "self_test_env",
+        started,
+        result.error.as_deref(),
+        serde_json::json!({ "devices": result.devices.len() }),
+    );
+    Ok(result)
 }
 
 #[tauri::command]
@@ -108,13 +120,36 @@ pub async fn self_test_overlay_lookup(
 }
 
 #[tauri::command]
-pub fn self_test_list() -> Result<Vec<SelfTestSummary>, SelfTestError> {
-    self_test::self_test_list()
+pub fn self_test_list(
+    state: State<'_, PluginState>,
+) -> Result<Vec<SelfTestSummary>, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_list();
+    emit_op(
+        &state,
+        "self_test_list",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({ "count": result.as_ref().map(Vec::len).unwrap_or(0) }),
+    );
+    result
 }
 
 #[tauri::command]
-pub fn self_test_get(id: String) -> Result<SelfTestRecord, SelfTestError> {
-    self_test::self_test_get(id)
+pub fn self_test_get(
+    state: State<'_, PluginState>,
+    id: String,
+) -> Result<SelfTestRecord, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_get(id);
+    emit_op(
+        &state,
+        "self_test_get",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -156,29 +191,76 @@ pub fn self_test_rename(id: String, name: String) -> Result<SelfTestRecord, Self
 
 #[tauri::command]
 pub fn self_test_recheck(
+    state: State<'_, PluginState>,
     id: String,
     baseline_id: Option<String>,
 ) -> Result<SelfTestRecord, SelfTestError> {
-    self_test::self_test_recheck(id, baseline_id)
+    let started = Instant::now();
+    let result = self_test::self_test_recheck(id, baseline_id);
+    emit_op(
+        &state,
+        "self_test_recheck",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
 pub fn self_test_preview_recheck(
+    state: State<'_, PluginState>,
     id: String,
     baseline_id: Option<String>,
 ) -> Result<Vec<self_test::SelfTestCheck>, SelfTestError> {
-    self_test::self_test_preview_recheck(id, baseline_id)
+    let started = Instant::now();
+    let result = self_test::self_test_preview_recheck(id, baseline_id);
+    emit_op(
+        &state,
+        "self_test_preview_recheck",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
-pub fn self_test_preview_recheck_outdated()
--> Result<self_test::PreviewOutdatedResult, SelfTestError> {
-    self_test::self_test_preview_recheck_outdated()
+pub fn self_test_preview_recheck_outdated(
+    state: State<'_, PluginState>,
+) -> Result<self_test::PreviewOutdatedResult, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_preview_recheck_outdated();
+    emit_op(
+        &state,
+        "self_test_preview_recheck_outdated",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({
+            "items": result.as_ref().map(|r| r.items.len()).unwrap_or(0),
+            "skipped_frozen": result.as_ref().map(|r| r.skipped_frozen).unwrap_or(0),
+        }),
+    );
+    result
 }
 
 #[tauri::command]
-pub fn self_test_recheck_outdated() -> Result<self_test::RecheckOutdatedResult, SelfTestError> {
-    self_test::self_test_recheck_outdated()
+pub fn self_test_recheck_outdated(
+    state: State<'_, PluginState>,
+) -> Result<self_test::RecheckOutdatedResult, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_recheck_outdated();
+    emit_op(
+        &state,
+        "self_test_recheck_outdated",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({
+            "updated": result.as_ref().map(|r| r.updated_ids.len()).unwrap_or(0),
+            "skipped_frozen": result.as_ref().map(|r| r.skipped_frozen).unwrap_or(0),
+        }),
+    );
+    result
 }
 
 #[tauri::command]
@@ -203,8 +285,21 @@ pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
 }
 
 #[tauri::command]
-pub fn self_test_diff(left_id: String, right_id: String) -> Result<SelfTestDiff, SelfTestError> {
-    self_test::self_test_diff(left_id, right_id)
+pub fn self_test_diff(
+    state: State<'_, PluginState>,
+    left_id: String,
+    right_id: String,
+) -> Result<SelfTestDiff, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_diff(left_id, right_id);
+    emit_op(
+        &state,
+        "self_test_diff",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]

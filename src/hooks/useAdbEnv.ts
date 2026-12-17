@@ -6,6 +6,8 @@ import { useSelfTestHost } from "@/selftest/host-context";
 
 const ENV_POLL_MS = 5000;
 
+const FOCUS_REFRESH_COOLDOWN_MS = 3_000;
+
 export function useAdbEnv({
   busy,
   onError,
@@ -53,8 +55,11 @@ export function useAdbEnv({
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const pollInFlight = useRef(false);
-  const silentRefresh = useRef<() => Promise<void>>(async () => {});
-  silentRefresh.current = async () => {
+  const lastFocusRefreshAtRef = useRef(0);
+  const silentRefresh = useRef<(fromFocus?: boolean) => Promise<void>>(
+    async () => {},
+  );
+  silentRefresh.current = async (fromFocus = false) => {
     if (
       !isDesktop() ||
       pollInFlight.current ||
@@ -65,6 +70,13 @@ export function useAdbEnv({
       document.visibilityState !== "visible"
     ) {
       return;
+    }
+    if (fromFocus) {
+      const now = Date.now();
+      if (now - lastFocusRefreshAtRef.current < FOCUS_REFRESH_COOLDOWN_MS) {
+        return;
+      }
+      lastFocusRefreshAtRef.current = now;
     }
     pollInFlight.current = true;
     try {
@@ -78,7 +90,7 @@ export function useAdbEnv({
   useDeviceWatcher({
     enabled: isDesktop(),
     paused: busy || scanning || adbBusy || waiting,
-    onChange: () => silentRefresh.current(),
+    onChange: () => silentRefresh.current(false),
     fallbackIntervalMs: ENV_POLL_MS,
     listenDeviceTopology: transport.listenDeviceTopology,
   });
@@ -94,7 +106,7 @@ export function useAdbEnv({
       });
       return;
     }
-    const tick = () => void silentRefresh.current();
+    const tick = () => void silentRefresh.current(true);
     const onVisibility = () => {
       if (document.visibilityState === "visible") tick();
     };

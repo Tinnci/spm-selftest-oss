@@ -105,10 +105,10 @@ pub fn baseline_for(record: &SelfTestRecord, index: &[SelfTestSummary]) -> Optio
         return None;
     }
     if !explicit.is_empty() {
-        return load_record_raw(explicit).ok();
+        return load_record_for_analysis(explicit).ok();
     }
     let candidate_id = select_auto_baseline_id(record, index)?;
-    load_record_raw(candidate_id).ok()
+    load_record_for_analysis(candidate_id).ok()
 }
 
 pub fn baseline_for_review(
@@ -120,7 +120,7 @@ pub fn baseline_for_review(
         if id == "__none__" {
             return None;
         }
-        return load_record_raw(id).ok();
+        return load_record_for_analysis(id).ok();
     }
     baseline_for(record, index)
 }
