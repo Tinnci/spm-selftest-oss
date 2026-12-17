@@ -44,9 +44,7 @@ const CDD_CHECK_CODES = new Set([
   "kernel_eol_expired",
   "kernel_eol_expiring",
   "kernel_eol_valid",
-  "mainline_expired",
-  "mainline_expiring",
-  "mainline_valid",
+  "kernel_eol_branch_ref",
 ]);
 
 export type ChecksPanelHandle = {

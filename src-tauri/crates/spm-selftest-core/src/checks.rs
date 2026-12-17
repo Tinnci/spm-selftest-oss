@@ -414,7 +414,6 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
     evaluate_gemini_placement(record, &mut checks);
     evaluate_cdd_checks(record, baseline, &mut checks);
     evaluate_kernel_eol_check(record, reference, &mut checks);
-    evaluate_mainline_check(record, reference, &mut checks);
 
     checks
 }
@@ -465,6 +464,18 @@ fn evaluate_kernel_eol_check(
                 ("branch", matched.branch),
                 ("eol", eol_str),
                 ("reference", ref_str),
+                ("remaining", remaining.to_string()),
+            ],
+        ));
+    } else if matched.match_kind == "branch" {
+        checks.push(with(
+            "pass",
+            "kernel_eol_branch_ref",
+            [
+                ("kernel", kernel.to_owned()),
+                ("version", matched.matched_version),
+                ("branch", matched.branch),
+                ("eol", eol_str),
                 ("remaining", remaining.to_string()),
             ],
         ));
@@ -535,9 +546,9 @@ fn is_valid_baseos_value(raw: &str) -> bool {
 
 fn is_api_level_prop(key: &str) -> bool {
     SMR_API_LEVEL_PROPS.contains(&key)
-        || key.starts_with("ro.board.")
-        || key.starts_with("ro.vendor.api")
-        || key.starts_with("ro.product.first_api")
+        || (key.starts_with("ro.board.") && key.contains("api_level"))
+        || key.starts_with("ro.vendor.api_level")
+        || key.starts_with("ro.product.first_api_level")
 }
 
 fn display_prop(value: &str) -> String {
@@ -889,48 +900,6 @@ fn is_gemini_item(item: &crate::self_test::LauncherItem) -> bool {
             .to_ascii_lowercase()
             .contains("com.google.android.apps.bard")
         || item.title.trim().eq_ignore_ascii_case("gemini")
-}
-
-fn evaluate_mainline_check(
-    record: &SelfTestRecord,
-    reference: NaiveDate,
-    checks: &mut Vec<SelfTestCheck>,
-) {
-    let raw = record
-        .cdd_props
-        .get("cdd.mainline.version")
-        .map(String::as_str)
-        .filter(|v| present(v))
-        .unwrap_or_else(|| field(record, "mainline"))
-        .trim();
-    if !present(raw) {
-        return;
-    }
-    let Some(prefix) = raw.get(0..10) else {
-        return;
-    };
-    let Some(date) = parse_date(prefix) else {
-        return;
-    };
-    let days = valid_days(record);
-    let expiry = date
-        .checked_add_signed(chrono::Duration::days(days))
-        .unwrap_or(date);
-    let remaining = (expiry - reference).num_days();
-    let params = [
-        ("mainline", raw.to_owned()),
-        ("reference", reference.format("%Y-%m-%d").to_string()),
-        ("expiry", expiry.format("%Y-%m-%d").to_string()),
-        ("remaining", remaining.to_string()),
-        ("days_overdue", (-remaining).max(0).to_string()),
-    ];
-    if remaining < 0 {
-        checks.push(with("warn", "mainline_expired", params));
-    } else if remaining <= EXPIRY_WARN_DAYS {
-        checks.push(with("warn", "mainline_expiring", params));
-    } else {
-        checks.push(with("pass", "mainline_valid", params));
-    }
 }
 
 fn evaluate_gemini_placement(record: &SelfTestRecord, checks: &mut Vec<SelfTestCheck>) {
@@ -1614,27 +1583,32 @@ mod tests {
     }
 
     #[test]
-    fn mainline_version_checks_expiry_windows() {
-        let mut expired = record("SMR");
-        expired.patch_reference = "2026-12-17".into();
-        expired
-            .cdd_props
-            .insert("cdd.mainline.version".into(), "2026-08-01S+".into());
-        assert!(has(&evaluate(&expired, None), "mainline_expired", "warn"));
+    fn non_api_ro_board_props_do_not_trigger_api_level_smr_error() {
+        let mut base = record("MR");
+        base.cdd_props
+            .insert("ro.board.hw_rev".into(), "EVT1".into());
+        let mut cur = record("SMR");
+        cur.cdd_props
+            .insert("ro.board.hw_rev".into(), "DVT1".into());
+        let checks = evaluate(&cur, Some(&base));
+        assert!(
+            !checks
+                .iter()
+                .any(|c| c.code == "smr_api_level_prop_changed")
+        );
+    }
 
-        let mut expiring = record("SMR");
-        expiring.patch_reference = "2026-12-17".into();
-        expiring
-            .cdd_props
-            .insert("cdd.mainline.version".into(), "2026-10-01".into());
-        assert!(has(&evaluate(&expiring, None), "mainline_expiring", "warn"));
-
-        let mut valid = record("SMR");
-        valid.patch_reference = "2026-12-17".into();
-        valid
-            .cdd_props
-            .insert("cdd.mainline.version".into(), "2026-11-01".into());
-        assert!(has(&evaluate(&valid, None), "mainline_valid", "pass"));
+    #[test]
+    fn uncatalogued_newer_minor_kernel_reports_branch_reference_eol() {
+        let mut rec = record("SMR");
+        rec.patch_reference = "2026-12-17".into();
+        rec.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "5.15.206-android13-8-00017-g91eb7ccd3875-ab15936213".into(),
+        );
+        let checks = evaluate(&rec, None);
+        assert!(has(&checks, "kernel_eol_branch_ref", "pass"));
+        assert!(!checks.iter().any(|c| c.code == "kernel_eol_valid"));
     }
 
     #[test]

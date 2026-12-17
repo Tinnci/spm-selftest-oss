@@ -1698,13 +1698,7 @@ export function SelfTestPage({
                             detail.patch_reference,
                             detail.patch_valid_days,
                           )
-                        : key === "mainline"
-                          ? patchCountdown(
-                              resolved.slice(0, 10),
-                              detail.patch_reference,
-                              detail.patch_valid_days,
-                            )
-                          : null;
+                        : null;
                     return [
                       {
                         key: key as string,
@@ -1746,7 +1740,10 @@ export function SelfTestPage({
                     const valid = detail.checks.find(
                       (c) => c.code === "kernel_eol_valid",
                     );
-                    const eolCheck = expired ?? expiring ?? valid;
+                    const branchRef = detail.checks.find(
+                      (c) => c.code === "kernel_eol_branch_ref",
+                    );
+                    const eolCheck = expired ?? expiring ?? valid ?? branchRef;
                     const eolTitle = eolCheck
                       ? t("selftest.kernelEolTitle", {
                           branch: eolCheck.params?.branch ?? "",
@@ -1785,6 +1782,16 @@ export function SelfTestPage({
                         {t("selftest.cddKernelEolExpiring", {
                           eol: valid.params?.eol ?? "",
                           days: valid.params?.remaining ?? "",
+                        })}
+                      </Badge>
+                    ) : branchRef ? (
+                      <Badge
+                        variant="outline"
+                        title={eolTitle}
+                        className="selftest-patch-pill"
+                      >
+                        {t("selftest.cddKernelEolBranchRef", {
+                          eol: branchRef.params?.eol ?? "",
                         })}
                       </Badge>
                     ) : (

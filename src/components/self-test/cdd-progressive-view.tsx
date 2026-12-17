@@ -98,6 +98,15 @@ export function CddProgressiveView({
     if (checks.some((c) => c.code === "kernel_eol_valid")) {
       return null;
     }
+    const branchRef = checks.find((c) => c.code === "kernel_eol_branch_ref");
+    if (branchRef) {
+      return {
+        tone: "muted" as const,
+        label: t("selftest.cddKernelEolBranchRef", {
+          eol: branchRef.params?.eol ?? "",
+        }),
+      };
+    }
     return {
       tone: "muted" as const,
       label: t("selftest.cddKernelEolUnknown"),

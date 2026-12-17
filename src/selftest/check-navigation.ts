@@ -66,9 +66,6 @@ const SINGLE_FIELD_BY_CODE: Record<string, string> = {
   bootloader_unlocked: "flash_locked",
   oem_unlock_enabled: "oem_unlock_allowed",
   verity_not_enforcing: "verity_mode",
-  mainline_expired: "mainline",
-  mainline_expiring: "mainline",
-  mainline_valid: "mainline",
 };
 
 const BASELINE_DIFF_FIELD_BY_CODE: Record<string, string> = {
@@ -89,6 +86,7 @@ const SINGLE_CDD_PROP_BY_CODE: Record<string, string> = {
   kernel_eol_expired: "cdd.kernel.release",
   kernel_eol_expiring: "cdd.kernel.release",
   kernel_eol_valid: "cdd.kernel.release",
+  kernel_eol_branch_ref: "cdd.kernel.release",
 };
 
 const KNOWN_FIELD_SET = new Set<string>(FIELD_ORDER);
