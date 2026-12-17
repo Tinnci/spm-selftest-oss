@@ -333,7 +333,7 @@
 }
 .selftest-tabs {
   position: sticky;
-  top: calc(var(--selftest-panel-pad) * -1);
+  top: 0;
   z-index: 3;
   background: var(--card);
   padding-top: 6px;

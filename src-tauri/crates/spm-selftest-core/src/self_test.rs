@@ -456,6 +456,18 @@ pub async fn self_test_wait_device(
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelfTestCollectProgress {
+    pub step: String,
+    pub step_index: usize,
+    pub step_total: usize,
+    pub percent: u8,
+    pub elapsed_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn self_test_run(
     adb_path: Option<String>,
@@ -469,16 +481,61 @@ pub async fn self_test_run(
     patch_reference: Option<String>,
     patch_valid_days: Option<u32>,
 ) -> Result<SelfTestRecord, SelfTestError> {
+    self_test_run_with_progress(
+        adb_path,
+        serial,
+        note,
+        name,
+        test_type,
+        tags,
+        model_code,
+        ota_version,
+        patch_reference,
+        patch_valid_days,
+        |_| {},
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn self_test_run_with_progress<F>(
+    adb_path: Option<String>,
+    serial: String,
+    note: Option<String>,
+    name: Option<String>,
+    test_type: Option<String>,
+    tags: Option<Vec<String>>,
+    model_code: Option<String>,
+    ota_version: Option<String>,
+    patch_reference: Option<String>,
+    patch_valid_days: Option<u32>,
+    mut on_progress: F,
+) -> Result<SelfTestRecord, SelfTestError>
+where
+    F: FnMut(SelfTestCollectProgress),
+{
+    const STEP_TOTAL: usize = 6;
     let serial = serial.trim().to_owned();
     if serial.is_empty() {
         return Err(SelfTestError::new("collect_failed"));
     }
     let adb = resolve_adb(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
     let started = std::time::Instant::now();
+    let mut emit = |step: &str, step_index: usize, percent: u8, detail: Option<String>| {
+        on_progress(SelfTestCollectProgress {
+            step: step.to_owned(),
+            step_index,
+            step_total: STEP_TOTAL,
+            percent,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            detail,
+        });
+    };
     let device = capture::Device {
         adb: &adb,
         serial: &serial,
     };
+    emit("properties", 1, 6, None);
     let prop_args = ["-s", serial.as_str(), "shell", "getprop"];
     let (version, props) = tokio::join!(run_adb(&adb, &["version"]), run_adb(&adb, &prop_args));
     let adb_version = version
@@ -496,6 +553,11 @@ pub async fn self_test_run(
     }
     let mut fields = extract_key_fields(&prop_map);
     let properties_ms = started.elapsed().as_millis() as u64;
+    let model_hint = fields
+        .get("model")
+        .filter(|v| v.as_str() != "(not set)")
+        .cloned();
+    emit("packages", 2, 18, model_hint);
     let ((pkg_raw, feat_raw, lib_raw), packages_ms) = capture::timed(async {
         tokio::join!(
             device.shell("pm list package"),
@@ -506,6 +568,12 @@ pub async fn self_test_run(
     .await;
     let packages = clean_list_lines(&pkg_raw, "package:");
     let features = clean_list_lines(&feat_raw, "feature:");
+    emit(
+        "drm",
+        3,
+        36,
+        Some(format!("{} / {}", packages.len(), features.len())),
+    );
     let (
         ((widevine, dumpsys_media_drm, dumpsys_aidl_widevine, dumpsys_media_metrics), svc_raw),
         drm_ms,
@@ -650,6 +718,14 @@ pub async fn self_test_run(
         }
     }
 
+    let drm_hint = if !widevine.level.is_empty() {
+        Some(format!("Widevine {}", widevine.level))
+    } else if !widevine.inferred_level.is_empty() {
+        Some(format!("Widevine {}", widevine.inferred_level))
+    } else {
+        None
+    };
+    emit("launcher_cdd", 4, 54, drm_hint);
     let ((launcher, launcher_ms), ((vintf_raw, apex_raw, ver_raw), cdd_ms)) = tokio::join!(
         capture::timed(collect_launcher_layout(&adb, &serial)),
         capture::timed(async {
@@ -662,6 +738,7 @@ pub async fn self_test_run(
         })
     );
     let launcher_layout = Some(launcher);
+    emit("hardware", 5, 74, None);
     let (mut hardware_snapshot, hardware_ms) =
         capture::timed(collect_hardware(&adb, &serial, &prop_map)).await;
     hardware_snapshot.capture_ms = BTreeMap::from([
@@ -741,7 +818,8 @@ pub async fn self_test_run(
         artifacts: Artifacts::default(),
     };
 
-    let mut index = read_index()?;
+    emit("evaluate_save", 6, 90, None);
+    let mut index = read_hydrated_index()?;
     recompute_checks(&mut record, &index);
     let wanted = name
         .map(|value| sanitize_name(&value))
@@ -751,6 +829,7 @@ pub async fn self_test_run(
     save_record_internal(&record)?;
     index.insert(0, summary_of(&record));
     write_index(&index)?;
+    emit("done", 6, 100, None);
     Ok(record)
 }
 

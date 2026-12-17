@@ -243,6 +243,24 @@ export type HardwareSnapshot = {
   issues: string[];
 };
 
+export type SelfTestCollectStep =
+  | "properties"
+  | "packages"
+  | "drm"
+  | "launcher_cdd"
+  | "hardware"
+  | "evaluate_save"
+  | "done";
+
+export type SelfTestCollectProgress = {
+  step: SelfTestCollectStep;
+  stepIndex: number;
+  stepTotal: number;
+  percent: number;
+  elapsedMs: number;
+  detail?: string | null;
+};
+
 export type SelfTestRecord = {
   id: string;
   collected_at: string;

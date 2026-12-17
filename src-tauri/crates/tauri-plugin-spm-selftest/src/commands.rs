@@ -7,7 +7,7 @@ use spm_selftest_core::self_test::{
     self, BackupArchiveSummary, LauncherLayout, SelfTestDiff, SelfTestEnv, SelfTestError,
     SelfTestRecord, SelfTestSummary, XlsxOptions,
 };
-use tauri::{AppHandle, Runtime, State};
+use tauri::{AppHandle, Emitter, Runtime, State};
 
 use crate::{OpEvent, PluginState};
 
@@ -49,7 +49,8 @@ pub async fn self_test_wait_device(
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-pub async fn self_test_run(
+pub async fn self_test_run<R: Runtime>(
+    app: AppHandle<R>,
     state: State<'_, PluginState>,
     adb_path: Option<String>,
     serial: String,
@@ -63,7 +64,7 @@ pub async fn self_test_run(
     patch_valid_days: Option<u32>,
 ) -> Result<SelfTestRecord, SelfTestError> {
     let started = Instant::now();
-    let result = self_test::self_test_run(
+    let result = self_test::self_test_run_with_progress(
         adb_path,
         serial,
         note,
@@ -74,6 +75,9 @@ pub async fn self_test_run(
         ota_version,
         patch_reference,
         patch_valid_days,
+        |progress| {
+            let _ = app.emit("self-test:collect-progress", &progress);
+        },
     )
     .await;
     emit_op(

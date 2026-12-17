@@ -1,9 +1,26 @@
 import { useEffect, useState } from "react";
-import type { AdbDevice, SelfTestRecord, TestType } from "@/api/self_test";
+import { listen } from "@tauri-apps/api/event";
+import type {
+  AdbDevice,
+  SelfTestCollectProgress,
+  SelfTestCollectStep,
+  SelfTestRecord,
+  TestType,
+} from "@/api/self_test";
 import { localDate } from "@/selftest/date";
 import { errorText } from "@/selftest/errors";
 import { useSelfTestHost } from "@/selftest/host-context";
 import { useAdbEnv } from "./useAdbEnv";
+
+const STEP_PREVIOUS: Partial<Record<SelfTestCollectStep, SelfTestCollectStep>> =
+  {
+    packages: "properties",
+    drm: "packages",
+    launcher_cdd: "drm",
+    hardware: "launcher_cdd",
+    evaluate_save: "hardware",
+    done: "evaluate_save",
+  };
 
 export function useSelfTestCollection({
   loadingRecords,
@@ -21,6 +38,12 @@ export function useSelfTestCollection({
   const { client, transport } = useSelfTestHost();
   const [open, setOpen] = useState(false);
   const [collecting, setCollecting] = useState(false);
+  const [collectProgress, setCollectProgress] =
+    useState<SelfTestCollectProgress | null>(null);
+  const [stepDetails, setStepDetails] = useState<
+    Partial<Record<SelfTestCollectStep, string>>
+  >({});
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState({
     name: "",
@@ -44,9 +67,57 @@ export function useSelfTestCollection({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!collecting) return;
+    setElapsedSeconds(0);
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [collecting]);
+
+  useEffect(() => {
+    if (!collecting || !transport.isDesktop()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    const safeUnlisten = (fn: (() => void) | undefined) => {
+      if (!fn) return;
+      try {
+        fn();
+      } catch {
+        return;
+      }
+    };
+    void listen<SelfTestCollectProgress>(
+      "self-test:collect-progress",
+      (event) => {
+        if (!active) return;
+        const payload = event.payload;
+        setCollectProgress(payload);
+        const prevStep = STEP_PREVIOUS[payload.step];
+        if (prevStep && payload.detail) {
+          const detailText = payload.detail;
+          setStepDetails((prev) => ({ ...prev, [prevStep]: detailText }));
+        }
+      },
+    )
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else safeUnlisten(fn);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      safeUnlisten(unlisten);
+    };
+  }, [collecting, transport]);
+
   const run = async () => {
     if (!ready || busy || blocked) return;
     setCollecting(true);
+    setCollectProgress(null);
+    setStepDetails({});
     setError("");
     try {
       const record = await client.run({
@@ -63,6 +134,7 @@ export function useSelfTestCollection({
       setError(errorText(error));
     } finally {
       setCollecting(false);
+      setCollectProgress(null);
     }
   };
 
@@ -74,6 +146,9 @@ export function useSelfTestCollection({
     busy,
     blocked,
     collecting,
+    collectProgress,
+    stepDetails,
+    elapsedSeconds,
     error,
     open,
     onOpenChange: (next: boolean) => {

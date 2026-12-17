@@ -1664,10 +1664,10 @@ h1 {
   align-items: center;
   gap: 10px;
   position: sticky;
-  top: 44px;
+  top: 42px;
   z-index: 2;
   background: var(--card);
-  padding-block: 2px;
+  padding-block: 6px;
 }
 .selftest-list-count {
   flex: none;

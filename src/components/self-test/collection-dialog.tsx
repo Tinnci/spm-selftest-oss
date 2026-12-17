@@ -1,7 +1,7 @@
 import { useRef } from "react";
-import { Play, Plus } from "lucide-react";
+import { Check, Circle, Play, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { TestType } from "@/api/self_test";
+import type { SelfTestCollectStep, TestType } from "@/api/self_test";
 import { AdbEnableGuide } from "@/components/adb-enable-guide";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,8 +18,18 @@ import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { useSelfTestCollection } from "@/hooks/useSelfTestCollection";
 import { TEST_TYPES } from "@/selftest/constants";
+import { formatElapsedDuration } from "@/selftest/flash-i18n";
 import { DeviceBar } from "./device-bar";
 import { Field } from "./field";
+
+const COLLECT_STEPS: SelfTestCollectStep[] = [
+  "properties",
+  "packages",
+  "drm",
+  "launcher_cdd",
+  "hardware",
+  "evaluate_save",
+];
 
 export function CollectionDialog({
   collection,
@@ -39,6 +49,9 @@ export function CollectionDialog({
     busy,
     blocked,
     collecting,
+    collectProgress,
+    stepDetails,
+    elapsedSeconds,
     error,
     open,
     onOpenChange,
@@ -310,9 +323,85 @@ export function CollectionDialog({
             ) : null}
           </fieldset>
           {collecting ? (
-            <div className="selftest-collect-progress" role="status">
-              <span className="quiet">{t("selftest.collectProgress")}</span>
-              <Progress value={null} />
+            <div
+              className="selftest-collect-progress grid gap-2 rounded-lg border bg-muted/25 p-3"
+              role="status"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-foreground">
+                  {collectProgress
+                    ? t(`selftest.collectStepActive.${collectProgress.step}`, {
+                        defaultValue: t("selftest.collectProgress"),
+                      })
+                    : t("selftest.collectProgress")}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {[
+                    collectProgress
+                      ? `${collectProgress.stepIndex}/${collectProgress.stepTotal}`
+                      : null,
+                    collectProgress ? `${collectProgress.percent}%` : null,
+                    elapsedSeconds > 0
+                      ? formatElapsedDuration(elapsedSeconds)
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </div>
+              <Progress
+                value={collectProgress?.percent ?? null}
+                size="md"
+                tone={collectProgress?.step === "done" ? "success" : "default"}
+                noBackwardTransition
+              />
+              <ol className="grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-3">
+                {COLLECT_STEPS.map((stepId, idx) => {
+                  const stepNum = idx + 1;
+                  const curIndex = collectProgress?.stepIndex ?? 1;
+                  const isDone =
+                    collectProgress?.step === "done" || curIndex > stepNum;
+                  const isActive =
+                    collectProgress?.step !== "done" && curIndex === stepNum;
+                  const detail = stepDetails[stepId];
+                  return (
+                    <li
+                      key={stepId}
+                      className={
+                        isActive
+                          ? "flex min-w-0 items-center gap-1.5 rounded border border-primary/40 bg-primary/8 px-2 py-1 font-medium text-foreground"
+                          : isDone
+                            ? "flex min-w-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-foreground"
+                            : "flex min-w-0 items-center gap-1.5 rounded border border-transparent px-2 py-1 text-muted-foreground"
+                      }
+                    >
+                      {isDone ? (
+                        <Check
+                          size={11}
+                          className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                      ) : isActive ? (
+                        <Spinner />
+                      ) : (
+                        <Circle
+                          size={7}
+                          className="shrink-0 opacity-45"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate">
+                        {t(`selftest.collectStep.${stepId}`)}
+                      </span>
+                      {isDone && detail ? (
+                        <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {detail}
+                        </span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ol>
             </div>
           ) : null}
 
