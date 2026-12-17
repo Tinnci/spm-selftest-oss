@@ -277,7 +277,7 @@ describe("SelfTestPage", () => {
         name: "DEMO_IR_V14_20261119",
       }),
     ).toBeTruthy();
-    expect(screen.getByText("IR · DEMO-R14-001")).toBeTruthy();
+    expect(screen.getByText("IR · OTA2 · 2026-11-01")).toBeTruthy();
     expect(selfTestEnv).toHaveBeenCalled();
     expect(selfTestGet).toHaveBeenCalledWith(summary.id);
   });

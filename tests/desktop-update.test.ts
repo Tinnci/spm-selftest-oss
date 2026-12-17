@@ -284,3 +284,43 @@ it("renders markdown release notes and toggles long notes", () => {
   fireEvent.click(screen.getByRole("button", { name: /Show more|展开全部/ }));
   expect(screen.getByText("Item 7")).toBeTruthy();
 });
+
+it("displays downloaded size, speed, and ETA during desktop update download", () => {
+  const { container } = render(
+    createElement(UpdateSettings, {
+      update: {
+        enabled: true,
+        status: "installing",
+        checkState: "updateAvailable",
+        channel: "dev",
+        availableVersion: "0.1.67-dev.1",
+        availableChannel: "dev",
+        latestVersion: "0.1.67-dev.1",
+        latestPubDate: null,
+        notes: null,
+        releaseUrl: null,
+        promotedEquivalent: false,
+        portable: false,
+        portableReplace: false,
+        progress: {
+          stage: "downloading",
+          downloaded: 18 * 1024 * 1024,
+          total: 30 * 1024 * 1024,
+          bytesPerSec: Math.round(2.5 * 1024 * 1024),
+          etaSeconds: 5,
+        },
+        installerPath: null,
+        checkForUpdate: vi.fn(),
+        install: vi.fn(),
+      },
+      collecting: false,
+      version: "0.1.66",
+    }),
+  );
+
+  const statusNode = container.querySelector('[role="status"]');
+  expect(statusNode?.textContent).toContain("60%");
+  expect(statusNode?.textContent).toContain("18.0 MB / 30.0 MB");
+  expect(statusNode?.textContent).toContain("2.5 MB/s");
+  expect(statusNode?.textContent).toContain("~5s");
+});

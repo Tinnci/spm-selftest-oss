@@ -24,6 +24,7 @@ import type { useSelfTestCollection } from "@/hooks/useSelfTestCollection";
 import { TEST_TYPES } from "@/selftest/constants";
 import { formatElapsedDuration } from "@/selftest/flash-i18n";
 import { DeviceBar } from "./device-bar";
+import { formatSelectBaselineOption } from "@/selftest/record-identity";
 import { Field } from "./field";
 
 const OFFLINE_STEPS: SelfTestCollectStep[] = ["scan", "metadata", "verify"];
@@ -295,8 +296,7 @@ export function CollectionDialog({
                     <option value="__none__">{t("selftest.pf.none")}</option>
                     {records.map((r) => (
                       <option key={r.id} value={r.id}>
-                        {r.is_preflight ? "ZIP" : "ADB/CTS"} ·{" "}
-                        {r.name || r.build}
+                        {formatSelectBaselineOption(r)}
                       </option>
                     ))}
                   </select>

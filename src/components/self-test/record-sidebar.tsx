@@ -39,6 +39,10 @@ import { ContextTarget, type ContextAction } from "@/components/context-menu";
 import { locale } from "@/i18n";
 import { TEST_TYPES } from "@/selftest/constants";
 import { formatIsoTimestamp, formatRelativeTime } from "@/selftest/date";
+import {
+  formatRecordPrimaryLabel,
+  parseRecordIdentity,
+} from "@/selftest/record-identity";
 import type { RecordTagVisibility } from "@/preferences";
 import type { RecordSort } from "@/hooks/useRecordBrowser";
 import {
@@ -576,35 +580,70 @@ export function RecordSidebar({
                             void handleSelectRecord(rec.id);
                           }}
                         >
-                          <div className="selftest-record-top">
-                            <strong
-                              title={rec.name || rec.model_code || rec.model}
-                            >
-                              <Smartphone size={13} aria-hidden="true" />
-                              <span>
-                                <HighlightText
-                                  text={rec.name || rec.model_code || rec.model}
-                                  query={recordQuery}
-                                />
-                              </span>
-                            </strong>
-                          </div>
-                          <div className="selftest-record-meta">
-                            <span className="selftest-record-build">
-                              {rec.test_type ? `${rec.test_type} · ` : ""}
-                              <HighlightText
-                                text={rec.build}
-                                query={recordQuery}
-                              />
-                            </span>
-                            <time
-                              className="quiet"
-                              dateTime={rec.collected_at}
-                              title={formatIsoTimestamp(rec.collected_at)}
-                            >
-                              {formatRelativeTime(rec.collected_at, locale())}
-                            </time>
-                          </div>
+                          {(() => {
+                            const identity = parseRecordIdentity(rec);
+                            const primaryLabel = formatRecordPrimaryLabel(rec);
+                            const trimmedQuery = recordQuery
+                              .trim()
+                              .toLowerCase();
+                            const showRawBuildForSearch =
+                              Boolean(trimmedQuery) &&
+                              !primaryLabel
+                                .toLowerCase()
+                                .includes(trimmedQuery) &&
+                              (rec.build.toLowerCase().includes(trimmedQuery) ||
+                                rec.name.toLowerCase().includes(trimmedQuery));
+                            const secondaryText = showRawBuildForSearch
+                              ? [identity.testType, rec.build]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : [
+                                  identity.testType,
+                                  identity.isCustomName
+                                    ? identity.versionLabel
+                                    : null,
+                                  identity.patch || identity.buildDate,
+                                  identity.nonUserBuildType,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ");
+                            return (
+                              <>
+                                <div className="selftest-record-top">
+                                  <strong title={identity.tooltip}>
+                                    <Smartphone size={13} aria-hidden="true" />
+                                    <span>
+                                      <HighlightText
+                                        text={primaryLabel}
+                                        query={recordQuery}
+                                      />
+                                    </span>
+                                  </strong>
+                                </div>
+                                <div className="selftest-record-meta">
+                                  <span
+                                    className="selftest-record-build"
+                                    title={identity.fullBuild || undefined}
+                                  >
+                                    <HighlightText
+                                      text={secondaryText || rec.build}
+                                      query={recordQuery}
+                                    />
+                                  </span>
+                                  <time
+                                    className="quiet"
+                                    dateTime={rec.collected_at}
+                                    title={formatIsoTimestamp(rec.collected_at)}
+                                  >
+                                    {formatRelativeTime(
+                                      rec.collected_at,
+                                      locale(),
+                                    )}
+                                  </time>
+                                </div>
+                              </>
+                            );
+                          })()}
                           <div className="selftest-record-badges">
                             {rec.is_preflight && (
                               <Badge variant="secondary">

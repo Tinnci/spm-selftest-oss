@@ -14,6 +14,7 @@ import { UpdateNotes } from "@/components/update-notes";
 import type { useDesktopUpdate } from "@/hooks/useDesktopUpdate";
 import { t } from "@/i18n";
 import { parseAppBuildInfo, type UpdateChannel } from "@/preferences";
+import { formatBytes, formatTransferStats } from "@/selftest/flash-i18n";
 
 export function UpdateSettings({
   update,
@@ -53,14 +54,28 @@ export function UpdateSettings({
     if (status !== "installing") return "";
     if (!progress) return t("settings.update.installing");
     if (progress.stage === "downloading") {
+      const stats = formatTransferStats(
+        progress.bytesPerSec,
+        progress.etaSeconds,
+      );
       if (progress.total && progress.total > 0) {
         const percent = Math.min(
           100,
           Math.round((progress.downloaded / progress.total) * 100),
         );
-        return t("settings.update.stage.downloadingPercent", { percent });
+        const parts = [
+          t("settings.update.stage.downloadingPercent", { percent }),
+          `${formatBytes(progress.downloaded)} / ${formatBytes(progress.total)}`,
+        ];
+        if (stats) parts.push(stats);
+        return parts.join(" · ");
       }
-      return t("settings.update.stage.downloading");
+      const parts = [t("settings.update.stage.downloading")];
+      if (progress.downloaded > 0) {
+        parts.push(formatBytes(progress.downloaded));
+      }
+      if (stats) parts.push(stats);
+      return parts.join(" · ");
     }
     return t(`settings.update.stage.${progress.stage}`);
   })();

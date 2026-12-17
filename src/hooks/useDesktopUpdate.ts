@@ -32,6 +32,8 @@ export type UpdateProgress = {
   stage: "downloading" | "verifying" | "staging" | "launching";
   downloaded: number;
   total?: number | null;
+  bytesPerSec?: number | null;
+  etaSeconds?: number | null;
 };
 
 type InstallOutcome = {

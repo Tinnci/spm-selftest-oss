@@ -413,7 +413,11 @@ export function formatTransferStats(
   }
   if (etaSeconds !== null && etaSeconds !== undefined && etaSeconds >= 0) {
     const rounded = Math.round(etaSeconds);
-    if (rounded >= 60) {
+    if (rounded >= 3600) {
+      const hours = Math.floor(rounded / 3600);
+      const mins = Math.floor((rounded % 3600) / 60);
+      parts.push(`~${hours}h ${mins}m`);
+    } else if (rounded >= 60) {
       const mins = Math.floor(rounded / 60);
       const secs = rounded % 60;
       parts.push(`~${mins}m ${secs}s`);

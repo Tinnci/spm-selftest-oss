@@ -34,15 +34,17 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatIsoTimestamp } from "@/selftest/date";
+import {
+  formatRecordPrimaryLabel,
+  isSameModelRecord,
+  parseRecordIdentity,
+} from "@/selftest/record-identity";
 
-function baselineName(record: SelfTestSummary) {
-  return (
-    record.name.trim() ||
-    [record.model_code || record.model, record.build]
-      .filter(Boolean)
-      .join(" · ") ||
-    record.id
-  );
+function baselineName(
+  record: SelfTestSummary,
+  options?: { omitModel?: boolean },
+) {
+  return formatRecordPrimaryLabel(record, options);
 }
 
 function BaselineName({ name }: { name: string }) {
@@ -129,6 +131,19 @@ export function RecordDetailHeader({
   extraActions?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const detailModelRef = {
+    model: detail.fields.model ?? "",
+    model_code: detail.model_code ?? "",
+  };
+  const baselineIdentity = baselineSummary
+    ? parseRecordIdentity(baselineSummary)
+    : null;
+  const baselineSameModel = baselineSummary
+    ? isSameModelRecord(baselineSummary, detailModelRef)
+    : false;
+  const baselineTriggerLabel = baselineSummary
+    ? baselineName(baselineSummary, { omitModel: baselineSameModel })
+    : "";
   const baselineControl = onSelectComplianceBaseline ? (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -145,17 +160,30 @@ export function RecordDetailHeader({
                 : t("selftest.noBaseline"),
             ].join(" · ")}
             title={
-              lockedBaseline ? t("selftest.baseline.readOnlyHint") : undefined
+              lockedBaseline
+                ? t("selftest.baseline.readOnlyHint")
+                : baselineIdentity?.tooltip
             }
           >
-            {baselineSummary ? (
+            {baselineSummary && baselineIdentity ? (
               <>
                 <span className="selftest-baseline-label">
                   {t("selftest.baseline.label")}
                 </span>
-                <BaselineName name={baselineName(baselineSummary)} />
-                <time dateTime={baselineSummary.collected_at}>
-                  {baselineSummary.collected_at.slice(0, 10)}
+                <span className="selftest-baseline-main">
+                  {baselineIdentity.testType ? (
+                    <span className="selftest-baseline-type">
+                      {baselineIdentity.testType}
+                    </span>
+                  ) : null}
+                  <BaselineName name={baselineTriggerLabel} />
+                </span>
+                <time
+                  dateTime={
+                    baselineIdentity.patch || baselineSummary.collected_at
+                  }
+                >
+                  {baselineIdentity.patch || baselineIdentity.collectedDate}
                 </time>
               </>
             ) : (
@@ -191,33 +219,46 @@ export function RecordDetailHeader({
           </DropdownMenuItem>
         ) : (
           baselineCandidates.map((candidate) => {
-            const candidateLabel = baselineName(candidate);
+            const candidateIdentity = parseRecordIdentity(candidate);
+            const candidateSameModel = isSameModelRecord(
+              candidate,
+              detailModelRef,
+            );
+            const candidateLabel = baselineName(candidate, {
+              omitModel: candidateSameModel,
+            });
             const metadata = [
-              candidate.model_code || candidate.model,
-              candidate.ota_version,
-              candidate.build,
+              candidateIdentity.testType,
+              candidateIdentity.isCustomName
+                ? candidateIdentity.versionLabel
+                : null,
+              !candidateSameModel && candidateIdentity.isCustomName
+                ? candidateIdentity.modelLabel
+                : null,
+              candidateIdentity.patch,
+              candidate.android ? `Android ${candidate.android}` : null,
+              candidateIdentity.nonUserBuildType,
+              formatIsoTimestamp(candidate.collected_at, false),
             ].filter(
-              (value, index, fields) =>
-                value &&
-                (value === candidate.ota_version ||
-                  !candidateLabel.includes(value)) &&
-                fields.indexOf(value) === index,
+              (value, index, fields): value is string =>
+                Boolean(value) && fields.indexOf(value) === index,
             );
             const isCurrent = candidate.id === baselineSummary?.id;
             return (
               <DropdownMenuItem
                 key={candidate.id}
+                title={candidateIdentity.tooltip}
                 onClick={() =>
-                  onSelectComplianceBaseline(candidate.id, candidateLabel)
+                  onSelectComplianceBaseline(
+                    candidate.id,
+                    baselineName(candidate),
+                  )
                 }
               >
                 <span className="selftest-baseline-option">
                   <BaselineName name={candidateLabel} />
                   <span className="selftest-baseline-meta">
-                    {[
-                      ...metadata,
-                      formatIsoTimestamp(candidate.collected_at, false),
-                    ].join(" · ")}
+                    {metadata.join(" · ")}
                   </span>
                 </span>
                 <span className="selftest-baseline-icons" aria-hidden="true">
@@ -231,9 +272,9 @@ export function RecordDetailHeader({
       </DropdownMenuContent>
     </DropdownMenu>
   ) : baselineSummary ? (
-    <span className="quiet">
+    <span className="quiet" title={baselineIdentity?.tooltip}>
       {t("selftest.autoBaseline", {
-        name: baselineName(baselineSummary),
+        name: baselineTriggerLabel,
       })}
     </span>
   ) : null;

@@ -13,7 +13,13 @@ import { HighlightText } from "@/components/ui/highlight-text";
 import { SearchInput } from "@/components/ui/search-input";
 import { Spinner } from "@/components/ui/spinner";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
-import { formatIsoTimestamp } from "@/selftest/date";
+import {
+  formatRecordPrimaryLabel,
+  formatSelectBaselineOption,
+  identityInputFromRecord,
+  isSameModelRecord,
+  parseRecordIdentity,
+} from "@/selftest/record-identity";
 import { MonoList } from "./filterable-mono-list";
 import { CddProgressiveView } from "./cdd-progressive-view";
 import {
@@ -171,6 +177,20 @@ export function DiffPanel({
       ? true
       : `${c.key} ${c.left} ${c.right}`.toLowerCase().includes(diffTerm),
   );
+  const detailInput = identityInputFromRecord(detail);
+  const detailIdentity = parseRecordIdentity(detailInput);
+  const baselineIdentity = baselineRecord
+    ? parseRecordIdentity(baselineRecord)
+    : null;
+  const pairSameModel = baselineRecord
+    ? isSameModelRecord(baselineRecord, detailInput)
+    : false;
+  const baselinePrimary = baselineRecord
+    ? formatRecordPrimaryLabel(baselineRecord, { omitModel: pairSameModel })
+    : "";
+  const detailPrimary = formatRecordPrimaryLabel(detailInput, {
+    omitModel: pairSameModel,
+  });
   const cddLeftMissing = diff?.cdd_props_left_present === false;
   const cddRightMissing = diff?.cdd_props_right_present === false;
   const cddUnavailable = cddLeftMissing || cddRightMissing;
@@ -208,8 +228,8 @@ export function DiffPanel({
             className={`selftest-cdd-side-dot ${cddLeftMissing ? "is-missing" : "is-present"}`}
             aria-hidden="true"
           />
-          <strong>
-            {baselineRecord?.name || t("selftest.diffCompareRef")}
+          <strong title={baselineIdentity?.tooltip}>
+            {baselinePrimary || t("selftest.diffCompareRef")}
           </strong>
           <span className="quiet">
             ·{" "}
@@ -226,8 +246,8 @@ export function DiffPanel({
             className={`selftest-cdd-side-dot ${cddRightMissing ? "is-missing" : "is-present"}`}
             aria-hidden="true"
           />
-          <strong>
-            {detail.name || detail.fields.build || t("selftest.diffTarget")}
+          <strong title={detailIdentity.tooltip}>
+            {detailPrimary || t("selftest.diffTarget")}
           </strong>
           <span className="quiet">
             ·{" "}
@@ -349,22 +369,19 @@ export function DiffPanel({
         <p className="quiet">{t("selftest.check.mixed_inventory_sources")}</p>
       )}
       <div className="selftest-diff-pair">
-        <div className="selftest-diff-side">
+        <div className="selftest-diff-side" title={baselineIdentity?.tooltip}>
           <span className="selftest-diff-role">
             {t("selftest.diffCompareRef")}
           </span>
-          <strong>
-            {baselineRecord?.name ||
-              baselineRecord?.model_code ||
-              baselineRecord?.model ||
-              t("selftest.compareNone")}
-          </strong>
-          {baselineRecord ? (
+          <strong>{baselinePrimary || t("selftest.compareNone")}</strong>
+          {baselineIdentity ? (
             <span className="quiet">
               {[
-                baselineRecord.ota_version,
-                baselineRecord.build,
-                baselineRecord.collected_at.slice(0, 10),
+                baselineIdentity.testType,
+                pairSameModel ? baselineIdentity.modelLabel : null,
+                baselineIdentity.patch,
+                baselineIdentity.nonUserBuildType,
+                baselineIdentity.collectedDate,
               ]
                 .filter(Boolean)
                 .join(" · ")}
@@ -372,14 +389,19 @@ export function DiffPanel({
           ) : null}
         </div>
         <ArrowLeftRight className="selftest-diff-arrow" aria-hidden="true" />
-        <div className="selftest-diff-side is-target">
+        <div
+          className="selftest-diff-side is-target"
+          title={detailIdentity.tooltip}
+        >
           <span className="selftest-diff-role">{t("selftest.diffTarget")}</span>
-          <strong>{detail.name || detail.fields.build}</strong>
+          <strong>{detailPrimary}</strong>
           <span className="quiet">
             {[
-              detail.ota_version,
-              detail.fields.build,
-              detail.collected_at.slice(0, 10),
+              detailIdentity.testType,
+              pairSameModel ? detailIdentity.modelLabel : null,
+              detailIdentity.patch,
+              detailIdentity.nonUserBuildType,
+              detailIdentity.collectedDate,
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -397,9 +419,7 @@ export function DiffPanel({
           <option value="">{t("selftest.compareNone")}</option>
           {compareCandidates.map((r) => (
             <option key={r.id} value={r.id}>
-              {r.model_code || r.model}
-              {r.ota_version ? " · " + r.ota_version : ""} · {r.build} (
-              {formatIsoTimestamp(r.collected_at, false)})
+              {formatSelectBaselineOption(r)}
             </option>
           ))}
         </select>

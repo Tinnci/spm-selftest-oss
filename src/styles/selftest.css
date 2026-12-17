@@ -1865,6 +1865,26 @@
 .selftest-baseline-label {
   font-weight: 500;
 }
+.selftest-baseline-main {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.selftest-baseline-type {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--line));
+  background: color-mix(in srgb, var(--background) 80%, transparent);
+  color: var(--foreground);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.5;
+}
 .selftest-baseline-name {
   color: var(--foreground);
   font-weight: 600;
@@ -1879,6 +1899,7 @@
     grid-template-columns: 1fr auto auto;
     gap: 3px 8px;
   }
+  .selftest-baseline-trigger .selftest-baseline-main,
   .selftest-baseline-trigger .selftest-baseline-name {
     grid-area: 2 / 1 / auto / -1;
   }

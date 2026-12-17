@@ -908,6 +908,7 @@ h1 {
 }
 .settings-update-status {
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .settings-update-channel {
   display: flex;

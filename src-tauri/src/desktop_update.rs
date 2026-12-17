@@ -6,7 +6,7 @@ use std::{
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{LazyLock, Once},
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[cfg(any(windows, test))]
 use std::{fs::File, io::Write};
@@ -128,6 +128,75 @@ struct UpdateProgressEvent {
     stage: &'static str,
     downloaded: u64,
     total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes_per_sec: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eta_seconds: Option<u64>,
+}
+
+struct DownloadRateTracker {
+    started: Instant,
+    last_sample_at: Instant,
+    last_sample_bytes: u64,
+    smoothed_bps: Option<f64>,
+}
+
+impl DownloadRateTracker {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            last_sample_at: now,
+            last_sample_bytes: 0,
+            smoothed_bps: None,
+        }
+    }
+
+    fn sample_at(
+        &mut self,
+        now: Instant,
+        downloaded: u64,
+        total: Option<u64>,
+    ) -> (Option<u64>, Option<u64>) {
+        let total_elapsed = now.duration_since(self.started).as_secs_f64();
+        if total_elapsed < 0.1 || downloaded == 0 {
+            return (None, None);
+        }
+        let delta_secs = now.duration_since(self.last_sample_at).as_secs_f64();
+        let delta_bytes = downloaded.saturating_sub(self.last_sample_bytes);
+        let rate = if delta_secs >= 0.25 && delta_bytes > 0 {
+            let instant_bps = delta_bytes as f64 / delta_secs;
+            let next = match self.smoothed_bps {
+                Some(prev) => prev * 0.7 + instant_bps * 0.3,
+                None => downloaded as f64 / total_elapsed,
+            };
+            self.last_sample_at = now;
+            self.last_sample_bytes = downloaded;
+            self.smoothed_bps = Some(next);
+            next
+        } else {
+            self.smoothed_bps
+                .unwrap_or_else(|| downloaded as f64 / total_elapsed)
+        };
+        let bps = rate.round() as u64;
+        if bps == 0 {
+            return (None, None);
+        }
+        let eta = total.and_then(|t| {
+            if t == 0 {
+                None
+            } else if t > downloaded {
+                Some(((t - downloaded) as f64 / bps as f64).ceil() as u64)
+            } else {
+                Some(0)
+            }
+        });
+        (Some(bps), eta)
+    }
+
+    fn sample(&mut self, downloaded: u64, total: Option<u64>) -> (Option<u64>, Option<u64>) {
+        self.sample_at(Instant::now(), downloaded, total)
+    }
 }
 
 #[derive(Clone)]
@@ -216,13 +285,22 @@ fn mirror_names(source: &str) -> Vec<String> {
     )
 }
 
-fn emit_progress(webview: &Webview, stage: &'static str, downloaded: u64, total: Option<u64>) {
+fn emit_progress(
+    webview: &Webview,
+    stage: &'static str,
+    downloaded: u64,
+    total: Option<u64>,
+    bytes_per_sec: Option<u64>,
+    eta_seconds: Option<u64>,
+) {
     let _ = webview.emit(
         PROGRESS_EVENT,
         UpdateProgressEvent {
             stage,
             downloaded,
             total,
+            bytes_per_sec,
+            eta_seconds,
         },
     );
 }
@@ -243,6 +321,7 @@ async fn bounded_body_with_progress(
         .filter(|length| *length <= limit as u64);
     let mut bytes = Vec::new();
     let mut last_reported: u64 = 0;
+    let mut last_emitted_at = Instant::now();
     on_progress(0, total);
     while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
         if chunk.len() > limit - bytes.len() {
@@ -250,8 +329,11 @@ async fn bounded_body_with_progress(
         }
         bytes.extend_from_slice(&chunk);
         let downloaded = bytes.len() as u64;
-        if downloaded.saturating_sub(last_reported) >= PROGRESS_STEP_BYTES {
+        if downloaded.saturating_sub(last_reported) >= PROGRESS_STEP_BYTES
+            || last_emitted_at.elapsed() >= Duration::from_millis(250)
+        {
             last_reported = downloaded;
+            last_emitted_at = Instant::now();
             on_progress(downloaded, total);
         }
     }
@@ -1045,11 +1127,20 @@ async fn fetch_from_mirror(
         .await
         .and_then(Response::error_for_status)
         .map_err(|error| error.to_string())?;
+    let mut rate = DownloadRateTracker::new();
     let bytes = bounded_body_with_progress(response, MAX_PACKAGE_BYTES, |downloaded, total| {
-        emit_progress(webview, "downloading", downloaded, total);
+        let (bytes_per_sec, eta_seconds) = rate.sample(downloaded, total);
+        emit_progress(
+            webview,
+            "downloading",
+            downloaded,
+            total,
+            bytes_per_sec,
+            eta_seconds,
+        );
     })
     .await?;
-    emit_progress(webview, "verifying", bytes.len() as u64, None);
+    emit_progress(webview, "verifying", bytes.len() as u64, None, None, None);
     update.verify(&bytes).map_err(|error| error.to_string())?;
     Ok(bytes)
 }
@@ -1064,24 +1155,37 @@ async fn download_update(pending: &PendingUpdate, webview: &Webview) -> Result<V
 
     let mut downloaded_total: u64 = 0;
     let mut last_reported: u64 = 0;
+    let mut last_emitted_at = Instant::now();
+    let mut rate = DownloadRateTracker::new();
     if let Ok(Ok(bytes)) = timeout(
         DOWNLOAD_TIMEOUT,
         update.download(
             |chunk_len, total| {
                 downloaded_total = downloaded_total.saturating_add(chunk_len as u64);
-                if downloaded_total.saturating_sub(last_reported) >= PROGRESS_STEP_BYTES {
+                if downloaded_total.saturating_sub(last_reported) >= PROGRESS_STEP_BYTES
+                    || last_emitted_at.elapsed() >= Duration::from_millis(250)
+                {
                     last_reported = downloaded_total;
-                    emit_progress(webview, "downloading", downloaded_total, total);
+                    last_emitted_at = Instant::now();
+                    let (bytes_per_sec, eta_seconds) = rate.sample(downloaded_total, total);
+                    emit_progress(
+                        webview,
+                        "downloading",
+                        downloaded_total,
+                        total,
+                        bytes_per_sec,
+                        eta_seconds,
+                    );
                 }
             },
             || {
-                emit_progress(webview, "verifying", 0, None);
+                emit_progress(webview, "verifying", 0, None, None, None);
             },
         ),
     )
     .await
     {
-        emit_progress(webview, "verifying", bytes.len() as u64, None);
+        emit_progress(webview, "verifying", bytes.len() as u64, None, None, None);
         update.verify(&bytes).map_err(|error| error.to_string())?;
         return Ok(bytes);
     }
@@ -1119,7 +1223,7 @@ pub async fn install_desktop_update(
 
     #[cfg(windows)]
     {
-        emit_progress(&webview, "staging", bytes.len() as u64, None);
+        emit_progress(&webview, "staging", bytes.len() as u64, None, None, None);
         let version = pending.update.version.clone();
         if pending.portable_replace
             && let Ok(exe_path) = std::env::current_exe()
@@ -1143,7 +1247,7 @@ pub async fn install_desktop_update(
             let mut launched = false;
             let mut broke_away = true;
             if swapped {
-                emit_progress(&webview, "launching", 0, None);
+                emit_progress(&webview, "launching", 0, None, None, None);
                 let mut cmd = Command::new(&result_path);
                 match spm_selftest::cmd_util::spawn_detached_gui(&mut cmd) {
                     Ok((child, detached)) => {
@@ -1615,5 +1719,22 @@ mod tests {
         assert!(!handoff_marker_path(&root).exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn download_rate_tracker_estimates_speed_and_eta() {
+        let mut tracker = DownloadRateTracker::new();
+        let start = tracker.started;
+        assert_eq!(tracker.sample_at(start, 0, Some(10_000_000)), (None, None));
+
+        let t1 = start + Duration::from_secs(2);
+        let (bps1, eta1) = tracker.sample_at(t1, 4_000_000, Some(10_000_000));
+        assert_eq!(bps1, Some(2_000_000));
+        assert_eq!(eta1, Some(3));
+
+        let t2 = t1 + Duration::from_secs(1);
+        let (bps2, eta2) = tracker.sample_at(t2, 10_000_000, Some(10_000_000));
+        assert!(bps2.is_some_and(|rate| rate > 2_000_000));
+        assert_eq!(eta2, Some(0));
     }
 }

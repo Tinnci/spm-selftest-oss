@@ -667,6 +667,41 @@ pub fn collected_date(rec: &SelfTestRecord) -> String {
     rec.collected_at.get(0..10).unwrap_or("").replace('-', "")
 }
 
+fn strip_leading_model_prefix<'a>(build: &'a str, model: &str) -> &'a str {
+    let model_tokens: Vec<&str> = model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if model_tokens.is_empty() {
+        return build;
+    }
+    let mut rest = build.trim();
+    for (idx, token) in model_tokens.iter().enumerate() {
+        let matched_len = rest
+            .get(..token.len())
+            .filter(|prefix| prefix.eq_ignore_ascii_case(token))
+            .map(str::len);
+        let Some(len) = matched_len else {
+            return build;
+        };
+        rest = &rest[len..];
+        let sep_len = rest
+            .chars()
+            .take_while(|c| matches!(c, ' ' | '_' | '-'))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        if sep_len == 0 && idx + 1 < model_tokens.len() {
+            return build;
+        }
+        if idx + 1 == model_tokens.len() && sep_len == 0 {
+            return build;
+        }
+        rest = &rest[sep_len..];
+    }
+    let trimmed = rest.trim();
+    if trimmed.len() >= 2 { trimmed } else { build }
+}
+
 pub fn default_name(rec: &SelfTestRecord) -> String {
     let model = rec
         .fields
@@ -680,6 +715,7 @@ pub fn default_name(rec: &SelfTestRecord) -> String {
         .map(String::as_str)
         .filter(|v| !v.trim().is_empty() && *v != "(not set)")
         .unwrap_or("build");
+    let short_build = strip_leading_model_prefix(build, model);
     let test_type = if rec.test_type.is_empty() {
         "NA"
     } else {
@@ -689,7 +725,7 @@ pub fn default_name(rec: &SelfTestRecord) -> String {
         "{}_{}_{}_{}",
         model,
         test_type,
-        build,
+        short_build,
         collected_date(rec)
     ))
 }
@@ -1127,5 +1163,17 @@ mod migration_tests {
         assert!(!target.join(INDEX_LOCK_FILE).exists());
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn strip_leading_model_prefix_deduplicates_build_ids() {
+        assert_eq!(
+            strip_leading_model_prefix("LAVA_LZX421_SW_V_V04_HW_V1.0_20250912", "LAVA LZX421"),
+            "SW_V_V04_HW_V1.0_20250912"
+        );
+        assert_eq!(
+            strip_leading_model_prefix("AP3A.240905.015.A2", "Pixel 9"),
+            "AP3A.240905.015.A2"
+        );
     }
 }
