@@ -495,7 +495,8 @@ pub fn mtk_flash_mode_note(decision: MtkFlashModeDecision, chinese: bool) -> Str
             if chinese {
                 "MTK 模式：Download Only（控制台 XML 仅支持 WRITE-PARTITIONS，自动从 Firmware Upgrade 回落）".into()
             } else {
-                "MTK Mode: Download Only (auto fallback from Firmware Upgrade for V6 console XML)".into()
+                "MTK Mode: Download Only (auto fallback from Firmware Upgrade for V6 console XML)"
+                    .into()
             }
         }
         (MtkFlashMode::DownloadOnly, _) => {
@@ -1415,11 +1416,8 @@ mod tests {
         assert_eq!(v6_console.effective, super::MtkFlashMode::DownloadOnly);
         assert_eq!(v6_console.fallback_reason, Some("v6_console_xml"));
 
-        let explicit_dl = super::resolve_mtk_flash_mode(
-            Some(super::MtkFlashMode::DownloadOnly),
-            false,
-            false,
-        );
+        let explicit_dl =
+            super::resolve_mtk_flash_mode(Some(super::MtkFlashMode::DownloadOnly), false, false);
         assert_eq!(explicit_dl.effective, super::MtkFlashMode::DownloadOnly);
         assert_eq!(explicit_dl.fallback_reason, None);
     }
@@ -1457,6 +1455,9 @@ mod tests {
             .iter()
             .map(|item| item.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(min_strings, vec!["-c", "firmware-upgrade", "-f", "flash.xml"]);
+        assert_eq!(
+            min_strings,
+            vec!["-c", "firmware-upgrade", "-f", "flash.xml"]
+        );
     }
 }

@@ -516,10 +516,9 @@ fn execute_mtk_v5_target(
     );
     *mtk_decision = Some(decision);
     if let Some(reason) = decision.fallback_reason {
-        let msg = format!(
-            "MTK V5 preflight fallback: Firmware Upgrade -> Download Only ({reason})."
-        );
-        append_flash_log_lines(log_path, &[msg.clone()]);
+        let msg =
+            format!("MTK V5 preflight fallback: Firmware Upgrade -> Download Only ({reason}).");
+        append_flash_log_lines(log_path, std::slice::from_ref(&msg));
         emit_event(
             on_progress,
             FlashStage::Resolving,
@@ -617,10 +616,9 @@ fn execute_mtk_v6_target(
     );
     *mtk_decision = Some(decision);
     if let Some(reason) = decision.fallback_reason {
-        let msg = format!(
-            "MTK V6 preflight fallback: Firmware Upgrade -> Download Only ({reason})."
-        );
-        append_flash_log_lines(log_path, &[msg.clone()]);
+        let msg =
+            format!("MTK V6 preflight fallback: Firmware Upgrade -> Download Only ({reason}).");
+        append_flash_log_lines(log_path, std::slice::from_ref(&msg));
         emit_event(
             on_progress,
             FlashStage::Resolving,
@@ -636,7 +634,6 @@ fn execute_mtk_v6_target(
     if decision.effective == MtkFlashMode::FirmwareUpgrade {
         let v6_log_dir = staging.path().join(format!("v6-logs{suffix}"));
         fs::create_dir_all(&v6_log_dir).map_err(|error| error.to_string())?;
-        // Validate flash.xml, referenced scatter XML, and all enabled partition images before launch.
         let _ = build_v6_console_config_from_flash_mode(&xml_path, &raw_xml, &v6_log_dir, false)?;
         let xml_dir = xml_path.parent().unwrap_or(local_root);
         let (_, auto_auth) = find_mtk_companion_files(xml_dir, params.desktop_dir);
@@ -996,10 +993,7 @@ fn execute_target_with_payload(
             ),
             format!(
                 "mtk_flash_mode: {}",
-                params
-                    .mtk_flash_mode
-                    .unwrap_or_default()
-                    .as_str()
+                params.mtk_flash_mode.unwrap_or_default().as_str()
             ),
         ],
     );
