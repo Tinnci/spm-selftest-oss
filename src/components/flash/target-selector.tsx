@@ -447,7 +447,9 @@ export function TargetSelector({
               <option value="download">
                 {t("directFlash.mtkReboot.download")}
               </option>
-              <option value="manual">{t("directFlash.mtkReboot.manual")}</option>
+              <option value="manual">
+                {t("directFlash.mtkReboot.manual")}
+              </option>
             </select>
           </label>
         </div>
