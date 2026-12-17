@@ -43,21 +43,18 @@ DRM 读取属性、features、service list、pm list libraries、dumpsys media.d
 
 ### 3. 合规校验
 
-校验器在 src-tauri/src/checks.rs，GUI/CLI 共用；每条记录存储 checks 数组，
+校验器在 src-tauri/crates/spm-selftest-core/src/checks.rs，GUI/CLI 共用；每条记录存储 checks 数组，
 列表展示最严重级别并可按结论筛选。
 
 - 必填：build、gms、patch、fingerprint、firstapi。
-- 补丁：格式 YYYY-MM-DD；日期 + 有效天数 < 基准日 => ERROR；
-  距过期 ≤ 30 天 => WARN。
+- 补丁日期格式为 YYYY-MM-DD。规则 v2 将补丁月份往后推两个月，以该月末为截止日。
+  剩余 0–30 天及随后 28 天宽限期内为 WARN，基准日晚于锁 MADA 日为 ERROR。
 - 基线：补丁倒退 => ERROR；相同 => WARN；MR 且基线补丁仍有效 => PASS。
 - 3PL：userdebug => WARN；test-keys => WARN。
 - IR/MR/LR：BaseOS 必须为空，否则 ERROR。
 - SMR：BaseOS 必须非空；优先与基线 BaseOS 比较，旧记录回退指纹；不一致 ERROR。
 - LR：FirstAPI 必须等于 SDK，否则 ERROR。
-- 补丁基准日默认采集当天，有效期默认 90 天，可在记录详情中修改并重算。
-
-> 说明：Google Partner 文档受权限限制，公开检索未拿到确定条款；当前默认
-> 90 天且可配置。如果内部规定不同，直接调整记录的有效天数即可。
+- 补丁基准日默认采集当天，可在记录详情中修改并重算。历史快照保留原规则的截止日。
 
 ### 4. 记录管理
 
@@ -101,7 +98,7 @@ DRM 读取属性、features、service list、pm list libraries、dumpsys media.d
 2. 顶部设备“实时感知”是否要做后台轮询（当前手动扫描 + 等待）。
 3. user + userdebug 双包关联：两条独立记录、主/辅关联或一条记录挂两个包。
 4. 包/特性“保留原始顺序”开关。
-5. Google 补丁有效期官方条款的最终确认（当前 90 天可配）。
+5. Google 补丁有效期官方条款的最终确认。
 
 ## 明确不做
 

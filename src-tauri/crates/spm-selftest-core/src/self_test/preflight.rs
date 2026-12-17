@@ -58,7 +58,7 @@ pub fn self_test_preflight_release(
         model_code,
         ota_version,
         patch_reference,
-        patch_valid_days,
+        patch_valid_days: _,
         baseline_id,
     } = input;
     progress(1)?;
@@ -275,9 +275,7 @@ pub fn self_test_preflight_release(
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| now.format("%Y-%m-%d").to_string()),
-        patch_valid_days: patch_valid_days
-            .filter(|days| *days > 0)
-            .unwrap_or(crate::checks::DEFAULT_PATCH_VALID_DAYS),
+        patch_valid_days: crate::checks::DEFAULT_PATCH_VALID_DAYS,
         rules_version: 0,
         checks: Vec::new(),
         fields,
@@ -398,10 +396,10 @@ fn classify_file_role(path: &Path) -> Option<&'static str> {
         {
             return Some("ota_package");
         }
-        if name == "user.zip"
-            || name.contains("_user")
-            || name.contains("-user")
-            || name.contains("user_")
+        if name
+            .trim_end_matches(".zip")
+            .split(['_', '-', '.'])
+            .any(|part| part == "user")
         {
             return Some("user_package");
         }
@@ -919,6 +917,10 @@ fn parse_build_prop_into(raw: &str, out: &mut BTreeMap<String, String>) {
 }
 
 pub fn extract_kernel_release_from_bytes(bytes: &[u8]) -> Option<String> {
+    scan_kernel_release(bytes, true)
+}
+
+fn scan_kernel_release(bytes: &[u8], eof: bool) -> Option<String> {
     let needle = b"Linux version ";
     let mut offset = 0usize;
     while let Some(pos) = find_subsequence(&bytes[offset..], needle) {
@@ -927,9 +929,8 @@ pub fn extract_kernel_release_from_bytes(bytes: &[u8]) -> Option<String> {
         let end = rest
             .iter()
             .position(|b| *b == b' ' || *b == b'\t' || *b == b'\n' || *b == b'\r' || *b == 0)
-            .unwrap_or(rest.len().min(128))
-            .min(128);
-        if end >= 4
+            .or_else(|| eof.then_some(rest.len()))?;
+        if (4..=128).contains(&end)
             && let Ok(candidate) = std::str::from_utf8(&rest[..end])
             && candidate.chars().next().is_some_and(|c| c.is_ascii_digit())
             && candidate.contains('.')
@@ -952,7 +953,9 @@ fn extract_kernel_release_from_zip_entry(
     name: &str,
 ) -> Option<String> {
     let entry = archive.by_name(name).ok()?;
+    let size = entry.size();
     let mut reader = entry.take(64 * 1024 * 1024);
+    let mut consumed = 0;
     let mut carry = Vec::new();
     let mut chunk = vec![0u8; 512 * 1024];
     loop {
@@ -961,7 +964,8 @@ fn extract_kernel_release_from_zip_entry(
             break;
         }
         carry.extend_from_slice(&chunk[..n]);
-        if let Some(found) = extract_kernel_release_from_bytes(&carry) {
+        consumed += n as u64;
+        if let Some(found) = scan_kernel_release(&carry, consumed == size) {
             return Some(found);
         }
         if carry.len() > 256 {
@@ -1011,6 +1015,45 @@ mod tests {
             writer.write_all(data).unwrap();
         }
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn only_complete_user_tokens_match() {
+        for name in [
+            "demo-userdebug.zip",
+            "test_username.zip",
+            "debuguser_1.zip",
+            "userdebug.zip",
+        ] {
+            assert_eq!(classify_file_role(Path::new(name)), None);
+        }
+        for name in ["demo-USER.zip", "test_user_20261217.zip", "user.zip"] {
+            assert_eq!(classify_file_role(Path::new(name)), Some("user_package"));
+        }
+    }
+
+    #[test]
+    fn kernel_release_waits_for_delimiter_or_real_eof() {
+        let text = b"Linux version 6.1.58-android14-2-gabc";
+        for end in 0..=text.len() {
+            assert_eq!(scan_kernel_release(&text[..end], false), None);
+        }
+        assert_eq!(
+            scan_kernel_release(text, true).as_deref(),
+            Some("6.1.58-android14-2-gabc")
+        );
+        let path = std::env::temp_dir().join(format!("kernel-split-{}.zip", std::process::id()));
+        let mut bytes = vec![0; 512 * 1024 - b"Linux version 6.1.5".len()];
+        bytes.extend_from_slice(text);
+        bytes.push(0);
+        write_zip(&path, &[("BOOT/kernel", &bytes)]);
+        let mut zip = ZipArchive::new(BufReader::new(File::open(&path).unwrap())).unwrap();
+        assert_eq!(
+            extract_kernel_release_from_zip_entry(&mut zip, "BOOT/kernel").as_deref(),
+            Some("6.1.58-android14-2-gabc")
+        );
+        drop(zip);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

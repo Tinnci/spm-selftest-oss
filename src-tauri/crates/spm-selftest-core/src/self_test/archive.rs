@@ -292,7 +292,12 @@ pub fn import_backup_zip(
                 records_count += 1;
             }
             "blobs" => {
-                serde_json::from_slice::<Vec<String>>(&buf).map_err(|e| {
+                let validation = if file_name.starts_with("hw-") {
+                    serde_json::from_slice::<super::HardwareSnapshot>(&buf).map(drop)
+                } else {
+                    serde_json::from_slice::<Vec<String>>(&buf).map(drop)
+                };
+                validation.map_err(|e| {
                     SelfTestError::with_message(
                         "invalid_archive",
                         format!("invalid blob {file_name}: {e}"),
@@ -442,6 +447,60 @@ mod tests {
 
         let _ = fs::remove_dir_all(&src);
         let _ = fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn mixed_hardware_snapshots_round_trip_and_reject_invalid_objects() {
+        let root = temp_dir("mixed-hw");
+        let src = root.join("src");
+        let dst = root.join("dst");
+        fs::create_dir_all(src.join("records")).unwrap();
+        fs::create_dir_all(src.join("blobs")).unwrap();
+        let mut rec = sample_record("legacy", "Legacy");
+        let mut hardware = super::super::HardwareSnapshot::default();
+        hardware.mmi.insert("panel".into(), "test".into());
+        rec.hardware = Some(hardware.clone());
+        fs::write(
+            src.join("records/legacy.json"),
+            serde_json::to_vec(&rec).unwrap(),
+        )
+        .unwrap();
+        let mut stored: StoredSelfTestRecord =
+            serde_json::from_value(serde_json::to_value(rec).unwrap()).unwrap();
+        stored.id = "current".into();
+        stored.hardware = None;
+        stored.hardware_hash = Some("hw-demo".into());
+        fs::write(
+            src.join("records/current.json"),
+            serde_json::to_vec(&stored).unwrap(),
+        )
+        .unwrap();
+        let blob = src.join("blobs/hw-demo.json");
+        fs::write(&blob, serde_json::to_vec(&hardware).unwrap()).unwrap();
+        fs::write(src.join("blobs/apps.json"), br#"["com.test"]"#).unwrap();
+        let zip = root.join("backup.zip");
+        export_backup_zip(&src, &zip).unwrap();
+        import_backup_zip(&dst, &zip, false).unwrap();
+        for id in ["legacy", "current"] {
+            let restored: StoredSelfTestRecord =
+                serde_json::from_slice(&fs::read(dst.join(format!("records/{id}.json"))).unwrap())
+                    .unwrap();
+            assert_eq!(
+                restored
+                    .into_record(&dst.join("blobs"))
+                    .hardware
+                    .unwrap()
+                    .mmi,
+                hardware.mmi
+            );
+        }
+        fs::write(blob, b"{}").unwrap();
+        export_backup_zip(&src, &zip).unwrap();
+        assert_eq!(
+            import_backup_zip(&dst, &zip, true).unwrap_err().code,
+            "invalid_archive"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

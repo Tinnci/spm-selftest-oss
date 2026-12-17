@@ -32,7 +32,10 @@ export function identityInputFromRecord(
     ota_version: record.ota_version ?? "",
     patch: record.fields.patch ?? "",
     device: record.fields.device,
-    build_type: record.fields.build_type,
+    build_type:
+      record.fields.buildtype && record.fields.buildtype !== "(not set)"
+        ? record.fields.buildtype
+        : record.fields.build_type,
     is_preflight: Boolean(record.preflight),
     tags: record.tags,
   };

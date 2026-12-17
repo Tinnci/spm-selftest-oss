@@ -61,8 +61,6 @@ enum Commands {
         #[arg(long)]
         patch_reference: Option<String>,
         #[arg(long)]
-        patch_valid_days: Option<u32>,
-        #[arg(long)]
         json: bool,
         #[arg(long)]
         no_pause: bool,
@@ -151,8 +149,6 @@ enum Commands {
         #[arg(long)]
         patch_reference: Option<String>,
         #[arg(long)]
-        patch_valid_days: Option<u32>,
-        #[arg(long)]
         save: bool,
         #[arg(long)]
         json: bool,
@@ -223,6 +219,30 @@ enum Commands {
 enum MtkFlashModeArg {
     FirmwareUpgrade,
     DownloadOnly,
+}
+
+fn cli_mtk_mode(
+    engine: Option<spm_selftest::flash_core::FlashEngine>,
+    summary: Option<&str>,
+    mode: Option<MtkFlashModeArg>,
+) -> Option<spm_selftest::flash_core::resolve::MtkFlashModeDecision> {
+    use spm_selftest::flash_core::FlashEngine::{MtkV5, MtkV6};
+    matches!(engine, Some(MtkV5 | MtkV6)).then(|| {
+        spm_selftest::flash_core::resolve::resolve_mtk_flash_mode(
+            mode.map(Into::into),
+            false,
+            engine == Some(MtkV6) && summary.is_some_and(|s| s.contains("WRITE-PARTITIONS")),
+        )
+    })
+}
+
+fn requires_mtk_confirmation(
+    mode: Option<MtkFlashModeArg>,
+    decision: Option<spm_selftest::flash_core::resolve::MtkFlashModeDecision>,
+) -> bool {
+    mode.is_none()
+        && decision
+            .is_some_and(|d| d.effective == spm_selftest::flash_core::MtkFlashMode::FirmwareUpgrade)
 }
 
 impl From<MtkFlashModeArg> for spm_selftest::flash_core::MtkFlashMode {
@@ -452,7 +472,6 @@ fn run() -> ExitCode {
             model_code,
             ota_version,
             patch_reference,
-            patch_valid_days,
             json,
             no_pause: _,
         } => {
@@ -466,7 +485,7 @@ fn run() -> ExitCode {
                 model_code,
                 ota_version,
                 patch_reference,
-                patch_valid_days,
+                None,
             ));
             match result {
                 Ok(record) => {
@@ -757,7 +776,6 @@ fn run() -> ExitCode {
             note,
             ota_version,
             patch_reference,
-            patch_valid_days,
             save,
             json,
         } => {
@@ -774,7 +792,7 @@ fn run() -> ExitCode {
                 note,
                 ota_version,
                 patch_reference,
-                patch_valid_days,
+                patch_valid_days: None,
             };
             let mut record = match self_test_preflight_release(input, |_| Ok(())) {
                 Ok(record) => record,
@@ -883,6 +901,7 @@ fn run() -> ExitCode {
                     return fail(SelfTestError::with_message(code, message), EXIT_USAGE);
                 }
             };
+            let decision = cli_mtk_mode(resolved.engine, resolved.summary.as_deref(), mtk_mode);
             if dry_run {
                 let discovery = discover_targets(Some(&resolved));
                 let storage_summary = spm_selftest::flash_core::resolve::package_storage_summary(
@@ -893,30 +912,9 @@ fn run() -> ExitCode {
                 let v6_reboot_action = spm_selftest::flash_core::resolve::v6_reboot_action_note(
                     &resolved, !no_reset, false,
                 );
-                let mtk_mode_note = if matches!(
-                    resolved.engine,
-                    Some(
-                        spm_selftest::flash_core::FlashEngine::MtkV5
-                            | spm_selftest::flash_core::FlashEngine::MtkV6
-                    )
-                ) {
-                    let is_v6_console_xml = resolved.engine
-                        == Some(spm_selftest::flash_core::FlashEngine::MtkV6)
-                        && resolved
-                            .summary
-                            .as_deref()
-                            .is_some_and(|s| s.contains("WRITE-PARTITIONS"));
-                    let decision = spm_selftest::flash_core::resolve::resolve_mtk_flash_mode(
-                        mtk_mode.map(Into::into),
-                        false,
-                        is_v6_console_xml,
-                    );
-                    Some(spm_selftest::flash_core::resolve::mtk_flash_mode_note(
-                        decision, false,
-                    ))
-                } else {
-                    None
-                };
+                let mtk_mode_note = decision.map(|mode| {
+                    spm_selftest::flash_core::resolve::mtk_flash_mode_note(mode, false)
+                });
                 if json {
                     return print_json(&serde_json::json!({
                         "firmware": resolved,
@@ -974,6 +972,15 @@ fn run() -> ExitCode {
                     EXIT_USAGE,
                 );
             }
+            if requires_mtk_confirmation(mtk_mode, decision) {
+                return fail(
+                    SelfTestError::with_message(
+                        "mtk_mode_required",
+                        "Choose --mtk-mode download-only or explicitly select --mtk-mode firmware-upgrade (repartitions and may erase user data).",
+                    ),
+                    EXIT_USAGE,
+                );
+            }
             if serial.is_none() && fastboot_serial.is_none() && port.is_none() {
                 let discovery = discover_targets(Some(&resolved));
                 if discovery.multiple_matches {
@@ -1020,7 +1027,11 @@ fn run() -> ExitCode {
                 wait_adb,
                 port_timeout_secs: Some(60),
                 mtk_reboot_mode,
-                mtk_flash_mode: mtk_mode.map(Into::into),
+                mtk_flash_mode: Some(
+                    mtk_mode
+                        .map(Into::into)
+                        .unwrap_or(spm_selftest::flash_core::MtkFlashMode::DownloadOnly),
+                ),
                 selected_partitions: None,
             };
             let mut emit = |event: FlashProgressEvent| {
@@ -1225,6 +1236,45 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn legacy_yes_cannot_select_an_implicit_upgrade() {
+        use spm_selftest::flash_core::FlashEngine::{MtkV5, MtkV6};
+        for engine in [MtkV5, MtkV6] {
+            assert!(requires_mtk_confirmation(
+                None,
+                cli_mtk_mode(Some(engine), None, None)
+            ));
+            for mode in [
+                MtkFlashModeArg::DownloadOnly,
+                MtkFlashModeArg::FirmwareUpgrade,
+            ] {
+                assert!(!requires_mtk_confirmation(
+                    Some(mode),
+                    cli_mtk_mode(Some(engine), None, Some(mode))
+                ));
+            }
+        }
+        assert!(!requires_mtk_confirmation(
+            None,
+            cli_mtk_mode(Some(MtkV6), Some("WRITE-PARTITIONS"), None)
+        ));
+        assert!(!requires_mtk_confirmation(
+            None,
+            cli_mtk_mode(None, None, None)
+        ));
+        assert!(!requires_mtk_confirmation(
+            None,
+            Some(spm_selftest::flash_core::resolve::resolve_mtk_flash_mode(
+                None, true, false
+            ))
+        ));
+    }
+
+    #[test]
+    fn obsolete_patch_duration_is_rejected() {
+        assert!(Cli::try_parse_from(["cli", "capture", "--patch-valid-days", "365"]).is_err());
+    }
 
     #[test]
     fn skill_doc_matches_cli_commands_and_exit_codes() {

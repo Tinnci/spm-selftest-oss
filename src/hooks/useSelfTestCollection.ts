@@ -166,14 +166,12 @@ export function useSelfTestCollection({
             targetFile: targetFile || undefined,
             baselineId: baselineId || undefined,
             patchReference: localDate(),
-            patchValidDays: 90,
           })
         : await client.run({
             ...draft,
             adbPath: adb.adbPath,
             serial: adb.serial,
             patchReference: localDate(),
-            patchValidDays: 90,
           });
       setDraft((current) => ({ ...current, name: "", note: "" }));
       await onCaptured(record, open);

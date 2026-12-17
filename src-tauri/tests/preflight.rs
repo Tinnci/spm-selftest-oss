@@ -30,6 +30,7 @@ fn offline_preflight_preserves_evidence_and_keeps_source_inventories_separate() 
                 path: format!("\"{path}\""),
                 target_file: file.map(str::to_owned),
                 model_code: Some("A1".into()),
+                patch_valid_days: Some(365),
                 ..Default::default()
             },
             |_| Ok(()),
@@ -87,6 +88,29 @@ fn offline_preflight_preserves_evidence_and_keeps_source_inventories_separate() 
     );
     assert!(self_test_list().unwrap().is_empty());
     let mut record = scan(Some(first)).unwrap();
+    assert_eq!(
+        record.patch_valid_days,
+        spm_selftest::checks::DEFAULT_PATCH_VALID_DAYS
+    );
+    for kind in ["IR", "MR", "LR"] {
+        let mut offline = record.clone();
+        offline.test_type = kind.into();
+        offline
+            .cdd_props
+            .insert("cdd.apex.count".into(), "10".into());
+        offline.fields.insert("android".into(), "16".into());
+        assert!(
+            !spm_selftest::checks::evaluate(&offline, None)
+                .iter()
+                .any(|c| c.code == "mainline_missing")
+        );
+        offline.preflight = None;
+        assert!(
+            spm_selftest::checks::evaluate(&offline, None)
+                .iter()
+                .any(|c| c.code == "mainline_missing")
+        );
+    }
     assert_eq!(record.preflight.as_ref().unwrap().platform_hint, "mtk");
     let mut invalid_baseline = summary_of(&corrupt);
     invalid_baseline.collected_at = "2000-01-01".into();

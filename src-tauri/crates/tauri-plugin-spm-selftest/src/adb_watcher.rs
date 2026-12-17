@@ -94,14 +94,13 @@ pub fn start<R: Runtime>(app: AppHandle<R>) {
             };
             tokio::time::sleep(interval).await;
 
-            let adb_devices = if let Some(adb) = cache.resolve().await {
-                match run_quick_command(adb, &[OsStr::new("devices")]).await {
-                    Some(raw) => format_adb_topology(&raw),
-                    None => Vec::new(),
-                }
-            } else {
-                Vec::new()
+            let Some(adb) = cache.resolve().await else {
+                continue;
             };
+            let Some(raw) = run_quick_command(adb, &[OsStr::new("devices")]).await else {
+                continue;
+            };
+            let adb_devices = format_adb_topology(&raw);
 
             if let Some(previous) = &last_adb
                 && *previous != adb_devices
@@ -131,6 +130,8 @@ mod tests {
             format_adb_topology(raw),
             vec!["A01:device".to_owned(), "Z99:unauthorized".to_owned()]
         );
+
+        assert!(format_adb_topology("List of devices attached\n").is_empty());
 
         let payload = DeviceTopologyEvent {
             com_ports: vec![],

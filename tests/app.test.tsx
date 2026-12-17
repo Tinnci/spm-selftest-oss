@@ -78,7 +78,7 @@ vi.mock("../src/api/self_test", () => ({
   selfTestExportFile: vi.fn(),
   selfTestStorage: () => Promise.resolve("/tmp/self-tests"),
   selfTestRename: vi.fn(),
-  CURRENT_CHECK_RULES_VERSION: 1,
+  CURRENT_CHECK_RULES_VERSION: 2,
   selfTestRecheck: vi.fn(),
   selfTestPreviewRecheck: vi.fn(),
   selfTestPreviewRecheckOutdated: vi.fn(),

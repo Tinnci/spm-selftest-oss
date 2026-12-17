@@ -22,7 +22,7 @@ GUI and CLI call the same Rust functions.
 
 `checks::evaluate` returns structured `SelfTestCheck` values with stable codes and
 params. Errors block the submission email; warnings require explicit review.
-Patch validity uses the record's patch reference and valid-days window.
+Rules v2 compare the reference date against the end of the second month after the patch month and a 28-day MADA grace period. Frozen snapshots keep the original assessment.
 
 ### D3. BaseOS rules
 

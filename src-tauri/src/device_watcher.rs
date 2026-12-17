@@ -106,14 +106,6 @@ const ADB_TCP_TIMEOUT: Duration = Duration::from_millis(300);
 const ADB_TCP_MAX_PAYLOAD: usize = 256 * 1024;
 const ADB_CLI_FALLBACK_COOLDOWN: Duration = Duration::from_secs(30);
 
-fn adb_server_port() -> u16 {
-    std::env::var("ANDROID_ADB_SERVER_PORT")
-        .ok()
-        .and_then(|value| value.trim().parse::<u16>().ok())
-        .filter(|&port| port > 0)
-        .unwrap_or(5037)
-}
-
 async fn query_adb_devices_tcp(port: u16) -> Option<String> {
     let mut stream = tokio::time::timeout(ADB_TCP_TIMEOUT, TcpStream::connect(("127.0.0.1", port)))
         .await
@@ -155,21 +147,23 @@ async fn query_adb_devices_tcp(port: u16) -> Option<String> {
 async fn poll_adb_devices(
     adb: Option<&Path>,
     last_cli_fallback: &mut Option<Instant>,
-) -> Vec<String> {
-    if let Some(raw) = query_adb_devices_tcp(adb_server_port()).await {
-        return format_adb_topology(&raw);
+) -> Option<Vec<String>> {
+    if let Some(port) = spm_selftest::self_test::local_adb_server_port() {
+        if let Some(raw) = query_adb_devices_tcp(port).await {
+            *last_cli_fallback = None;
+            return Some(format_adb_topology(&raw));
+        }
+        if last_cli_fallback.is_some_and(|instant| instant.elapsed() < ADB_CLI_FALLBACK_COOLDOWN) {
+            return None;
+        }
+        *last_cli_fallback = Some(Instant::now());
     }
-    let Some(adb) = adb else {
-        return Vec::new();
-    };
-    if last_cli_fallback.is_some_and(|instant| instant.elapsed() < ADB_CLI_FALLBACK_COOLDOWN) {
-        return Vec::new();
-    }
-    *last_cli_fallback = Some(Instant::now());
-    let Some(raw) = run_quick_command(adb, &[OsStr::new("devices")]).await else {
-        return Vec::new();
-    };
-    format_adb_topology(&raw)
+    let raw = run_quick_command(adb?, &[OsStr::new("devices")]).await?;
+    Some(format_adb_topology(&raw))
+}
+
+fn adb_snapshot(result: Option<Vec<String>>, previous: Option<&TopologySnapshot>) -> Vec<String> {
+    result.unwrap_or_else(|| previous.map(|p| p.adb_devices.clone()).unwrap_or_default())
 }
 
 async fn poll_fastboot_serials(fastboot: Option<&Path>) -> Vec<String> {
@@ -257,15 +251,13 @@ pub fn start(app: AppHandle) {
                 tool_paths.refresh_if_needed().await;
             }
 
-            let adb_devices = if should_poll_adb {
+            let poll = if should_poll_adb {
                 last_adb_poll = Some(Instant::now());
                 poll_adb_devices(tool_paths.adb.as_deref(), &mut last_adb_cli_fallback).await
             } else {
-                last_snapshot
-                    .as_ref()
-                    .map(|previous| previous.adb_devices.clone())
-                    .unwrap_or_default()
+                None
             };
+            let adb_devices = adb_snapshot(poll, last_snapshot.as_ref());
 
             let adb_changed = last_snapshot
                 .as_ref()
@@ -301,6 +293,19 @@ pub fn start(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn failed_or_deferred_poll_preserves_devices_until_confirmed_empty() {
+        let previous = TopologySnapshot {
+            adb_devices: vec!["demo:device".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            super::adb_snapshot(None, Some(&previous)),
+            previous.adb_devices
+        );
+        assert!(super::adb_snapshot(Some(vec![]), Some(&previous)).is_empty());
+    }
+
     use super::{
         DeviceTopologyEvent, TopologySnapshot, format_adb_topology, format_fastboot_topology,
     };

@@ -161,6 +161,7 @@ export function resolveCheckNavigation(
   if (
     check.code === "smr_api_level_prop_changed" ||
     check.code === "smr_cdd_prop_changed" ||
+    check.code === "smr_kernel_kmi_unknown" ||
     check.code === "smr_kernel_kmi_changed" ||
     check.code === "smr_kernel_regression" ||
     check.code === "smr_kernel_kmi_compatible" ||

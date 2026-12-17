@@ -1,3 +1,4 @@
+import { patchCountdown } from "@/selftest/date";
 import type { RefObject } from "react";
 import { ChevronDown, Lock, Unlock } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -39,8 +40,6 @@ export function RecordMetaForm({
   setEditTags,
   editPatchReference,
   setEditPatchReference,
-  editPatchValidDays,
-  setEditPatchValidDays,
   editModelCode,
   setEditModelCode,
   editOtaVersion,
@@ -70,8 +69,6 @@ export function RecordMetaForm({
   setEditTags: (value: string) => void;
   editPatchReference: string;
   setEditPatchReference: (value: string) => void;
-  editPatchValidDays: number;
-  setEditPatchValidDays: (value: number) => void;
   editModelCode: string;
   setEditModelCode: (value: string) => void;
   editOtaVersion: string;
@@ -84,6 +81,15 @@ export function RecordMetaForm({
   onRequestUnlock?: () => void;
 }) {
   const { t } = useTranslation();
+  const dates =
+    (detail.rules_version ?? 0) >= 2
+      ? patchCountdown(detail.fields.patch ?? "", editPatchReference)
+      : null;
+  const expiry =
+    dates?.expiry ??
+    detail.checks.find((check) =>
+      ["patch_valid", "patch_expiring", "patch_expired"].includes(check.code),
+    )?.params.expiry;
 
   return (
     <>
@@ -207,21 +213,30 @@ export function RecordMetaForm({
                   onChange={(e) => setEditPatchReference(e.target.value)}
                 />
               </Field>
-              <Field
-                className="selftest-field-days"
-                label={t("selftest.patchValidDays")}
-              >
-                <Input
-                  type="number"
-                  min={1}
-                  max={3650}
-                  aria-label={t("selftest.patchValidDays")}
-                  value={editPatchValidDays}
-                  onChange={(e) =>
-                    setEditPatchValidDays(Number(e.target.value) || 0)
-                  }
-                />
-              </Field>
+              {expiry && (
+                <Field
+                  className="selftest-field-date"
+                  label={t("settings.xlsx.field.patch_expiry")}
+                >
+                  <Input
+                    readOnly
+                    value={expiry}
+                    aria-label={t("settings.xlsx.field.patch_expiry")}
+                  />
+                </Field>
+              )}
+              {dates && (
+                <Field
+                  className="selftest-field-date"
+                  label={t("settings.xlsx.field.patch_lock_date")}
+                >
+                  <Input
+                    readOnly
+                    value={dates.lockDate}
+                    aria-label={t("settings.xlsx.field.patch_lock_date")}
+                  />
+                </Field>
+              )}
             </div>
             <div className="selftest-meta-row">
               <Field

@@ -60,7 +60,7 @@ vi.mock("../src/api/self_test", () => ({
   selfTestOverlayLookup: (...args: unknown[]) => selfTestOverlayLookup(...args),
   selfTestStorage: vi.fn(),
   selfTestRename: vi.fn(),
-  CURRENT_CHECK_RULES_VERSION: 1,
+  CURRENT_CHECK_RULES_VERSION: 2,
   selfTestRecheck: (...args: unknown[]) => selfTestRecheck(...args),
   selfTestPreviewRecheck: (...args: unknown[]) =>
     selfTestPreviewRecheck(...args),
@@ -208,12 +208,12 @@ beforeEach(async () => {
   selfTestPreviewRecheckOutdated.mockResolvedValue({
     items: [],
     skipped_frozen: 0,
-    current_rules_version: 1,
+    current_rules_version: 2,
   });
   selfTestRecheckOutdated.mockResolvedValue({
     updated_ids: [],
     skipped_frozen: 0,
-    current_rules_version: 1,
+    current_rules_version: 2,
   });
   selfTestSetBaselineLock.mockResolvedValue({
     ...detail,
@@ -242,6 +242,41 @@ function renderPage(props?: ComponentProps<typeof SelfTestPage>) {
 }
 
 describe("SelfTestPage", () => {
+  it("removes refreshed and reviewed records from the pending count and displays MADA dates", async () => {
+    selfTestList.mockResolvedValue([
+      { ...summary, rules_version: 1, rules_frozen: false },
+      {
+        ...summary,
+        id: "reviewed",
+        name: "Reviewed",
+        rules_version: 1,
+        rules_frozen: true,
+      },
+      {
+        ...summary,
+        id: "other",
+        name: "Other",
+        rules_version: 1,
+        rules_frozen: false,
+      },
+    ]);
+    selfTestGet.mockResolvedValue({
+      ...detail,
+      rules_version: 2,
+      fields: { ...detail.fields, patch: "2026-11-05" },
+    });
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+    expect(await screen.findByText("1 条待检记录使用旧版规则")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "记录信息" }));
+    expect(screen.queryByLabelText("有效天数")).toBeNull();
+    const expiry = screen.getByLabelText("补丁截止日") as HTMLInputElement;
+    const lock = screen.getByLabelText("锁 MADA 日") as HTMLInputElement;
+    expect([expiry.value, lock.value]).toEqual(["2027-01-31", "2027-02-28"]);
+    expect(expiry.readOnly && lock.readOnly).toBe(true);
+  });
+
   it("hides configured record tags and exports enabled XLSX fields in their chosen order", async () => {
     selfTestExportFile.mockResolvedValue(null);
     renderPage({

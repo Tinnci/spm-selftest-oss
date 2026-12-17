@@ -25,7 +25,8 @@ const METADATA_FIELDS = [
   "@ota_version",
   "@baseline_id",
   "@patch_reference",
-  "@patch_valid_days",
+  "@patch_expiry",
+  "@patch_lock_date",
   "@verdict",
   "@tags",
   "@note",
@@ -124,6 +125,13 @@ function readOrder<T extends string>(
   const remaining = new Map(defaults.map((field) => [field.key, field]));
   const fields: OrderedField<T>[] = [];
   for (const field of stored) {
+    if (field?.key === "@patch_valid_days") {
+      for (const key of ["@patch_expiry", "@patch_lock_date"] as T[]) {
+        if (remaining.delete(key))
+          fields.push({ key, enabled: field.enabled !== false });
+      }
+      continue;
+    }
     if (remaining.delete(field?.key)) {
       fields.push({ key: field.key, enabled: field.enabled !== false });
     }

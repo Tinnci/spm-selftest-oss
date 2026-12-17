@@ -747,6 +747,7 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
         check_errors: errors,
         check_warnings: warnings,
         rules_version: rec.rules_version,
+        rules_frozen: is_record_frozen(rec),
         baseline_id: rec.baseline_id.clone(),
         locked_baseline: rec.locked_baseline,
         evaluation_mode: rec.evaluation_mode.clone(),
@@ -783,7 +784,7 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
         fingerprint: field_or_cdd(rec, "fingerprint", "ro.build.fingerprint"),
         base_os: field_or_cdd(rec, "base_os", "ro.build.version.base_os"),
         device: field_or_cdd(rec, "device", "ro.product.device"),
-        build_type: field_or_cdd(rec, "build_type", "ro.build.type"),
+        build_type: record_build_type(rec),
     }
 }
 

@@ -77,7 +77,7 @@ pub struct DrmSection {
     pub lines: Vec<String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct SelfTestCheck {
     pub level: String,
     pub code: String,
@@ -245,6 +245,8 @@ pub struct SelfTestSummary {
     #[serde(default)]
     pub check_warnings: usize,
     #[serde(default)]
+    pub rules_frozen: bool,
+    #[serde(default)]
     pub rules_version: u32,
     #[serde(default)]
     pub baseline_id: String,
@@ -363,12 +365,27 @@ async fn resolve_adb_version_cached(adb: &std::path::Path) -> Result<String, Str
 const ADB_TCP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
 const ADB_TCP_MAX_PAYLOAD: usize = 256 * 1024;
 
-fn adb_server_port() -> u16 {
-    std::env::var("ANDROID_ADB_SERVER_PORT")
-        .ok()
-        .and_then(|value| value.trim().parse::<u16>().ok())
-        .filter(|&port| port > 0)
-        .unwrap_or(5037)
+pub fn local_adb_server_port() -> Option<u16> {
+    let custom_endpoint = ["ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    let port = std::env::var_os("ANDROID_ADB_SERVER_PORT");
+    adb_tcp_port(custom_endpoint, port.as_deref())
+}
+
+fn adb_tcp_port(custom_endpoint: bool, port: Option<&std::ffi::OsStr>) -> Option<u16> {
+    if custom_endpoint {
+        return None;
+    }
+    match port {
+        None => Some(5037),
+        Some(value) => value
+            .to_str()?
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|&port| port > 0),
+    }
 }
 
 async fn query_adb_devices_long_tcp(port: u16) -> Option<String> {
@@ -440,7 +457,11 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     };
 
     let adb_on_path = Some(find_on_path(if cfg!(windows) { "adb.exe" } else { "adb" }).is_some());
-    let devices_out = match query_adb_devices_long_tcp(adb_server_port()).await {
+    let tcp = match local_adb_server_port() {
+        Some(port) => query_adb_devices_long_tcp(port).await,
+        None => None,
+    };
+    let devices_out = match tcp {
         Some(out) => Ok(out),
         None => run_adb(&adb, &["devices", "-l"]).await,
     };
@@ -602,6 +623,8 @@ pub struct PreviewOutdatedResult {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RecheckOutdatedResult {
     pub updated_ids: Vec<String>,
+    #[serde(default)]
+    pub failed_ids: Vec<String>,
     pub skipped_frozen: usize,
     pub current_rules_version: u32,
 }
@@ -629,6 +652,7 @@ fn recompute_checks(record: &mut SelfTestRecord, index: &[SelfTestSummary]) {
 fn record_with_checks(mut record: SelfTestRecord) -> SelfTestRecord {
     normalize_record(&mut record);
     if record.checks.is_empty()
+        && !is_record_frozen(&record)
         && let Ok(index) = read_index()
     {
         recompute_checks(&mut record, &index);
@@ -743,7 +767,7 @@ pub async fn self_test_run_with_progress<F>(
     model_code: Option<String>,
     ota_version: Option<String>,
     patch_reference: Option<String>,
-    patch_valid_days: Option<u32>,
+    _patch_valid_days: Option<u32>,
     mut on_progress: F,
 ) -> Result<SelfTestRecord, SelfTestError>
 where
@@ -1043,9 +1067,7 @@ where
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| now.format("%Y-%m-%d").to_string()),
-        patch_valid_days: patch_valid_days
-            .filter(|days| *days > 0)
-            .unwrap_or(crate::checks::DEFAULT_PATCH_VALID_DAYS),
+        patch_valid_days: crate::checks::DEFAULT_PATCH_VALID_DAYS,
         rules_version: 0,
         checks: Vec::new(),
         fields,
@@ -1112,6 +1134,15 @@ fn field_or_cdd(record: &SelfTestRecord, field_key: &str, cdd_key: &str) -> Stri
         .unwrap_or_default()
 }
 
+fn record_build_type(record: &SelfTestRecord) -> String {
+    record
+        .fields
+        .get("buildtype")
+        .filter(|v| !v.trim().is_empty() && v.as_str() != "(not set)")
+        .cloned()
+        .unwrap_or_else(|| field_or_cdd(record, "build_type", "ro.build.type"))
+}
+
 fn hydrate_summary_identity(item: &mut SelfTestSummary, record: &SelfTestRecord) {
     item.vendor_boot_debug = record.artifacts.vendor_boot_debug.path.clone();
     item.soc_vendor = record
@@ -1131,7 +1162,7 @@ fn hydrate_summary_identity(item: &mut SelfTestSummary, record: &SelfTestRecord)
     item.fingerprint = field_or_cdd(record, "fingerprint", "ro.build.fingerprint");
     item.base_os = field_or_cdd(record, "base_os", "ro.build.version.base_os");
     item.device = field_or_cdd(record, "device", "ro.product.device");
-    item.build_type = field_or_cdd(record, "build_type", "ro.build.type");
+    item.build_type = record_build_type(record);
 }
 
 fn read_hydrated_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
@@ -1154,6 +1185,8 @@ pub fn self_test_list() -> Result<Vec<SelfTestSummary>, SelfTestError> {
         .zip(items.iter_mut())
         .map(|(maybe_record, item)| {
             let record = maybe_record?;
+            item.rules_frozen = is_record_frozen(&record);
+            item.rules_version = record.rules_version;
             let record = record_with_checks(record);
             hydrate_summary_identity(item, &record);
             Some(record)
@@ -1250,9 +1283,8 @@ pub fn self_test_review_save(
 pub fn self_test_get(id: String) -> Result<SelfTestRecord, SelfTestError> {
     let mut record = load_record_raw(&id)?;
     normalize_record(&mut record);
-    let needs_auto_refresh = record.checks.is_empty()
-        || (!is_record_frozen(&record)
-            && record.rules_version < crate::checks::CHECK_RULES_VERSION);
+    let needs_auto_refresh = !is_record_frozen(&record)
+        && (record.checks.is_empty() || record.rules_version < crate::checks::CHECK_RULES_VERSION);
     if needs_auto_refresh && let Ok(mut index) = read_index() {
         recompute_checks(&mut record, &index);
         if save_record_internal(&record).is_ok() {
@@ -1321,7 +1353,7 @@ pub fn self_test_update_meta(
     ota_version: String,
     verdict: String,
     patch_reference: String,
-    patch_valid_days: u32,
+    _patch_valid_days: u32,
     baseline_id: Option<String>,
     evaluation_mode: Option<String>,
 ) -> Result<SelfTestRecord, SelfTestError> {
@@ -1338,9 +1370,6 @@ pub fn self_test_update_meta(
     };
     if !patch_reference.trim().is_empty() {
         rec.patch_reference = patch_reference.trim().to_owned();
-    }
-    if patch_valid_days > 0 {
-        rec.patch_valid_days = patch_valid_days;
     }
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
@@ -1435,6 +1464,7 @@ pub fn self_test_recheck(
     baseline_id: Option<String>,
 ) -> Result<SelfTestRecord, SelfTestError> {
     let mut rec = record_with_checks(load_record_raw(&id)?);
+    guard_unlocked(&rec)?;
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
     }
@@ -1459,6 +1489,13 @@ pub fn self_test_preview_recheck(
     Ok(rec.checks)
 }
 
+fn checks_changed(mut previous: Vec<SelfTestCheck>, current: &[SelfTestCheck]) -> bool {
+    previous.sort_unstable();
+    let mut sorted = current.iter().collect::<Vec<_>>();
+    sorted.sort_unstable();
+    !previous.iter().eq(sorted)
+}
+
 pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, SelfTestError> {
     let current = crate::checks::CHECK_RULES_VERSION;
     let index = read_index()?;
@@ -1476,6 +1513,9 @@ pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, Sel
             continue;
         };
         normalize_record(&mut rec);
+        if rec.rules_version >= current {
+            continue;
+        }
         if is_record_frozen(&rec) {
             skipped_frozen += 1;
             continue;
@@ -1487,6 +1527,7 @@ pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, Sel
         } else {
             crate::checks::status(&rec.checks).to_owned()
         };
+        let previous = std::mem::take(&mut rec.checks);
         recompute_checks(&mut rec, &index);
         let (new_errors, new_warnings, _) = crate::checks::counts(&rec.checks);
         let new_status = if rec.checks.is_empty() {
@@ -1494,8 +1535,7 @@ pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, Sel
         } else {
             crate::checks::status(&rec.checks).to_owned()
         };
-        let changed =
-            old_status != new_status || old_errors != new_errors || old_warnings != new_warnings;
+        let changed = checks_changed(previous, &rec.checks);
         items.push(OutdatedRecordPreview {
             id: rec.id,
             name: rec.name,
@@ -1524,34 +1564,45 @@ pub fn self_test_recheck_outdated() -> Result<RecheckOutdatedResult, SelfTestErr
     let mut index = read_index()?;
     let snapshot = index.clone();
     let mut updated_ids = Vec::new();
+    let mut failed_ids = Vec::new();
+    let mut dirty = false;
     let mut skipped_frozen = 0_usize;
 
-    for item in &snapshot {
+    for item in &mut index {
         if item.rules_version >= current {
             continue;
         }
         let Ok(mut rec) = load_record_raw(&item.id) else {
+            failed_ids.push(item.id.clone());
             continue;
         };
         normalize_record(&mut rec);
+        if rec.rules_version >= current {
+            *item = summary_of(&rec);
+            dirty = true;
+            continue;
+        }
         if is_record_frozen(&rec) {
             skipped_frozen += 1;
             continue;
         }
         recompute_checks(&mut rec, &snapshot);
-        save_record_internal(&rec)?;
-        if let Some(slot) = index.iter_mut().find(|entry| entry.id == rec.id) {
-            *slot = summary_of(&rec);
+        if save_record_internal(&rec).is_err() {
+            failed_ids.push(item.id.clone());
+            continue;
         }
+        *item = summary_of(&rec);
+        dirty = true;
         updated_ids.push(rec.id);
     }
 
-    if !updated_ids.is_empty() {
+    if dirty {
         write_index(&index)?;
     }
 
     Ok(RecheckOutdatedResult {
         updated_ids,
+        failed_ids,
         skipped_frozen,
         current_rules_version: current,
     })
@@ -1586,6 +1637,28 @@ pub fn self_test_storage() -> Result<String, SelfTestError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_compares_rules_and_parameters_independently_of_order() {
+        let a = SelfTestCheck {
+            code: "patch_valid".into(),
+            level: "pass".into(),
+            params: BTreeMap::from([("expiry".into(), "2026-12-31".into())]),
+        };
+        let mut b = a.clone();
+        b.params.insert("expiry".into(), "2027-01-31".into());
+        assert!(checks_changed(vec![a.clone()], std::slice::from_ref(&b)));
+        b.code = "another".into();
+        assert!(!checks_changed(vec![a.clone(), b.clone()], &[b, a]));
+    }
+
+    #[test]
+    fn tcp_fast_path_only_queries_a_known_local_endpoint() {
+        assert_eq!(adb_tcp_port(false, None), Some(5037));
+        assert_eq!(adb_tcp_port(false, Some("5040".as_ref())), Some(5040));
+        assert_eq!(adb_tcp_port(true, Some("5040".as_ref())), None);
+        assert_eq!(adb_tcp_port(false, Some("invalid".as_ref())), None);
+    }
 
     #[test]
     fn parses_adb_devices_list() {
@@ -1724,12 +1797,31 @@ mod tests {
             "SMR",
             "待确认",
             "2026-11-19",
-            "90",
+            "2027-01-31",
+            "2027-02-28",
             "(not set)",
             "release-keys",
         ] {
             assert!(strings.contains(retained), "{retained}");
         }
+        assert!(!strings.contains("补丁有效天数"));
+        let mut legacy = rec.clone();
+        legacy.rules_version = 1;
+        legacy.checks = vec![SelfTestCheck {
+            level: "warn".into(),
+            code: "patch_expiring".into(),
+            params: BTreeMap::from([("expiry".into(), "2027-01-30".into())]),
+        }];
+        let (legacy_strings, _) = export(
+            &legacy,
+            false,
+            XlsxOptions {
+                fields: Some(vec!["@patch_valid_days".into()]),
+                ..Default::default()
+            },
+        );
+        assert!(legacy_strings.contains("2027-01-30"));
+        assert!(!legacy_strings.contains("MADA lock date"));
         rec.note = "QA review".into();
         rec.tags = vec![" ".into(), " QA ".into(), "V1".into()];
         let (strings, sheet) = export(
@@ -2047,7 +2139,7 @@ mod tests {
         );
         base_v06_debug
             .fields
-            .insert("build_type".into(), "userdebug".into());
+            .insert("buildtype".into(), "userdebug".into());
 
         let mut base_v06_user = sample_record();
         base_v06_user.id = "rec-v06-user".into();
@@ -2059,7 +2151,7 @@ mod tests {
         );
         base_v06_user
             .fields
-            .insert("build_type".into(), "user".into());
+            .insert("buildtype".into(), "user".into());
 
         let mut newer_locked = sample_record();
         newer_locked.id = "rec-v07-locked".into();

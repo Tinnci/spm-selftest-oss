@@ -4,7 +4,7 @@ import type { Language } from "../i18n";
 
 export const SELF_TEST_PLUGIN_NAME = "spm-selftest";
 
-export const CURRENT_CHECK_RULES_VERSION = 1;
+export const CURRENT_CHECK_RULES_VERSION = 2;
 
 export const SELF_TEST_COMMANDS = [
   "self_test_env",
@@ -330,6 +330,7 @@ export type SelfTestRecord = {
 };
 
 export type SelfTestSummary = {
+  rules_frozen?: boolean;
   is_preflight?: boolean;
   id: string;
   collected_at: string;
@@ -393,6 +394,7 @@ export type PreviewOutdatedResult = {
 
 export type RecheckOutdatedResult = {
   updated_ids: string[];
+  failed_ids?: string[];
   skipped_frozen: number;
   current_rules_version: number;
 };

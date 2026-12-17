@@ -855,8 +855,15 @@ pub fn upgrade_summaries(items: &mut [SelfTestSummary]) -> bool {
         let Ok(mut record) = load_record_raw(&item.id) else {
             continue;
         };
-        recompute_checks(&mut record, &snapshot);
+        if is_record_frozen(&record) && record.checks.is_empty() {
+            continue;
+        }
+        let persisted_version = record.rules_version;
+        if record.checks.is_empty() {
+            recompute_checks(&mut record, &snapshot);
+        }
         *item = summary_of(&record);
+        item.rules_version = persisted_version;
         dirty = true;
     }
     dirty

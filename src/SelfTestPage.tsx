@@ -425,6 +425,31 @@ export function SelfTestPage({
   } = metaEditor;
 
   const applyDetail = (rec: SelfTestRecord | null) => {
+    if (rec?.rules_version) {
+      const checks = rec.checks ?? [];
+      const errors = checks.filter((check) => check.level === "error").length;
+      const warnings = checks.filter((check) => check.level === "warn").length;
+      setRecords((items) =>
+        items.map((item) =>
+          item.id === rec.id &&
+          (item.rules_version ?? 0) < (rec.rules_version ?? 0)
+            ? {
+                ...item,
+                rules_version: rec.rules_version,
+                check_errors: errors,
+                check_warnings: warnings,
+                check_status: errors
+                  ? "error"
+                  : warnings
+                    ? "warn"
+                    : checks.length
+                      ? "pass"
+                      : "unknown",
+              }
+            : item,
+        ),
+      );
+    }
     setDetail(
       rec ? { ...rec, checks: rec.checks ?? [], tags: rec.tags ?? [] } : null,
     );
@@ -1065,9 +1090,18 @@ export function SelfTestPage({
       }
       setRulesDialogOpen(false);
       setRulesPreview(null);
-      toast.success(
-        t("selftest.rules.updatedToast", { count: res.updated_ids.length }),
-      );
+      if (res.failed_ids?.length) {
+        toast.error(
+          t("selftest.rules.partial", {
+            count: res.updated_ids.length,
+            ids: res.failed_ids.join(", "),
+          }),
+        );
+      } else {
+        toast.success(
+          t("selftest.rules.updatedToast", { count: res.updated_ids.length }),
+        );
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -1243,10 +1277,13 @@ export function SelfTestPage({
       records.filter(
         (rec) =>
           (rec.rules_version ?? 0) < CURRENT_CHECK_RULES_VERSION &&
-          !rec.locked_baseline &&
-          rec.evaluation_mode !== "build_date" &&
-          rec.verdict === "pending" &&
-          rec.review_status !== "reviewed",
+          !(
+            rec.rules_frozen ??
+            (rec.locked_baseline ||
+              rec.evaluation_mode === "build_date" ||
+              rec.verdict !== "pending" ||
+              Boolean(rec.reviewed_at?.trim()))
+          ),
       ).length,
     [records],
   );
@@ -1267,6 +1304,7 @@ export function SelfTestPage({
     ) ||
       Boolean(
         (() => {
+          if ((detail.rules_version ?? 0) < 2) return false;
           const countdown = patchCountdown(
             detail.fields.patch ?? "",
             detail.patch_reference,
@@ -1783,8 +1821,6 @@ export function SelfTestPage({
             setEditTags={metaEditor.setEditTags}
             editPatchReference={metaEditor.editPatchReference}
             setEditPatchReference={metaEditor.setEditPatchReference}
-            editPatchValidDays={metaEditor.editPatchValidDays}
-            setEditPatchValidDays={metaEditor.setEditPatchValidDays}
             editModelCode={metaEditor.editModelCode}
             setEditModelCode={metaEditor.setEditModelCode}
             editOtaVersion={metaEditor.editOtaVersion}
@@ -1838,7 +1874,7 @@ export function SelfTestPage({
                         : resolved
                       : t("selftest.notSet");
                     const countdown =
-                      key === "patch"
+                      key === "patch" && (detail.rules_version ?? 0) >= 2
                         ? patchCountdown(resolved, detail.patch_reference)
                         : null;
                     return [
@@ -2186,7 +2222,9 @@ export function SelfTestPage({
             groups={checkGroups}
             loading={loadingRecords}
             checking={checking}
-            recheckDisabled={collection.collecting || savingMeta}
+            recheckDisabled={
+              collection.collecting || savingMeta || detailLocked
+            }
             evaluationMode={detail?.evaluation_mode}
             switchingEvalMode={switchingEvalMode}
             lockedBaseline={detailLocked}

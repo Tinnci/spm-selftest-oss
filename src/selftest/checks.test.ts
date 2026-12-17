@@ -67,3 +67,16 @@ describe("checkText", () => {
     expect(checkText(record.checks[1])).toContain("3PL");
   });
 });
+
+it.each(["patch_valid", "patch_expiring", "patch_expired"])(
+  "keeps a legacy %s expiry without synthesizing a lock date",
+  (code) => {
+    const text = checkText({
+      level: "warn",
+      code,
+      params: { expiry: "2027-01-03" },
+    });
+    expect(text).toContain("2027-01-03");
+    expect(text).not.toContain("MADA");
+  },
+);

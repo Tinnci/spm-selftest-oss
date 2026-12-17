@@ -64,7 +64,7 @@ spm-selftest-cli flash "<PATH>" --serial <ADB_SERIAL> \
   [--candidate <NAME>] \
   [--fastboot-serial <FB_SERIAL>] \
   [--port <COM_NUMBER>] \
-  [--mtk-reboot-mode preloader|download|manual] \
+  [--mtk-mode download-only|firmware-upgrade] [--mtk-reboot-mode preloader|download|manual] \
   [--da <PATH>] [--auth <PATH>] \
   [--product <NAME>] [--partition <NAME>] \
   [--no-reset] [--wait-adb] \
@@ -86,7 +86,7 @@ spm-selftest-cli tools --reset --json
 spm-selftest-cli capture --serial <SN> --type ir|mr|smr|lr \
   [--name "MODEL_IR_V1_20261130"] [--note "..."] \
   [--model-code <CODE>] [--ota-version <VER>] \
-  [--patch-reference YYYY-MM-DD] [--patch-valid-days 90] \
+  [--patch-reference YYYY-MM-DD] \
   [--adb <PATH>] [--no-pause] --json
 
 spm-selftest-cli list [--type ir|mr|smr|lr] [--result pass|warn|error] [--model <NAME>] --json
@@ -125,3 +125,5 @@ Return a concise summary containing:
 - Record ID or flash result (`resolved_file`, `engine`, `verified`, `processExitCode`, `writeConfirmation`, `adbReconnect`, `adbBootCompleted`, `adbBuildId`, `port`)
 - Any blocking compliance checks, warnings, or missing-engine hints
 - Output artifact or flash log path
+
+Patch expiry and lock dates follow MADA calendar rules. MTK full-package flashing requires an explicit mode when the default would repartition the device. Use `--mtk-mode download-only` to avoid a firmware upgrade. Selecting `--mtk-mode firmware-upgrade` may erase user data.

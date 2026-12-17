@@ -7,7 +7,7 @@ use crate::self_test::{SelfTestCheck, SelfTestRecord};
 
 pub const DEFAULT_PATCH_VALID_DAYS: u32 = 90;
 pub const MADA_LOCK_GRACE_DAYS: i64 = 28;
-pub const CHECK_RULES_VERSION: u32 = 1;
+pub const CHECK_RULES_VERSION: u32 = 2;
 const EXPIRY_WARN_DAYS: i64 = 30;
 
 fn check(level: &str, code: &str) -> SelfTestCheck {
@@ -72,14 +72,6 @@ pub fn reference_date(record: &SelfTestRecord) -> NaiveDate {
         return historical_reference_date(record);
     }
     parse_date(&record.patch_reference).unwrap_or_else(today)
-}
-
-pub fn valid_days(record: &SelfTestRecord) -> i64 {
-    if record.patch_valid_days == 0 {
-        DEFAULT_PATCH_VALID_DAYS as i64
-    } else {
-        record.patch_valid_days as i64
-    }
 }
 
 pub fn mada_patch_expiry(patch: NaiveDate) -> Option<NaiveDate> {
@@ -499,6 +491,7 @@ fn evaluate_mainline_check(
 
     let Some(cur_raw) = mainline_version(record) else {
         if is_gms_release
+            && record.preflight.is_none()
             && record.cdd_props.contains_key("cdd.apex.count")
             && android_major_version(record).is_none_or(|v| v >= 10)
         {
@@ -926,52 +919,41 @@ fn evaluate_cdd_checks(
             .unwrap_or("")
             .trim();
         if !left_kernel.is_empty() && !right_kernel.is_empty() && left_kernel != right_kernel {
-            match (
+            let (level, code) = match (
                 parse_kernel_release(left_kernel),
                 parse_kernel_release(right_kernel),
             ) {
-                (Some(left), Some(right))
-                    if left.major == right.major
-                        && left.minor == right.minor
-                        && left.android_branch_release == right.android_branch_release
-                        && left.kmi_generation == right.kmi_generation =>
-                {
-                    if right.patch < left.patch {
-                        had_smr_violation = true;
-                        checks.push(with(
-                            "error",
-                            "smr_kernel_regression",
-                            [
-                                ("prop", "cdd.kernel.release".to_owned()),
-                                ("baseline", display_prop(left_kernel)),
-                                ("current", display_prop(right_kernel)),
-                            ],
-                        ));
+                (Some(left), Some(right)) => {
+                    let branch = left
+                        .android_branch_release
+                        .zip(right.android_branch_release);
+                    let generation = left.kmi_generation.zip(right.kmi_generation);
+                    if left.major != right.major
+                        || left.minor != right.minor
+                        || branch.is_some_and(|(a, b)| a != b)
+                        || generation.is_some_and(|(a, b)| a != b)
+                    {
+                        ("error", "smr_kernel_kmi_changed")
+                    } else if right.patch < left.patch {
+                        ("error", "smr_kernel_regression")
+                    } else if branch.is_none() || generation.is_none() {
+                        ("warn", "smr_kernel_kmi_unknown")
                     } else {
-                        checks.push(with(
-                            "pass",
-                            "smr_kernel_kmi_compatible",
-                            [
-                                ("prop", "cdd.kernel.release".to_owned()),
-                                ("baseline", display_prop(left_kernel)),
-                                ("current", display_prop(right_kernel)),
-                            ],
-                        ));
+                        ("pass", "smr_kernel_kmi_compatible")
                     }
                 }
-                _ => {
-                    had_smr_violation = true;
-                    checks.push(with(
-                        "error",
-                        "smr_kernel_kmi_changed",
-                        [
-                            ("prop", "cdd.kernel.release".to_owned()),
-                            ("baseline", display_prop(left_kernel)),
-                            ("current", display_prop(right_kernel)),
-                        ],
-                    ));
-                }
-            }
+                _ => ("warn", "smr_kernel_kmi_unknown"),
+            };
+            had_smr_violation |= level != "pass";
+            checks.push(with(
+                level,
+                code,
+                [
+                    ("prop", "cdd.kernel.release".to_owned()),
+                    ("baseline", display_prop(left_kernel)),
+                    ("current", display_prop(right_kernel)),
+                ],
+            ));
         }
     } else {
         for (field_key, prop_name) in [
@@ -1765,6 +1747,27 @@ mod tests {
         let checks = evaluate(&rec, None);
         assert!(has(&checks, "kernel_eol_branch_ref", "pass"));
         assert!(!checks.iter().any(|c| c.code == "kernel_eol_valid"));
+    }
+
+    #[test]
+    fn unknown_kmi_is_never_a_compatibility_pass() {
+        for (old, new) in [
+            ("6.1.50-vendorA", "6.1.51-vendorB"),
+            ("6.1.50-android14-1", "6.1.51-android14"),
+            ("unknown", "6.1.51"),
+        ] {
+            let mut base = record("MR");
+            let mut current = record("SMR");
+            base.cdd_props
+                .insert("cdd.kernel.release".into(), old.into());
+            current
+                .cdd_props
+                .insert("cdd.kernel.release".into(), new.into());
+            let checks = evaluate(&current, Some(&base));
+            assert!(has(&checks, "smr_kernel_kmi_unknown", "warn"));
+            assert!(!has(&checks, "smr_kernel_kmi_compatible", "pass"));
+            assert!(!has(&checks, "smr_cdd_frozen_ok", "pass"));
+        }
     }
 
     #[test]

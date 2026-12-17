@@ -26,7 +26,7 @@ spm-selftest-cli doctor [--adb <PATH>] [--json]
 spm-selftest-cli capture --serial <SN> --type ir \
   [--name "DEMO-A1_IR_V14_20261130"] [--note "..."] \
   [--model-code ...] [--ota-version ...] \
-  [--patch-reference YYYY-MM-DD] [--patch-valid-days 90] \
+  [--patch-reference YYYY-MM-DD] \
   [--adb <PATH>] [--json] [--no-pause]
 
 # List, rename, and diff records
@@ -62,7 +62,7 @@ spm-selftest-cli flash "\\nas\Publish\ModelX\build.zip" --dry-run --json
 
 # 2. Flash a specific device (requires --yes; aborts if multiple compatible devices exist without --serial/--port)
 spm-selftest-cli flash "D:\Firmware\V1.2.pac" --serial <ADB_SERIAL> --wait-adb --yes
-spm-selftest-cli flash "D:\Firmware\MT6768\" --serial <ADB_SERIAL> --mtk-reboot-mode preloader --yes
+spm-selftest-cli flash "D:\Firmware\MT6768\" --serial <ADB_SERIAL> --mtk-reboot-mode preloader --mtk-mode download-only --yes
 
 # 3. Inspect flash audit history
 spm-selftest-cli flash-history [--limit 20] [--json]
@@ -88,3 +88,5 @@ Common `flash` flags:
 | `3` | Device capture or flash execution failure |
 | `4` | Capture succeeded with compliance `ERROR`, or export blocked by incomplete SPM review |
 | `5` | Invalid arguments, missing record, multiple ambiguous targets, or missing `--yes` confirmation |
+
+Patch expiry and lock dates follow MADA calendar rules. MTK full-package flashing requires an explicit mode when the default would repartition the device. Use `--mtk-mode download-only` to avoid a firmware upgrade. Selecting `--mtk-mode firmware-upgrade` may erase user data.

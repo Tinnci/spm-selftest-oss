@@ -44,7 +44,6 @@ export function useRecordMetaEditor({
   const [editOtaVersion, setEditOtaVersion] = useState("");
   const [editVerdict, setEditVerdict] = useState<SelfTestVerdict>("pending");
   const [editPatchReference, setEditPatchReference] = useState(localDate);
-  const [editPatchValidDays, setEditPatchValidDays] = useState(90);
   const [savingMeta, setSavingMeta] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
 
@@ -57,7 +56,6 @@ export function useRecordMetaEditor({
     setEditOtaVersion(rec?.ota_version ?? "");
     setEditVerdict(rec?.verdict ?? "pending");
     setEditPatchReference(rec?.patch_reference || localDate());
-    setEditPatchValidDays(rec?.patch_valid_days || 90);
     if (closePanel) {
       setMetaOpen(false);
     }
@@ -72,8 +70,7 @@ export function useRecordMetaEditor({
       editModelCode !== detail.model_code ||
       editOtaVersion !== detail.ota_version ||
       editVerdict !== detail.verdict ||
-      editPatchReference !== detail.patch_reference ||
-      editPatchValidDays !== detail.patch_valid_days),
+      editPatchReference !== detail.patch_reference),
   );
 
   const saveMetaDraft = async (): Promise<boolean> => {
@@ -91,7 +88,7 @@ export function useRecordMetaEditor({
         otaVersion: editOtaVersion,
         verdict: editVerdict,
         patchReference: editPatchReference,
-        patchValidDays: editPatchValidDays,
+        patchValidDays: detail.patch_valid_days,
       });
       onApplyDetail(updated);
       await onRefreshList(updated.id);
@@ -199,8 +196,6 @@ export function useRecordMetaEditor({
     setEditVerdict,
     editPatchReference,
     setEditPatchReference,
-    editPatchValidDays,
-    setEditPatchValidDays,
     savingMeta,
     metaOpen,
     setMetaOpen,

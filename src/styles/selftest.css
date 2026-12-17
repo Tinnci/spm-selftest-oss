@@ -88,9 +88,6 @@
 .selftest-field-date {
   width: 150px;
 }
-.selftest-field-days {
-  width: 96px;
-}
 .selftest-meta-row {
   align-items: flex-end;
 }
@@ -213,8 +210,7 @@
   .selftest-field-name,
   .selftest-field-short,
   .selftest-field-tags,
-  .selftest-field-date,
-  .selftest-field-days {
+  .selftest-field-date {
     width: 100%;
     max-width: none;
   }

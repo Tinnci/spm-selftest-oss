@@ -418,7 +418,30 @@ fn build_xlsx_workbook(
         "__none__" | "__auto__" => "",
         id => id,
     };
-    let patch_valid_days = rec.patch_valid_days.to_string();
+    let (expiry, lock) = if rec.rules_version < 2 {
+        let expiry = rec
+            .checks
+            .iter()
+            .find(|check| {
+                matches!(
+                    check.code.as_str(),
+                    "patch_valid" | "patch_expiring" | "patch_expired"
+                )
+            })
+            .and_then(|check| check.params.get("expiry"))
+            .cloned()
+            .unwrap_or_default();
+        (expiry, String::new())
+    } else {
+        (
+            crate::checks::patch_expiry(rec)
+                .map(|day| day.to_string())
+                .unwrap_or_default(),
+            crate::checks::patch_mada_lock_date(rec)
+                .map(|day| day.to_string())
+                .unwrap_or_default(),
+        )
+    };
     let evaluation_banner = if crate::checks::is_historical_mode(rec) {
         let eval_date = crate::checks::reference_date(rec).format("%Y-%m-%d");
         if zh {
@@ -471,9 +494,14 @@ fn build_xlsx_workbook(
             &rec.patch_reference,
         ),
         (
-            "@patch_valid_days",
-            label("补丁有效天数", "Patch validity (days)"),
-            &patch_valid_days,
+            "@patch_expiry",
+            label("补丁截止日", "Patch expiry date"),
+            &expiry,
+        ),
+        (
+            "@patch_lock_date",
+            label("锁 MADA 日", "MADA lock date"),
+            &lock,
         ),
         (
             "@verdict",
@@ -486,6 +514,13 @@ fn build_xlsx_workbook(
     let mut rows: Vec<_> = match &options.fields {
         Some(fields) => fields
             .iter()
+            .flat_map(|key| {
+                if key == "@patch_valid_days" {
+                    vec!["@patch_expiry", "@patch_lock_date"]
+                } else {
+                    vec![key.as_str()]
+                }
+            })
             .map(|key| {
                 metadata
                     .iter()
