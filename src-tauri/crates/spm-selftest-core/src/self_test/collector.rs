@@ -746,6 +746,7 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
         check_status: check_status.to_owned(),
         check_errors: errors,
         check_warnings: warnings,
+        rules_version: rec.rules_version,
         baseline_id: rec.baseline_id.clone(),
         locked_baseline: rec.locked_baseline,
         evaluation_mode: rec.evaluation_mode.clone(),

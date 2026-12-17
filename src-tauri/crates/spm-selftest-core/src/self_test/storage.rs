@@ -577,6 +577,7 @@ impl StoredSelfTestRecord {
             build_date_utc: self.build_date_utc,
             patch_reference: self.patch_reference,
             patch_valid_days: self.patch_valid_days,
+            rules_version: self.rules_version,
             checks: self.checks,
             fields: self.fields,
             cdd_props: self.cdd_props,
@@ -892,6 +893,7 @@ pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
         build_date_utc: rec.build_date_utc,
         patch_reference: rec.patch_reference.clone(),
         patch_valid_days: rec.patch_valid_days,
+        rules_version: rec.rules_version,
         checks: rec.checks.clone(),
         fields: rec.fields.clone(),
         cdd_props: rec.cdd_props.clone(),
@@ -948,6 +950,7 @@ mod migration_tests {
             build_date_utc: None,
             patch_reference: "2026-11-01".to_owned(),
             patch_valid_days: 90,
+            rules_version: 0,
             checks: Vec::new(),
             fields: BTreeMap::from([
                 ("model".to_owned(), "Demo".to_owned()),

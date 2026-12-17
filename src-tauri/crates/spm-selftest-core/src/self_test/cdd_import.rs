@@ -485,6 +485,7 @@ pub fn self_test_import_cts_device_info(
         build_date_utc,
         patch_reference: now.format("%Y-%m-%d").to_string(),
         patch_valid_days: crate::checks::DEFAULT_PATCH_VALID_DAYS,
+        rules_version: 0,
         checks: Vec::new(),
         fields,
         cdd_props,

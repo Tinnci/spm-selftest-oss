@@ -4,6 +4,8 @@ import type { Language } from "../i18n";
 
 export const SELF_TEST_PLUGIN_NAME = "spm-selftest";
 
+export const CURRENT_CHECK_RULES_VERSION = 1;
+
 export const SELF_TEST_COMMANDS = [
   "self_test_env",
   "self_test_run",
@@ -19,6 +21,9 @@ export const SELF_TEST_COMMANDS = [
   "self_test_set_compliance_baseline",
   "self_test_rename",
   "self_test_recheck",
+  "self_test_preview_recheck",
+  "self_test_preview_recheck_outdated",
+  "self_test_recheck_outdated",
   "self_test_delete",
   "self_test_review_plan",
   "self_test_review_save",
@@ -310,6 +315,7 @@ export type SelfTestRecord = {
   locked_baseline?: boolean;
   patch_reference: string;
   patch_valid_days: number;
+  rules_version?: number;
   checks: SelfTestCheck[];
   fields: Record<string, string>;
   cdd_props?: Record<string, string>;
@@ -338,6 +344,7 @@ export type SelfTestSummary = {
   check_status: CheckStatus;
   check_errors: number;
   check_warnings: number;
+  rules_version?: number;
   baseline_id: string;
   evaluation_mode?: string;
   locked_baseline?: boolean;
@@ -361,6 +368,33 @@ export type SelfTestSummary = {
   base_os?: string;
   device?: string;
   build_type?: string;
+};
+
+export type OutdatedRecordPreview = {
+  id: string;
+  name: string;
+  model: string;
+  build: string;
+  old_rules_version: number;
+  old_status: CheckStatus;
+  old_errors: number;
+  old_warnings: number;
+  new_status: CheckStatus;
+  new_errors: number;
+  new_warnings: number;
+  changed: boolean;
+};
+
+export type PreviewOutdatedResult = {
+  items: OutdatedRecordPreview[];
+  skipped_frozen: number;
+  current_rules_version: number;
+};
+
+export type RecheckOutdatedResult = {
+  updated_ids: string[];
+  skipped_frozen: number;
+  current_rules_version: number;
 };
 
 export type SelfTestDiff = {
@@ -544,6 +578,23 @@ export function createSelfTestClient(transport: SelfTestTransport) {
         baselineId: baselineId ?? null,
       });
     },
+    previewRecheck(
+      id: string,
+      baselineId?: string | null,
+    ): Promise<SelfTestCheck[]> {
+      return invoke<SelfTestCheck[]>("self_test_preview_recheck", {
+        id,
+        baselineId: baselineId ?? null,
+      });
+    },
+    previewRecheckOutdated(): Promise<PreviewOutdatedResult> {
+      return invoke<PreviewOutdatedResult>(
+        "self_test_preview_recheck_outdated",
+      );
+    },
+    recheckOutdated(): Promise<RecheckOutdatedResult> {
+      return invoke<RecheckOutdatedResult>("self_test_recheck_outdated");
+    },
     delete(id: string): Promise<void> {
       return invoke<void>("self_test_delete", { id });
     },
@@ -720,6 +771,21 @@ export function selfTestRecheck(
   baselineId?: string | null,
 ): Promise<SelfTestRecord> {
   return defaultClient.recheck(id, baselineId);
+}
+
+export function selfTestPreviewRecheck(
+  id: string,
+  baselineId?: string | null,
+): Promise<SelfTestCheck[]> {
+  return defaultClient.previewRecheck(id, baselineId);
+}
+
+export function selfTestPreviewRecheckOutdated(): Promise<PreviewOutdatedResult> {
+  return defaultClient.previewRecheckOutdated();
+}
+
+export function selfTestRecheckOutdated(): Promise<RecheckOutdatedResult> {
+  return defaultClient.recheckOutdated();
 }
 
 export function selfTestDelete(id: string): Promise<void> {

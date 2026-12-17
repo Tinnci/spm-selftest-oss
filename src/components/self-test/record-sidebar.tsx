@@ -103,6 +103,8 @@ export function RecordSidebar({
   onImportBackup,
   onImportCts,
   extraBulkActions,
+  outdatedActiveCount = 0,
+  onPreviewOutdatedRules,
 }: {
   recordTags: RecordTagVisibility;
   records: SelfTestSummary[];
@@ -149,6 +151,8 @@ export function RecordSidebar({
   onImportBackup?: () => void;
   onImportCts?: () => void;
   extraBulkActions?: ReactNode;
+  outdatedActiveCount?: number;
+  onPreviewOutdatedRules?: () => void;
 }) {
   const { t } = useTranslation();
   const filtersId = useId();
@@ -492,6 +496,26 @@ export function RecordSidebar({
                 </Button>
               ) : null}
             </div>
+          </div>
+        ) : null}
+        {outdatedActiveCount > 0 && onPreviewOutdatedRules ? (
+          <div
+            className="mt-2 flex items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs"
+            role="status"
+          >
+            <span className="min-w-0 truncate text-amber-800 dark:text-amber-300">
+              {t("selftest.rules.sidebarOutdated", {
+                count: outdatedActiveCount,
+              })}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={onPreviewOutdatedRules}
+            >
+              {t("selftest.rules.previewAndUpdate")}
+            </Button>
           </div>
         ) : null}
       </div>

@@ -26,6 +26,7 @@ fn build_record(fields: BTreeMap<String, String>) -> SelfTestRecord {
         build_date_utc: None,
         patch_reference: "2026-12-01".into(),
         patch_valid_days: 90,
+        rules_version: 0,
         checks: vec![],
         fields,
         cdd_props: BTreeMap::new(),

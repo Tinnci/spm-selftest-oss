@@ -77,6 +77,7 @@ const BASELINE_DIFF_FIELD_BY_CODE: Record<string, string> = {
   baseos_mismatch: "baseos",
   fingerprint_unchanged_user_build: "fingerprint",
   widevine_downgrade: "widevine_level",
+  mainline_regression: "mainline",
 };
 
 const SINGLE_CDD_PROP_BY_CODE: Record<string, string> = {
@@ -88,6 +89,9 @@ const SINGLE_CDD_PROP_BY_CODE: Record<string, string> = {
   kernel_eol_expiring: "cdd.kernel.release",
   kernel_eol_valid: "cdd.kernel.release",
   kernel_eol_branch_ref: "cdd.kernel.release",
+  mainline_behind_gms_version: "cdd.mainline.version",
+  mainline_aligned: "cdd.mainline.version",
+  mainline_missing: "cdd.mainline.version",
 };
 
 const KNOWN_FIELD_SET = new Set<string>(FIELD_ORDER);

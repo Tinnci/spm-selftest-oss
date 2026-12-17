@@ -45,6 +45,10 @@ const CDD_CHECK_CODES = new Set([
   "kernel_eol_expiring",
   "kernel_eol_valid",
   "kernel_eol_branch_ref",
+  "mainline_regression",
+  "mainline_behind_gms_version",
+  "mainline_aligned",
+  "mainline_missing",
 ]);
 
 export type ChecksPanelHandle = {
@@ -64,6 +68,12 @@ export function ChecksPanel({
   switchingEvalMode = false,
   lockedBaseline = false,
   onSetEvaluationMode,
+  rulesOutdated = false,
+  recordRulesVersion = 0,
+  currentRulesVersion,
+  previewingRules = false,
+  loadingPreview = false,
+  onTogglePreviewRules,
 }: {
   ref: Ref<ChecksPanelHandle>;
   recordId: string | undefined;
@@ -79,6 +89,12 @@ export function ChecksPanel({
   switchingEvalMode?: boolean;
   lockedBaseline?: boolean;
   onSetEvaluationMode?: (mode: "current" | "build_date") => void;
+  rulesOutdated?: boolean;
+  recordRulesVersion?: number;
+  currentRulesVersion?: number;
+  previewingRules?: boolean;
+  loadingPreview?: boolean;
+  onTogglePreviewRules?: () => void;
 }) {
   const sectionRef = useRef<HTMLElement>(null);
   const { t } = useTranslation();
@@ -143,6 +159,43 @@ export function ChecksPanel({
                     onClick={() => onSetEvaluationMode("current")}
                   >
                     {t("selftest.historical.switchCurrent")}
+                  </Button>
+                ) : null}
+              </span>
+            ) : null}
+            {rulesOutdated ? (
+              <span className="selftest-historical-inline">
+                <Badge
+                  variant="outline"
+                  className={
+                    previewingRules
+                      ? "selftest-tone-pass"
+                      : "selftest-tone-warn"
+                  }
+                  title={t("selftest.rules.outdatedTooltip", {
+                    oldVersion: recordRulesVersion,
+                    newVersion: currentRulesVersion ?? 1,
+                  })}
+                >
+                  {previewingRules
+                    ? t("selftest.rules.previewingBadge", {
+                        version: currentRulesVersion ?? 1,
+                      })
+                    : t("selftest.rules.outdatedBadge")}
+                </Badge>
+                {onTogglePreviewRules ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={loadingPreview}
+                    onClick={onTogglePreviewRules}
+                  >
+                    {loadingPreview
+                      ? t("selftest.checksRunning")
+                      : previewingRules
+                        ? t("selftest.rules.exitPreview")
+                        : t("selftest.rules.previewNew")}
                   </Button>
                 ) : null}
               </span>

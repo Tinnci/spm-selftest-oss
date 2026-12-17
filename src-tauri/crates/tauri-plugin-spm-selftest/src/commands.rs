@@ -163,6 +163,25 @@ pub fn self_test_recheck(
 }
 
 #[tauri::command]
+pub fn self_test_preview_recheck(
+    id: String,
+    baseline_id: Option<String>,
+) -> Result<Vec<self_test::SelfTestCheck>, SelfTestError> {
+    self_test::self_test_preview_recheck(id, baseline_id)
+}
+
+#[tauri::command]
+pub fn self_test_preview_recheck_outdated()
+-> Result<self_test::PreviewOutdatedResult, SelfTestError> {
+    self_test::self_test_preview_recheck_outdated()
+}
+
+#[tauri::command]
+pub fn self_test_recheck_outdated() -> Result<self_test::RecheckOutdatedResult, SelfTestError> {
+    self_test::self_test_recheck_outdated()
+}
+
+#[tauri::command]
 pub fn self_test_set_baseline_lock(
     id: String,
     locked: bool,

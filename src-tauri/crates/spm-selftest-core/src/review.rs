@@ -506,6 +506,7 @@ mod tests {
             build_date_utc: None,
             patch_reference: "2026-11-20".to_owned(),
             patch_valid_days: 90,
+            rules_version: 0,
             checks: vec![SelfTestCheck {
                 level: "warn".to_owned(),
                 code: "build_userdebug".to_owned(),

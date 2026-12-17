@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 
 use crate::kernel_lifetimes::{KERNEL_EOL_WARN_DAYS, bundled_db, lookup_eol, parse_kernel_release};
 use crate::self_test::{SelfTestCheck, SelfTestRecord};
 
 pub const DEFAULT_PATCH_VALID_DAYS: u32 = 90;
+pub const CHECK_RULES_VERSION: u32 = 1;
 const EXPIRY_WARN_DAYS: i64 = 30;
 
 fn check(level: &str, code: &str) -> SelfTestCheck {
@@ -421,8 +422,127 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
     evaluate_gemini_placement(record, &mut checks);
     evaluate_cdd_checks(record, baseline, &mut checks);
     evaluate_kernel_eol_check(record, reference, &mut checks);
+    evaluate_mainline_check(record, baseline, &mut checks);
 
     checks
+}
+
+const MAINLINE_GMS_LAG_WARN_MONTHS: i32 = 2;
+
+fn mainline_version(record: &SelfTestRecord) -> Option<&str> {
+    record
+        .cdd_props
+        .get("cdd.mainline.version")
+        .or_else(|| record.fields.get("mainline"))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|v| present(v))
+}
+
+fn parse_mainline_date(raw: &str) -> Option<NaiveDate> {
+    let prefix = raw.trim().get(0..10)?;
+    parse_date(prefix)
+}
+
+fn parse_gms_year_month(raw: &str) -> Option<(i32, u32)> {
+    let (_, rest) = raw.trim().split_once('_')?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.len() < 6 {
+        return None;
+    }
+    let year = digits[0..4].parse::<i32>().ok()?;
+    let month = digits[4..6].parse::<u32>().ok()?;
+    if !(2020..=2100).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    Some((year, month))
+}
+
+fn android_major_version(record: &SelfTestRecord) -> Option<u32> {
+    let raw = field(record, "android").trim();
+    let digits: String = raw.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse::<u32>().ok()
+    }
+}
+
+fn evaluate_mainline_check(
+    record: &SelfTestRecord,
+    baseline: Option<&SelfTestRecord>,
+    checks: &mut Vec<SelfTestCheck>,
+) {
+    let is_gms_release = is_ir(record) || is_mr(record) || is_lr(record);
+    let is_update_release = is_mr(record) || is_smr(record) || is_lr(record);
+    if !is_gms_release && !is_update_release {
+        return;
+    }
+
+    let Some(cur_raw) = mainline_version(record) else {
+        if is_gms_release
+            && record.cdd_props.contains_key("cdd.apex.count")
+            && android_major_version(record).is_none_or(|v| v >= 10)
+        {
+            checks.push(check("warn", "mainline_missing"));
+        }
+        return;
+    };
+
+    let Some(cur_date) = parse_mainline_date(cur_raw) else {
+        return;
+    };
+
+    let mut regressed = false;
+    if is_update_release
+        && let Some(base) = baseline
+        && let Some(base_raw) = mainline_version(base)
+        && let Some(base_date) = parse_mainline_date(base_raw)
+        && cur_date < base_date
+    {
+        regressed = true;
+        checks.push(with(
+            "error",
+            "mainline_regression",
+            [
+                ("baseline", base_raw.to_owned()),
+                ("current", cur_raw.to_owned()),
+            ],
+        ));
+    }
+
+    if is_gms_release {
+        let gms_raw = record
+            .fields
+            .get("gms")
+            .or_else(|| record.cdd_props.get("ro.com.google.gmsversion"))
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|v| present(v));
+        if let Some(gms) = gms_raw
+            && let Some((gms_y, gms_m)) = parse_gms_year_month(gms)
+        {
+            let months_behind =
+                (gms_y - cur_date.year()) * 12 + (gms_m as i32 - cur_date.month() as i32);
+            if months_behind >= MAINLINE_GMS_LAG_WARN_MONTHS {
+                checks.push(with(
+                    "warn",
+                    "mainline_behind_gms_version",
+                    [
+                        ("mainline", cur_raw.to_owned()),
+                        ("gms", gms.to_owned()),
+                        ("months", months_behind.to_string()),
+                    ],
+                ));
+            } else if !regressed {
+                checks.push(with(
+                    "pass",
+                    "mainline_aligned",
+                    [("mainline", cur_raw.to_owned()), ("gms", gms.to_owned())],
+                ));
+            }
+        }
+    }
 }
 
 fn evaluate_kernel_eol_check(
@@ -1024,6 +1144,7 @@ mod tests {
             build_date_utc: None,
             patch_reference: "2026-11-19".into(),
             patch_valid_days: 90,
+            rules_version: CHECK_RULES_VERSION,
             fields: BTreeMap::from([
                 ("build".into(), "B1".into()),
                 ("android".into(), "16".into()),
@@ -1666,6 +1787,71 @@ mod tests {
             &evaluate(&regressed, Some(&base)),
             "smr_kernel_regression",
             "error"
+        ));
+    }
+
+    #[test]
+    fn mainline_checks_regression_gms_alignment_and_missing_without_smr_false_positive() {
+        let mut base = record("MR");
+        base.cdd_props
+            .insert("cdd.mainline.version".into(), "2026-10-01S+".into());
+
+        let mut smr_old_same = record("SMR");
+        smr_old_same.fields.insert("gms".into(), "16_202612".into());
+        smr_old_same
+            .cdd_props
+            .insert("cdd.mainline.version".into(), "2026-10-01S+".into());
+        let smr_ok = evaluate(&smr_old_same, Some(&base));
+        assert!(!smr_ok.iter().any(|c| c.code == "mainline_regression"));
+        assert!(
+            !smr_ok
+                .iter()
+                .any(|c| c.code == "mainline_behind_gms_version")
+        );
+
+        let mut smr_regressed = record("SMR");
+        smr_regressed
+            .cdd_props
+            .insert("cdd.mainline.version".into(), "2026-08-01S+".into());
+        assert!(has(
+            &evaluate(&smr_regressed, Some(&base)),
+            "mainline_regression",
+            "error"
+        ));
+
+        let mut mr_lagging = record("MR");
+        mr_lagging.fields.insert("gms".into(), "16_202608".into());
+        mr_lagging
+            .cdd_props
+            .insert("cdd.mainline.version".into(), "2026-05-01S+".into());
+        let lag_checks = evaluate(&mr_lagging, None);
+        let warn = lag_checks
+            .iter()
+            .find(|c| c.code == "mainline_behind_gms_version")
+            .unwrap();
+        assert_eq!(warn.level, "warn");
+        assert_eq!(warn.params.get("months").map(String::as_str), Some("3"));
+
+        let mut ir_aligned = record("IR");
+        ir_aligned.fields.insert("gms".into(), "16_202608".into());
+        ir_aligned
+            .cdd_props
+            .insert("cdd.mainline.version".into(), "2026-07-01S+".into());
+        assert!(has(
+            &evaluate(&ir_aligned, None),
+            "mainline_aligned",
+            "pass"
+        ));
+
+        let mut ir_missing = record("IR");
+        ir_missing.fields.insert("android".into(), "16".into());
+        ir_missing
+            .cdd_props
+            .insert("cdd.apex.count".into(), "35".into());
+        assert!(has(
+            &evaluate(&ir_missing, None),
+            "mainline_missing",
+            "warn"
         ));
     }
 }

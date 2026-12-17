@@ -26,6 +26,9 @@ const selfTestExportFile = vi.fn();
 const selfTestReviewPlan = vi.fn();
 const selfTestReviewSave = vi.fn();
 const selfTestRecheck = vi.fn();
+const selfTestPreviewRecheck = vi.fn();
+const selfTestPreviewRecheckOutdated = vi.fn();
+const selfTestRecheckOutdated = vi.fn();
 const selfTestSetBaselineLock = vi.fn();
 const selfTestSetComplianceBaseline = vi.fn();
 const selfTestOverlayLookup = vi.fn();
@@ -57,7 +60,14 @@ vi.mock("../src/api/self_test", () => ({
   selfTestOverlayLookup: (...args: unknown[]) => selfTestOverlayLookup(...args),
   selfTestStorage: vi.fn(),
   selfTestRename: vi.fn(),
+  CURRENT_CHECK_RULES_VERSION: 1,
   selfTestRecheck: (...args: unknown[]) => selfTestRecheck(...args),
+  selfTestPreviewRecheck: (...args: unknown[]) =>
+    selfTestPreviewRecheck(...args),
+  selfTestPreviewRecheckOutdated: (...args: unknown[]) =>
+    selfTestPreviewRecheckOutdated(...args),
+  selfTestRecheckOutdated: (...args: unknown[]) =>
+    selfTestRecheckOutdated(...args),
   selfTestAdbRestart: vi.fn(),
   selfTestWaitDevice: vi.fn(),
 }));
@@ -194,6 +204,17 @@ beforeEach(async () => {
   selfTestReviewPlan.mockResolvedValue(reviewPlan);
   selfTestReviewSave.mockResolvedValue(detail);
   selfTestRecheck.mockResolvedValue(detail);
+  selfTestPreviewRecheck.mockResolvedValue(detail.checks);
+  selfTestPreviewRecheckOutdated.mockResolvedValue({
+    items: [],
+    skipped_frozen: 0,
+    current_rules_version: 1,
+  });
+  selfTestRecheckOutdated.mockResolvedValue({
+    updated_ids: [],
+    skipped_frozen: 0,
+    current_rules_version: 1,
+  });
   selfTestSetBaselineLock.mockResolvedValue({
     ...detail,
     locked_baseline: true,

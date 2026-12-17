@@ -119,6 +119,8 @@ pub struct SelfTestRecord {
     #[serde(default = "default_patch_valid_days")]
     pub patch_valid_days: u32,
     #[serde(default)]
+    pub rules_version: u32,
+    #[serde(default)]
     pub checks: Vec<SelfTestCheck>,
     pub fields: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -185,6 +187,8 @@ struct StoredSelfTestRecord {
     #[serde(default = "default_patch_valid_days")]
     pub patch_valid_days: u32,
     #[serde(default)]
+    pub rules_version: u32,
+    #[serde(default)]
     pub checks: Vec<SelfTestCheck>,
     pub fields: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -238,6 +242,8 @@ pub struct SelfTestSummary {
     pub check_errors: usize,
     #[serde(default)]
     pub check_warnings: usize,
+    #[serde(default)]
+    pub rules_version: u32,
     #[serde(default)]
     pub baseline_id: String,
     #[serde(default)]
@@ -390,6 +396,44 @@ fn upsert_index_summary(
     write_index(index)
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OutdatedRecordPreview {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub build: String,
+    pub old_rules_version: u32,
+    pub old_status: String,
+    pub old_errors: usize,
+    pub old_warnings: usize,
+    pub new_status: String,
+    pub new_errors: usize,
+    pub new_warnings: usize,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PreviewOutdatedResult {
+    pub items: Vec<OutdatedRecordPreview>,
+    pub skipped_frozen: usize,
+    pub current_rules_version: u32,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RecheckOutdatedResult {
+    pub updated_ids: Vec<String>,
+    pub skipped_frozen: usize,
+    pub current_rules_version: u32,
+}
+
+pub fn is_record_frozen(rec: &SelfTestRecord) -> bool {
+    rec.locked_baseline
+        || rec.evaluation_mode.eq_ignore_ascii_case("build_date")
+        || !rec.verdict.eq_ignore_ascii_case("pending")
+        || !rec.review.decisions.is_empty()
+        || !rec.review.updated_at.trim().is_empty()
+}
+
 fn recompute_checks(record: &mut SelfTestRecord, index: &[SelfTestSummary]) {
     normalize_record(record);
     let baseline = baseline_for(record, index);
@@ -399,6 +443,7 @@ fn recompute_checks(record: &mut SelfTestRecord, index: &[SelfTestSummary]) {
         record.baseline_id = base.id.clone();
     }
     record.checks = crate::checks::evaluate(record, baseline.as_ref());
+    record.rules_version = crate::checks::CHECK_RULES_VERSION;
 }
 
 fn record_with_checks(mut record: SelfTestRecord) -> SelfTestRecord {
@@ -821,6 +866,7 @@ where
         patch_valid_days: patch_valid_days
             .filter(|days| *days > 0)
             .unwrap_or(crate::checks::DEFAULT_PATCH_VALID_DAYS),
+        rules_version: 0,
         checks: Vec::new(),
         fields,
         cdd_props,
@@ -1021,7 +1067,18 @@ pub fn self_test_review_save(
 }
 
 pub fn self_test_get(id: String) -> Result<SelfTestRecord, SelfTestError> {
-    Ok(record_with_checks(load_record_raw(&id)?))
+    let mut record = load_record_raw(&id)?;
+    normalize_record(&mut record);
+    let needs_auto_refresh = record.checks.is_empty()
+        || (!is_record_frozen(&record)
+            && record.rules_version < crate::checks::CHECK_RULES_VERSION);
+    if needs_auto_refresh && let Ok(mut index) = read_index() {
+        recompute_checks(&mut record, &index);
+        if save_record_internal(&record).is_ok() {
+            let _ = upsert_index_summary(&mut index, summary_of(&record), false);
+        }
+    }
+    Ok(record)
 }
 
 pub fn normalize_evaluation_mode(raw: &str) -> String {
@@ -1207,6 +1264,115 @@ pub fn self_test_recheck(
     Ok(rec)
 }
 
+pub fn self_test_preview_recheck(
+    id: String,
+    baseline_id: Option<String>,
+) -> Result<Vec<SelfTestCheck>, SelfTestError> {
+    let mut rec = load_record_raw(&id)?;
+    normalize_record(&mut rec);
+    if let Some(baseline) = baseline_id {
+        rec.baseline_id = baseline.trim().to_owned();
+    }
+    let index = read_index()?;
+    recompute_checks(&mut rec, &index);
+    Ok(rec.checks)
+}
+
+pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, SelfTestError> {
+    let current = crate::checks::CHECK_RULES_VERSION;
+    let index = read_index()?;
+    let mut items = Vec::new();
+    let mut skipped_frozen = 0_usize;
+
+    for item in &index {
+        if item.rules_version >= current {
+            continue;
+        }
+        let Ok(mut rec) = load_record_raw(&item.id) else {
+            continue;
+        };
+        normalize_record(&mut rec);
+        if is_record_frozen(&rec) {
+            skipped_frozen += 1;
+            continue;
+        }
+        let old_rules_version = rec.rules_version;
+        let (old_errors, old_warnings, _) = crate::checks::counts(&rec.checks);
+        let old_status = if rec.checks.is_empty() {
+            "unknown".to_owned()
+        } else {
+            crate::checks::status(&rec.checks).to_owned()
+        };
+        recompute_checks(&mut rec, &index);
+        let (new_errors, new_warnings, _) = crate::checks::counts(&rec.checks);
+        let new_status = if rec.checks.is_empty() {
+            "unknown".to_owned()
+        } else {
+            crate::checks::status(&rec.checks).to_owned()
+        };
+        let changed =
+            old_status != new_status || old_errors != new_errors || old_warnings != new_warnings;
+        items.push(OutdatedRecordPreview {
+            id: rec.id,
+            name: rec.name,
+            model: item.model.clone(),
+            build: item.build.clone(),
+            old_rules_version,
+            old_status,
+            old_errors,
+            old_warnings,
+            new_status,
+            new_errors,
+            new_warnings,
+            changed,
+        });
+    }
+
+    Ok(PreviewOutdatedResult {
+        items,
+        skipped_frozen,
+        current_rules_version: current,
+    })
+}
+
+pub fn self_test_recheck_outdated() -> Result<RecheckOutdatedResult, SelfTestError> {
+    let current = crate::checks::CHECK_RULES_VERSION;
+    let mut index = read_index()?;
+    let snapshot = index.clone();
+    let mut updated_ids = Vec::new();
+    let mut skipped_frozen = 0_usize;
+
+    for item in &snapshot {
+        if item.rules_version >= current {
+            continue;
+        }
+        let Ok(mut rec) = load_record_raw(&item.id) else {
+            continue;
+        };
+        normalize_record(&mut rec);
+        if is_record_frozen(&rec) {
+            skipped_frozen += 1;
+            continue;
+        }
+        recompute_checks(&mut rec, &snapshot);
+        save_record_internal(&rec)?;
+        if let Some(slot) = index.iter_mut().find(|entry| entry.id == rec.id) {
+            *slot = summary_of(&rec);
+        }
+        updated_ids.push(rec.id);
+    }
+
+    if !updated_ids.is_empty() {
+        write_index(&index)?;
+    }
+
+    Ok(RecheckOutdatedResult {
+        updated_ids,
+        skipped_frozen,
+        current_rules_version: current,
+    })
+}
+
 pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
     let clean = sanitize_id(&id).ok_or_else(|| SelfTestError::new("invalid_id"))?;
     let mut index = read_index()?;
@@ -1292,6 +1458,7 @@ mod tests {
             build_date_utc: None,
             patch_reference: "2026-11-19".into(),
             patch_valid_days: 90,
+            rules_version: crate::checks::CHECK_RULES_VERSION,
             checks: vec![],
             fields: BTreeMap::from([
                 ("model".into(), "Demo Phone A1".into()),

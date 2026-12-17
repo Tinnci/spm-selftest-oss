@@ -65,6 +65,7 @@ import {
   UnsavedSwitchDialog,
 } from "./components/self-test/record-meta-form";
 import { RecordSidebar } from "./components/self-test/record-sidebar";
+import { RulesRefreshDialog } from "./components/self-test/rules-refresh-dialog";
 import { ShortcutsDialog } from "./components/shortcuts-dialog";
 import { useCopyWithToast } from "./hooks/useCopyWithToast";
 import { useRecordMetaEditor } from "./hooks/useRecordMetaEditor";
@@ -72,15 +73,17 @@ import { useSelfTestCollection } from "./hooks/useSelfTestCollection";
 import { useSelfTestDiffFilters } from "./hooks/useSelfTestDiffFilters";
 import { useSelfTestShortcuts } from "./hooks/useSelfTestShortcuts";
 import type { HostPerfTier } from "./api/host_perf";
-import type {
-  ExportEncoding,
-  LauncherLayout,
-  SelfTestCheck,
-  SelfTestDiff,
-  SelfTestExportFormat,
-  ReviewPlan,
-  SelfTestRecord,
-  SelfTestSummary,
+import {
+  CURRENT_CHECK_RULES_VERSION,
+  type ExportEncoding,
+  type LauncherLayout,
+  type PreviewOutdatedResult,
+  type ReviewPlan,
+  type SelfTestCheck,
+  type SelfTestDiff,
+  type SelfTestExportFormat,
+  type SelfTestRecord,
+  type SelfTestSummary,
 } from "./api/self_test";
 import {
   SelfTestProvider,
@@ -335,6 +338,16 @@ export function SelfTestPage({
   } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [previewChecks, setPreviewChecks] = useState<{
+    recordId: string;
+    checks: SelfTestCheck[];
+  } | null>(null);
+  const [loadingRulePreview, setLoadingRulePreview] = useState(false);
+  const [rulesDialogOpen, setRulesDialogOpen] = useState(false);
+  const [rulesPreviewLoading, setRulesPreviewLoading] = useState(false);
+  const [rulesPreview, setRulesPreview] =
+    useState<PreviewOutdatedResult | null>(null);
+  const [applyingRulesUpdate, setApplyingRulesUpdate] = useState(false);
   const [liveLauncher, setLiveLauncher] = useState<LauncherLayout | null>(null);
   const [inspectingLauncher, setInspectingLauncher] = useState(false);
 
@@ -991,15 +1004,74 @@ export function SelfTestPage({
           ? {
               ...current,
               checks: updated.checks ?? [],
+              rules_version: updated.rules_version,
               baseline_id: updated.baseline_id,
             }
           : current,
       );
+      setPreviewChecks(null);
       setRecords(await client.list());
     } catch (e) {
       setError(errorText(e));
     } finally {
       setChecking(false);
+    }
+  };
+
+  const handleTogglePreviewRules = async () => {
+    if (!detail || loadingRulePreview) return;
+    if (previewChecks?.recordId === detail.id) {
+      setPreviewChecks(null);
+      return;
+    }
+    setLoadingRulePreview(true);
+    try {
+      const checks = await client.previewRecheck(
+        detail.id,
+        detail.baseline_id || null,
+      );
+      setPreviewChecks({ recordId: detail.id, checks });
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setLoadingRulePreview(false);
+    }
+  };
+
+  const handleOpenRulesPreview = async () => {
+    setRulesDialogOpen(true);
+    setRulesPreview(null);
+    setRulesPreviewLoading(true);
+    try {
+      setRulesPreview(await client.previewRecheckOutdated());
+    } catch (e) {
+      setError(errorText(e));
+      setRulesDialogOpen(false);
+    } finally {
+      setRulesPreviewLoading(false);
+    }
+  };
+
+  const handleApplyRulesUpdate = async () => {
+    if (applyingRulesUpdate) return;
+    setApplyingRulesUpdate(true);
+    try {
+      const res = await client.recheckOutdated();
+      const nextList = await client.list();
+      setRecords(nextList);
+      if (detail && res.updated_ids.includes(detail.id)) {
+        const refreshed = await client.get(detail.id);
+        setDetail(refreshed);
+      }
+      setRulesDialogOpen(false);
+      setRulesPreview(null);
+      toast.success(
+        t("selftest.rules.updatedToast", { count: res.updated_ids.length }),
+      );
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setApplyingRulesUpdate(false);
     }
   };
 
@@ -1154,8 +1226,30 @@ export function SelfTestPage({
     detail && detailPlan
       ? vendorBootBackupCheck(detailPlan, detail.test_type)
       : undefined;
-  const checkGroups = groupedChecks(detail?.checks ?? []);
+  const previewingRules = Boolean(
+    detail && previewChecks?.recordId === detail.id,
+  );
+  const displayedChecks =
+    previewingRules && previewChecks
+      ? previewChecks.checks
+      : (detail?.checks ?? []);
+  const checkGroups = groupedChecks(displayedChecks);
   if (backupCheck) checkGroups.warn.unshift(backupCheck);
+  const detailRulesOutdated = Boolean(
+    detail && (detail.rules_version ?? 0) < CURRENT_CHECK_RULES_VERSION,
+  );
+  const outdatedActiveCount = useMemo(
+    () =>
+      records.filter(
+        (rec) =>
+          (rec.rules_version ?? 0) < CURRENT_CHECK_RULES_VERSION &&
+          !rec.locked_baseline &&
+          rec.evaluation_mode !== "build_date" &&
+          rec.verdict === "pending" &&
+          rec.review_status !== "reviewed",
+      ).length,
+    [records],
+  );
   const baselineSummary =
     detail?.baseline_id && detail.baseline_id !== "__none__"
       ? records.find((record) => record.id === detail.baseline_id)
@@ -1535,6 +1629,8 @@ export function SelfTestPage({
         void handleExport("__all__", "csv", "bom", ids)
       }
       onBulkDelete={requestBulkDelete}
+      outdatedActiveCount={outdatedActiveCount}
+      onPreviewOutdatedRules={() => void handleOpenRulesPreview()}
       onImportBackup={onImportBackup}
       onImportCts={
         isDesktop()
@@ -2090,6 +2186,12 @@ export function SelfTestPage({
             switchingEvalMode={switchingEvalMode}
             lockedBaseline={detailLocked}
             onSetEvaluationMode={(mode) => void handleSetEvaluationMode(mode)}
+            rulesOutdated={detailRulesOutdated}
+            recordRulesVersion={detail?.rules_version ?? 0}
+            currentRulesVersion={CURRENT_CHECK_RULES_VERSION}
+            previewingRules={previewingRules}
+            loadingPreview={loadingRulePreview}
+            onTogglePreviewRules={() => void handleTogglePreviewRules()}
             onRecheck={() => void handleRecheck()}
             getAction={(check) => {
               const resolved = resolveCheckNavigation(check, {
@@ -2113,6 +2215,19 @@ export function SelfTestPage({
         onCancel={() => setPendingSwitch(null)}
         onDiscard={() => void handleDiscardAndSwitch()}
         onSaveAndSwitch={() => void handleSaveAndSwitch()}
+      />
+
+      <RulesRefreshDialog
+        open={rulesDialogOpen}
+        loading={rulesPreviewLoading}
+        applying={applyingRulesUpdate}
+        preview={rulesPreview}
+        records={records}
+        onClose={() => {
+          setRulesDialogOpen(false);
+          setRulesPreview(null);
+        }}
+        onConfirm={() => void handleApplyRulesUpdate()}
       />
 
       {detail ? (

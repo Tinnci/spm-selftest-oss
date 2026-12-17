@@ -376,6 +376,7 @@ mod tests {
             build_date_utc: None,
             patch_reference: String::new(),
             patch_valid_days: 90,
+            rules_version: 0,
             checks: Vec::new(),
             fields: BTreeMap::new(),
             cdd_props: BTreeMap::new(),

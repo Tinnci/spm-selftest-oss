@@ -43,6 +43,7 @@ fn record(test_type: &str) -> SelfTestRecord {
         build_date_utc: None,
         patch_reference: String::new(),
         patch_valid_days: 90,
+        rules_version: 0,
         checks: Vec::new(),
         fields,
         cdd_props: BTreeMap::new(),

@@ -61,6 +61,9 @@ describe("SelfTest plugin transport contract", () => {
     await client.setComplianceBaseline("rec-1", "rec-0");
     await client.rename("rec-1", "new-name");
     await client.recheck("rec-1");
+    await client.previewRecheck("rec-1");
+    await client.previewRecheckOutdated();
+    await client.recheckOutdated();
     await client.delete("rec-1");
     await client.reviewPlan("rec-1");
     await client.reviewSave({
@@ -81,7 +84,7 @@ describe("SelfTest plugin transport contract", () => {
     await client.importCtsDeviceInfo("en");
     await client.waitDevice(undefined, "SER1", 10);
 
-    expect(SELF_TEST_COMMANDS).toHaveLength(26);
+    expect(SELF_TEST_COMMANDS).toHaveLength(29);
     expect(invoked).toEqual(
       SELF_TEST_COMMANDS.map((cmd) => `plugin:spm-selftest|${cmd}`),
     );

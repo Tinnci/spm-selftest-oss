@@ -278,6 +278,7 @@ pub fn self_test_preflight_release(
         patch_valid_days: patch_valid_days
             .filter(|days| *days > 0)
             .unwrap_or(crate::checks::DEFAULT_PATCH_VALID_DAYS),
+        rules_version: 0,
         checks: Vec::new(),
         fields,
         cdd_props,

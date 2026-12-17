@@ -18,6 +18,9 @@ Default permissions for SPM Self-Test plugin commands
 - `allow-self-test-update-meta`
 - `allow-self-test-rename`
 - `allow-self-test-recheck`
+- `allow-self-test-preview-recheck`
+- `allow-self-test-preview-recheck-outdated`
+- `allow-self-test-recheck-outdated`
 - `allow-self-test-set-baseline-lock`
 - `allow-self-test-set-compliance-baseline`
 - `allow-self-test-delete`
@@ -433,6 +436,58 @@ Denies the self_test_preflight command without any pre-configured scope.
 <tr>
 <td>
 
+`spm-selftest:allow-self-test-preview-recheck`
+
+</td>
+<td>
+
+Enables the self_test_preview_recheck command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-preview-recheck`
+
+</td>
+<td>
+
+Denies the self_test_preview_recheck command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-preview-recheck-outdated`
+
+</td>
+<td>
+
+Enables the self_test_preview_recheck_outdated command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-preview-recheck-outdated`
+
+</td>
+<td>
+
+Denies the self_test_preview_recheck_outdated command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `spm-selftest:allow-self-test-recheck`
 
 </td>
@@ -452,6 +507,32 @@ Enables the self_test_recheck command without any pre-configured scope.
 <td>
 
 Denies the self_test_recheck command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-recheck-outdated`
+
+</td>
+<td>
+
+Enables the self_test_recheck_outdated command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-recheck-outdated`
+
+</td>
+<td>
+
+Denies the self_test_recheck_outdated command without any pre-configured scope.
 
 </td>
 </tr>
