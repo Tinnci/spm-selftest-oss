@@ -1664,41 +1664,122 @@ export function SelfTestPage({
                 id="selftest-panel-gms"
                 labelledBy="selftest-tab-gms"
                 tabIndex={0}
-                items={FIELD_ORDER.map((key) => {
-                  const highlighted =
-                    fieldTarget?.key === key &&
-                    fieldTarget.recordId === detail.id;
-                  const value = detail.fields[key] ?? t("selftest.notSet");
-                  const countdown =
-                    key === "patch"
-                      ? patchCountdown(
-                          value,
-                          detail.patch_reference,
-                          detail.patch_valid_days,
-                        )
-                      : null;
-                  return {
-                    key,
-                    label: t(`selftest.field.${key}`, { defaultValue: key }),
-                    value,
-                    badge: countdown ? (
+                items={(() => {
+                  const baseItems = FIELD_ORDER.map((key) => {
+                    const highlighted =
+                      fieldTarget?.key === key &&
+                      fieldTarget.recordId === detail.id;
+                    const value = detail.fields[key] ?? t("selftest.notSet");
+                    const countdown =
+                      key === "patch"
+                        ? patchCountdown(
+                            value,
+                            detail.patch_reference,
+                            detail.patch_valid_days,
+                          )
+                        : null;
+                    return {
+                      key: key as string,
+                      label: t(`selftest.field.${key}`, { defaultValue: key }),
+                      value,
+                      badge: countdown ? (
+                        <Badge
+                          variant="outline"
+                          className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.soon ? " selftest-tone-warn" : ""}`}
+                        >
+                          {countdown.expired
+                            ? t("selftest.patchExpiredAgo", {
+                                days: Math.abs(countdown.remainingDays),
+                              })
+                            : t("selftest.patchDaysLeft", {
+                                days: countdown.remainingDays,
+                              })}
+                        </Badge>
+                      ) : undefined,
+                      highlighted,
+                      rowRef: highlighted ? checkFieldRef : undefined,
+                    };
+                  });
+                  const kernelRelease = (
+                    detail.cdd_props?.["cdd.kernel.release"] ??
+                    detail.fields.kernel ??
+                    ""
+                  ).trim();
+                  if (kernelRelease && kernelRelease !== "(not set)") {
+                    const expired = detail.checks.find(
+                      (c) => c.code === "kernel_eol_expired",
+                    );
+                    const expiring = detail.checks.find(
+                      (c) => c.code === "kernel_eol_expiring",
+                    );
+                    const valid = detail.checks.find(
+                      (c) => c.code === "kernel_eol_valid",
+                    );
+                    const eolCheck = expired ?? expiring ?? valid;
+                    const eolTitle = eolCheck
+                      ? t("selftest.kernelEolTitle", {
+                          branch: eolCheck.params?.branch ?? "",
+                          version: eolCheck.params?.version ?? "",
+                          eol: eolCheck.params?.eol ?? "",
+                        })
+                      : undefined;
+                    const kernelBadge = expired ? (
                       <Badge
                         variant="outline"
-                        className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.soon ? " selftest-tone-warn" : ""}`}
+                        title={eolTitle}
+                        className="selftest-patch-pill selftest-tone-error"
                       >
-                        {countdown.expired
-                          ? t("selftest.patchExpiredAgo", {
-                              days: Math.abs(countdown.remainingDays),
-                            })
-                          : t("selftest.patchDaysLeft", {
-                              days: countdown.remainingDays,
-                            })}
+                        {t("selftest.cddKernelEolExpired", {
+                          eol: expired.params?.eol ?? "",
+                          days: expired.params?.days_overdue ?? "",
+                        })}
                       </Badge>
-                    ) : undefined,
-                    highlighted,
-                    rowRef: highlighted ? checkFieldRef : undefined,
-                  };
-                })}
+                    ) : expiring ? (
+                      <Badge
+                        variant="outline"
+                        title={eolTitle}
+                        className="selftest-patch-pill selftest-tone-warn"
+                      >
+                        {t("selftest.cddKernelEolExpiring", {
+                          eol: expiring.params?.eol ?? "",
+                          days: expiring.params?.remaining ?? "",
+                        })}
+                      </Badge>
+                    ) : valid ? (
+                      <Badge
+                        variant="outline"
+                        title={eolTitle}
+                        className="selftest-patch-pill"
+                      >
+                        {t("selftest.cddKernelEolExpiring", {
+                          eol: valid.params?.eol ?? "",
+                          days: valid.params?.remaining ?? "",
+                        })}
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="selftest-patch-pill">
+                        {t("selftest.cddKernelEolUnknown")}
+                      </Badge>
+                    );
+                    const kernelHighlighted =
+                      fieldTarget?.key === "kernel" &&
+                      fieldTarget.recordId === detail.id;
+                    const bpatchIdx = baseItems.findIndex(
+                      (item) => item.key === "bpatch",
+                    );
+                    const insertAt =
+                      bpatchIdx >= 0 ? bpatchIdx + 1 : baseItems.length;
+                    baseItems.splice(insertAt, 0, {
+                      key: "kernel",
+                      label: t("selftest.field.kernel"),
+                      value: kernelRelease,
+                      badge: kernelBadge,
+                      highlighted: kernelHighlighted,
+                      rowRef: kernelHighlighted ? checkFieldRef : undefined,
+                    });
+                  }
+                  return baseItems;
+                })()}
               />
               {Object.keys(detail.cdd_props ?? {}).length > 0 ? (
                 <details

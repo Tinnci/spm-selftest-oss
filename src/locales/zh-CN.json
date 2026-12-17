@@ -446,6 +446,8 @@
   "selftest.field.patch": "安全补丁",
   "selftest.field.vpatch": "Vendor 补丁",
   "selftest.field.bpatch": "Boot 补丁",
+  "selftest.field.kernel": "内核版本",
+  "selftest.kernelEolTitle": "匹配 {{branch}} / {{version}} · EOL {{eol}}",
   "selftest.field.selinux": "SELinux",
   "selftest.field.verified_boot": "Verified Boot",
   "selftest.field.flash_locked": "Bootloader 锁",

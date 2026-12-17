@@ -446,6 +446,8 @@
   "selftest.field.patch": "Security patch",
   "selftest.field.vpatch": "Vendor patch",
   "selftest.field.bpatch": "Boot patch",
+  "selftest.field.kernel": "Kernel version",
+  "selftest.kernelEolTitle": "Matched {{branch}} / {{version}} · EOL {{eol}}",
   "selftest.field.selinux": "SELinux",
   "selftest.field.verified_boot": "Verified Boot",
   "selftest.field.flash_locked": "Bootloader lock",
