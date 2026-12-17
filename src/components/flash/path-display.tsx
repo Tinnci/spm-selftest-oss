@@ -11,11 +11,13 @@ export function PathDisplay({
   path,
   label,
   reveal = false,
+  onReveal,
   summary = path,
 }: {
   path: string;
   label?: string;
   reveal?: boolean;
+  onReveal?: () => Promise<void>;
   summary?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -95,7 +97,9 @@ export function PathDisplay({
           variant="ghost"
           title={t("fwPath.locate")}
           aria-label={t("fwPath.locate")}
-          onClick={() => void revealPath(path).catch(fail)}
+          onClick={() =>
+            void (onReveal ? onReveal() : revealPath(path)).catch(fail)
+          }
         >
           <FolderOpen aria-hidden="true" />
         </Button>

@@ -519,6 +519,7 @@ fn main() {
             direct_flash::flash_tools_scan,
             direct_flash::flash_tools_configure_path,
             direct_flash::flash_tools_reset,
+            direct_flash::flash_cache_open_extracted,
             direct_flash::flash_cache_overview,
             direct_flash::flash_cache_migrate_short,
             direct_flash::flash_cache_update_config,

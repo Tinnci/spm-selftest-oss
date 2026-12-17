@@ -518,3 +518,98 @@ async fn export_file_inner<R: Runtime>(
     }
     Ok(Some(path.display().to_string()))
 }
+
+#[tauri::command]
+pub async fn self_test_pick_release<R: Runtime>(
+    app: AppHandle<R>,
+    directory: bool,
+) -> Option<String> {
+    let path = if directory {
+        crate::dialog_util::pick_folder(&app, |dialog| dialog).await
+    } else {
+        crate::dialog_util::pick_file(&app, |dialog| dialog.add_filter("Target files", &["zip"]))
+            .await
+    };
+    path.map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn self_test_cancel_preflight(state: State<'_, PluginState>) {
+    if let Ok(slot) = state.preflight.lock()
+        && let Some(cancel) = slot.as_ref()
+    {
+        cancel.notify_one();
+    }
+}
+
+#[tauri::command]
+pub async fn self_test_preflight<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+    input: self_test::PreflightInput,
+) -> Result<SelfTestRecord, SelfTestError> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    {
+        let mut slot = state
+            .preflight
+            .lock()
+            .map_err(|_| SelfTestError::new("io_failed"))?;
+        if slot.is_some() {
+            return Err(SelfTestError::new("preflight_busy"));
+        }
+        *slot = Some(cancel.clone());
+    }
+    let started = Instant::now();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let stop = cancelled.clone();
+    let worker = tokio::task::spawn_blocking(move || {
+        self_test::self_test_preflight_release(input, |stage| {
+            if stop.load(Ordering::Relaxed) {
+                return Err(SelfTestError::new("cancelled"));
+            }
+            if stage > 0 {
+                let step = match stage {
+                    1 => "scan",
+                    2 => "metadata",
+                    _ => "verify",
+                };
+                let _ = app.emit(
+                    "self-test:collect-progress",
+                    self_test::SelfTestCollectProgress {
+                        step: step.into(),
+                        step_index: stage.into(),
+                        step_total: 3,
+                        percent: stage * 33 - 22,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        detail: None,
+                    },
+                );
+            }
+            Ok(())
+        })
+    });
+    let result = tokio::select! {
+        biased;
+        _ = cancel.notified() => Err(SelfTestError::new("cancelled")),
+        _ = tokio::time::sleep(std::time::Duration::from_secs(120)) => Err(SelfTestError::new("preflight_timeout")),
+        result = worker => result.unwrap_or_else(|e| {
+            Err(SelfTestError::with_message("io_failed", e.to_string()))
+        }),
+    };
+    cancelled.store(true, Ordering::Relaxed);
+    *state
+        .preflight
+        .lock()
+        .map_err(|_| SelfTestError::new("io_failed"))? = None;
+    let mut record = result?;
+    tokio::task::spawn_blocking(move || {
+        self_test::save_preflight(&mut record)?;
+        Ok(record)
+    })
+    .await
+    .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
+}

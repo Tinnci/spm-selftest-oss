@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { PathDisplay } from "./path-display";
-import { filename, distinctCacheLabel } from "@/selftest/firmware-path";
+import {
+  filename,
+  distinctCacheLabel,
+  cacheVersionGroups,
+  cacheDisplayName,
+} from "@/selftest/firmware-path";
 import {
   ClipboardPaste,
   Download,
@@ -13,7 +18,8 @@ import type {
   FirmwareDownloadProgress,
   FirmwarePathRoute,
 } from "@/api/flash";
-import { revealPath } from "@/api/shell";
+import { openFirmwareCacheEntry } from "@/api/flash";
+import { useToast } from "@/components/ui/toast";
 import { desktop } from "@/api/transport";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -87,12 +93,22 @@ export function FirmwareSourcePicker({
   onUseCachedEntry?: (entry: CacheEntry) => void;
   onOpenSettings?: (group: "tools" | "cache" | "download") => void;
 }) {
+  const toast = useToast();
+  const openEntry = (entry: CacheEntry) => {
+    void openFirmwareCacheEntry(entry).catch(() =>
+      toast.error(t("fwPath.openError")),
+    );
+  };
   const [editing, setEditing] = useState("");
   const summary =
     hasResolved &&
     editing !== path &&
     (origin !== path || path.length > 52 || !!fileName);
   const trimmedPath = path.trim();
+  const selected = cachedEntries.find(
+    (entry) => entry.payloadPath === trimmedPath,
+  );
+  const SourceIcon = selected?.kind === "extracted" ? FolderOpen : FileArchive;
   const matchedExtracted =
     cachedMatch?.extracted && cachedMatch.extracted.payloadPath !== trimmedPath
       ? cachedMatch.extracted
@@ -103,9 +119,10 @@ export function FirmwareSourcePicker({
       : null;
   const primaryMatch = matchedExtracted ?? matchedDownload;
   const [allCached, setAllCached] = useState(false);
-  const shownCachedEntries = allCached
-    ? cachedEntries
-    : cachedEntries.slice(0, 5);
+  const versions = cacheVersionGroups(cachedEntries);
+  const shownCachedEntries = (
+    allCached ? versions : versions.slice(0, 5)
+  ).flat();
   const cachedPathSet = new Set(
     cachedEntries.flatMap((entry) => [
       entry.payloadPath.trim().toLowerCase(),
@@ -158,12 +175,14 @@ export function FirmwareSourcePicker({
       {summary && (
         <div className="grid min-w-0 gap-1 rounded-md border bg-muted/30 px-3 py-2">
           <div className="flex min-w-0 items-center gap-2">
-            <FileArchive
+            <SourceIcon
               className="size-4 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
             <span className="min-w-0 flex-1 break-all text-sm font-medium">
-              {fileName || filename(origin || path)}
+              {selected
+                ? cacheDisplayName(selected)
+                : fileName || filename(origin || path)}
             </span>
             <Button
               variant="outline"
@@ -182,7 +201,14 @@ export function FirmwareSourcePicker({
           {origin && origin !== path && (
             <PathDisplay path={origin} label={t("fwPath.source")} />
           )}
-          <PathDisplay path={path} label={t("fwPath.local")} reveal />
+          <PathDisplay
+            path={path}
+            label={t("fwPath.local")}
+            reveal
+            onReveal={
+              selected ? () => openFirmwareCacheEntry(selected) : undefined
+            }
+          />
         </div>
       )}
       <div className={summary ? "hidden" : "flex flex-wrap gap-2"}>
@@ -494,11 +520,7 @@ export function FirmwareSourcePicker({
                     disabled={busy}
                     aria-label={t("directFlash.openFolder")}
                     title={t("directFlash.openFolder")}
-                    onClick={() =>
-                      void revealPath(matchedExtracted.payloadPath).catch(
-                        () => {},
-                      )
-                    }
+                    onClick={() => openEntry(matchedExtracted)}
                   >
                     <FolderOpen aria-hidden="true" size={13} />
                   </Button>
@@ -523,11 +545,7 @@ export function FirmwareSourcePicker({
                     disabled={busy}
                     aria-label={t("directFlash.openFolder")}
                     title={t("directFlash.openFolder")}
-                    onClick={() =>
-                      void revealPath(matchedDownload.payloadPath).catch(
-                        () => {},
-                      )
-                    }
+                    onClick={() => openEntry(matchedDownload)}
                   >
                     <FolderOpen aria-hidden="true" size={13} />
                   </Button>
@@ -557,12 +575,12 @@ export function FirmwareSourcePicker({
           ))}
         </div>
       )}
-      {!hasResolved && shownCachedEntries.length > 0 && (
+      {shownCachedEntries.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <span className="text-muted-foreground">
             {t("directFlash.cachedSection")}:
           </span>
-          {cachedEntries.length > 5 && (
+          {versions.length > 5 && (
             <Button
               variant="secondary"
               size="xs"
@@ -571,10 +589,7 @@ export function FirmwareSourcePicker({
             >
               {allCached
                 ? t("selftest.list.collapse")
-                : t("selftest.list.showAll") +
-                  " (" +
-                  cachedEntries.length +
-                  ")"}
+                : t("selftest.list.showAll") + " (" + versions.length + ")"}
             </Button>
           )}
           {shownCachedEntries.map((entry) => (
@@ -598,7 +613,8 @@ export function FirmwareSourcePicker({
                   )}
                 </Badge>
                 <span className="min-w-0 wrap-anywhere">
-                  {entry.fileName} {distinctCacheLabel(entry, cachedEntries)}
+                  {cacheDisplayName(entry)}{" "}
+                  {distinctCacheLabel(entry, cachedEntries)}
                 </span>
                 <span className="shrink-0 text-muted-foreground">
                   {formatBytes(entry.cachedBytes)} ·{" "}
@@ -613,9 +629,7 @@ export function FirmwareSourcePicker({
                   disabled={busy}
                   aria-label={t("directFlash.openFolder")}
                   title={t("directFlash.openFolder")}
-                  onClick={() =>
-                    void revealPath(entry.payloadPath).catch(() => {})
-                  }
+                  onClick={() => openEntry(entry)}
                 >
                   <FolderOpen aria-hidden="true" size={12} />
                 </Button>

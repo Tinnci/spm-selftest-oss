@@ -493,6 +493,7 @@ pub fn self_test_import_cts_device_info(
         packages,
         features,
         launcher_layout: None,
+        preflight: None,
         hardware: None,
         review: ReviewLedger::default(),
         artifacts: Artifacts::default(),

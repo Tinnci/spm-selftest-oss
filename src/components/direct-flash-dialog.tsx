@@ -220,6 +220,7 @@ export function DirectFlashDialog({
     discoveryReady: boolean;
   } | null>(null);
   const inspectTokenRef = useRef(0);
+  const cacheRequestRef = useRef(0);
   const refreshTargetsTokenRef = useRef(0);
   const autoStartedSeqRef = useRef(-1);
   const lastInitialKeyRef = useRef<string | null>(null);
@@ -270,8 +271,9 @@ export function DirectFlashDialog({
   const loadCachedEntries = useCallback(async () => {
     if (!desktop()) return;
     try {
+      const request = ++cacheRequestRef.current;
       const overview = await getFirmwareCacheOverview();
-      if (overview?.entries) {
+      if (request === cacheRequestRef.current && overview?.entries) {
         indexOrigins(overview);
         setCachedEntries(overview.entries);
       }
@@ -320,6 +322,17 @@ export function DirectFlashDialog({
     [],
   );
 
+  const lookupCachedMatch = useCallback(
+    async (source: string, token: number) => {
+      if (!desktop()) return;
+      const matched = await findCachedFirmwareForSource(source).catch(
+        () => null,
+      );
+      if (token === inspectTokenRef.current) setCachedMatch(matched ?? null);
+    },
+    [],
+  );
+
   const inspect = useCallback(
     async function inspectPath(
       targetPath: string,
@@ -343,19 +356,6 @@ export function DirectFlashDialog({
       setCapturedSerial(null);
       setPostFlashState(null);
       setLastAttemptWipedUserdata(false);
-      const lookupCachedMatch = async (source: string, reqToken: number) => {
-        if (!desktop()) return;
-        const matched = await findCachedFirmwareForSource(source).catch(
-          () => null,
-        );
-        if (
-          reqToken === inspectTokenRef.current &&
-          matched &&
-          (matched.download || matched.extracted)
-        ) {
-          setCachedMatch(matched);
-        }
-      };
       try {
         const route = desktop()
           ? await routeFirmwarePath(trimmed).catch(() => undefined)
@@ -452,7 +452,14 @@ export function DirectFlashDialog({
         }
       }
     },
-    [initialPathSeq, refreshTargets, toast, onOpenSettings, loadCachedEntries],
+    [
+      initialPathSeq,
+      refreshTargets,
+      toast,
+      onOpenSettings,
+      loadCachedEntries,
+      lookupCachedMatch,
+    ],
   );
 
   useEffect(() => {
@@ -716,6 +723,7 @@ export function DirectFlashDialog({
 
   async function handleFlash() {
     if (!resolved?.engine) return;
+    const flashToken = inspectTokenRef.current;
     clearEnterDownloadTimer();
     setFlashing(true);
     setTargetNotice(null);
@@ -801,7 +809,14 @@ export function DirectFlashDialog({
       ...(isCustomPartitionSubset && { selectedPartitions }),
       chinese: language === "zh-CN",
     };
+    let extracting = false;
     const onFlashProgress = (event: FlashProgressEvent) => {
+      if (extracting && event.stage !== "extracting") {
+        void loadCachedEntries();
+        if (flashToken === inspectTokenRef.current)
+          void lookupCachedMatch(path.trim(), flashToken);
+      }
+      extracting = event.stage === "extracting";
       if (event.message === "Using cached extracted firmware…")
         toast.info(t("flashCore.stage.cachedExtracted"));
       if (event.message === "Short path ready.")
@@ -995,6 +1010,9 @@ export function DirectFlashDialog({
       setFlashing(false);
       void loadHistoryList();
       void loadCachedEntries();
+      if (resolved.isArchive && flashToken === inspectTokenRef.current) {
+        void lookupCachedMatch(path.trim(), flashToken);
+      }
     }
   }
 

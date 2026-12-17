@@ -9,6 +9,8 @@ import { fieldLabel } from "./report";
 
 export function checkText(check: SelfTestCheck): string {
   const params: Record<string, string> = { ...check.params };
+  if (params.role && check.code.startsWith("preflight_"))
+    params.role = t(`selftest.pf.role.${params.role}`);
   if (params.field) params.field = fieldLabel(params.field);
   return t(`selftest.check.${check.code}`, params);
 }

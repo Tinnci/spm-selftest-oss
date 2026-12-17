@@ -345,6 +345,9 @@ export function DiffPanel({
       aria-labelledby="selftest-tab-diff"
       tabIndex={0}
     >
+      {diff?.mixed_sources && (
+        <p className="quiet">{t("selftest.check.mixed_inventory_sources")}</p>
+      )}
       <div className="selftest-diff-pair">
         <div className="selftest-diff-side">
           <span className="selftest-diff-role">

@@ -86,6 +86,39 @@ pub fn render_markdown_report(rec: &SelfTestRecord, zh: bool) -> String {
         ),
         format!("- **{verdict}**: {}", verdict_label(&rec.verdict, zh)),
     ]);
+    if let Some(p) = &rec.preflight {
+        lines.push(format!(
+            "
+## {} · {}
+",
+            if zh {
+                "离线预检"
+            } else {
+                "Offline preflight"
+            },
+            p.platform_hint
+        ));
+        lines.push(format!("    {}", p.source_path.replace(['\n', '\r'], " ")));
+        for item in &p.deliverables {
+            lines.push(format!(
+                "- {} [{}] `{}` ({} B)",
+                item.role,
+                item.status,
+                item.file_name.replace(['\n', '\r', '`'], " "),
+                item.size_bytes
+            ));
+        }
+        for c in &p.checks {
+            lines.push(format!(
+                "- [{}] {} `{}`",
+                c.level,
+                c.code,
+                serde_json::to_string(&c.params)
+                    .unwrap_or_default()
+                    .replace('`', "'")
+            ));
+        }
+    }
     if !rec.note.is_empty() {
         lines.push(format!("- **{note}**: {}", rec.note));
     }
@@ -374,7 +407,17 @@ fn build_xlsx_workbook(
         }
     };
     let mut workbook = Workbook::new();
-    let tags = rec.tags.join(", ");
+    let tags = rec
+        .tags
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let baseline_id = match rec.baseline_id.trim() {
+        "__none__" | "__auto__" => "",
+        id => id,
+    };
     let patch_valid_days = rec.patch_valid_days.to_string();
     let evaluation_banner = if crate::checks::is_historical_mode(rec) {
         let eval_date = crate::checks::reference_date(rec).format("%Y-%m-%d");
@@ -420,7 +463,7 @@ fn build_xlsx_workbook(
         (
             "@baseline_id",
             label("基线记录 ID", "Baseline record ID"),
-            &rec.baseline_id,
+            baseline_id,
         ),
         (
             "@patch_reference",
@@ -440,7 +483,7 @@ fn build_xlsx_workbook(
         ("@tags", label("标签", "Tags"), &tags),
         ("@note", label("备注", "Note"), &rec.note),
     ];
-    let rows: Vec<_> = match &options.fields {
+    let mut rows: Vec<_> = match &options.fields {
         Some(fields) => fields
             .iter()
             .map(|key| {
@@ -461,6 +504,7 @@ fn build_xlsx_workbook(
             )
             .collect(),
     };
+    rows.retain(|[_, value]| !value.trim().is_empty());
     add_xlsx_sheet(
         &mut workbook,
         sheet_name(0, "GMS 与基线", "GMS & Baseline"),
@@ -468,50 +512,117 @@ fn build_xlsx_workbook(
         rows,
     )?;
 
-    let facts = rec
-        .drm_facts
-        .iter()
-        .map(|fact| [label("关键项", "Key facts"), fact.as_str()]);
-    let sections = rec.drm_sections.iter().flat_map(|section| {
-        section
-            .lines
+    if let Some(p) = &rec.preflight {
+        let mut rows = vec![[
+            label("来源", "Source").to_owned(),
+            p.platform_hint.clone(),
+            p.source_path.clone(),
+            String::new(),
+            String::new(),
+        ]];
+        rows.extend(p.deliverables.iter().map(|d| {
+            [
+                d.role.clone(),
+                d.status.clone(),
+                d.file_name.clone(),
+                d.size_bytes.to_string(),
+                d.zip_entries.map(|v| v.to_string()).unwrap_or_default(),
+            ]
+        }));
+        rows.extend(p.checks.iter().map(|c| {
+            [
+                c.code.clone(),
+                c.level.clone(),
+                serde_json::to_string(&c.params).unwrap_or_default(),
+                String::new(),
+                String::new(),
+            ]
+        }));
+        let title = label("交付物", "Deliverables");
+        let mut name = title.to_owned();
+        let mut suffix = 2;
+        while options
+            .sheet_names
             .iter()
-            .map(|line| [section.name.as_str(), line.as_str()])
-    });
-    let drm_columns = options
-        .drm_columns
-        .as_deref()
-        .filter(|columns| !columns.is_empty())
-        .unwrap_or(&[DrmColumn::Section, DrmColumn::Content]);
-    let columns: Vec<_> = drm_columns
-        .iter()
-        .map(|column| match column {
-            DrmColumn::Section => (label("分组", "Section"), 30),
-            DrmColumn::Content => (label("内容", "Content"), 100),
-        })
-        .collect();
-    add_xlsx_sheet(
-        &mut workbook,
-        sheet_name(1, "DRM 信息", "DRM Information"),
-        &columns,
-        facts.chain(sections).map(|[section, content]| {
-            drm_columns.iter().map(move |column| match column {
-                DrmColumn::Section => section,
-                DrmColumn::Content => content,
+            .any(|s| s.trim().eq_ignore_ascii_case(&name))
+        {
+            name = format!("{title} {suffix}");
+            suffix += 1;
+        }
+        add_xlsx_sheet(
+            &mut workbook,
+            &name,
+            &[
+                (label("项目", "Item"), 35),
+                (label("状态", "Status"), 16),
+                (label("文件或详情", "File or details"), 78),
+                (label("字节", "Bytes"), 16),
+                (label("条目", "Entries"), 12),
+            ],
+            rows.iter().map(|row| row.each_ref().map(String::as_str)),
+        )?;
+    } else {
+        let facts = rec
+            .drm_facts
+            .iter()
+            .map(|fact| [label("关键项", "Key facts"), fact.as_str()]);
+        let sections = rec.drm_sections.iter().flat_map(|section| {
+            section
+                .lines
+                .iter()
+                .map(|line| [section.name.as_str(), line.as_str()])
+        });
+        let drm_columns = options
+            .drm_columns
+            .as_deref()
+            .filter(|columns| !columns.is_empty())
+            .unwrap_or(&[DrmColumn::Section, DrmColumn::Content]);
+        let columns: Vec<_> = drm_columns
+            .iter()
+            .map(|column| match column {
+                DrmColumn::Section => (label("分组", "Section"), 30),
+                DrmColumn::Content => (label("内容", "Content"), 100),
             })
-        }),
-    )?;
+            .collect();
+        add_xlsx_sheet(
+            &mut workbook,
+            sheet_name(1, "DRM 信息", "DRM Information"),
+            &columns,
+            facts
+                .chain(sections)
+                .filter(|[_, content]| !content.trim().is_empty())
+                .map(|[section, content]| {
+                    drm_columns.iter().map(move |column| match column {
+                        DrmColumn::Section => section,
+                        DrmColumn::Content => content,
+                    })
+                }),
+        )?;
+    }
     add_xlsx_sheet(
         &mut workbook,
         sheet_name(2, "软件包", "Packages"),
-        &[(label("包名", "Package name"), 70)],
-        rec.packages.iter().map(|package| [package.as_str()]),
+        &[(
+            if rec.preflight.is_some() {
+                label("预置应用路径", "Preload path")
+            } else {
+                label("包名", "Package name")
+            },
+            70,
+        )],
+        rec.packages
+            .iter()
+            .filter(|package| !package.trim().is_empty())
+            .map(|package| [package.as_str()]),
     )?;
     add_xlsx_sheet(
         &mut workbook,
         sheet_name(3, "系统特性", "System Features"),
         &[(label("特性", "Feature"), 70)],
-        rec.features.iter().map(|feature| [feature.as_str()]),
+        rec.features
+            .iter()
+            .filter(|feature| !feature.trim().is_empty())
+            .map(|feature| [feature.as_str()]),
     )?;
     Ok(workbook)
 }

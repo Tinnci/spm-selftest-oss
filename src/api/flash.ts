@@ -1,5 +1,6 @@
 import { locale } from "@/i18n";
 import { Channel } from "@tauri-apps/api/core";
+import { revealPath } from "./shell";
 import { call, desktop } from "./transport";
 
 export type FirmwareDownloadPhase =
@@ -546,6 +547,12 @@ export type FirmwareCacheOverview = {
   logPath: string;
   recentLogs: CacheLogEvent[];
 };
+
+export function openFirmwareCacheEntry(entry: CacheEntry): Promise<void> {
+  return entry.kind === "extracted"
+    ? call<void>("flash_cache_open_extracted", { key: entry.key })
+    : revealPath(entry.payloadPath);
+}
 
 export function getFirmwareCacheOverview(): Promise<FirmwareCacheOverview> {
   return call<FirmwareCacheOverview>("flash_cache_overview");

@@ -18,6 +18,7 @@ const selfTestList = vi.fn();
 const selfTestGet = vi.fn();
 const selfTestEnv = vi.fn();
 const selfTestRun = vi.fn();
+const selfTestPreflight = vi.fn();
 const selfTestUpdateMeta = vi.fn();
 const selfTestDelete = vi.fn();
 const selfTestDiff = vi.fn();
@@ -41,6 +42,7 @@ vi.mock("../src/api/self_test", () => ({
   selfTestEnv: (...args: unknown[]) => selfTestEnv(...args),
   selfTestList: (...args: unknown[]) => selfTestList(...args),
   selfTestGet: (...args: unknown[]) => selfTestGet(...args),
+  selfTestPreflight: (...args: unknown[]) => selfTestPreflight(...args),
   selfTestRun: (...args: unknown[]) => selfTestRun(...args),
   selfTestUpdateMeta: (...args: unknown[]) => selfTestUpdateMeta(...args),
   selfTestDelete: (...args: unknown[]) => selfTestDelete(...args),
@@ -278,6 +280,78 @@ describe("SelfTestPage", () => {
     expect(screen.getByText("IR · DEMO-R14-001")).toBeTruthy();
     expect(selfTestEnv).toHaveBeenCalled();
     expect(selfTestGet).toHaveBeenCalledWith(summary.id);
+  });
+
+  it("selects a target in an offline release and opens saved deliverables without ADB", async () => {
+    const saved = {
+      ...detail,
+      id: "offline-rec",
+      name: "Release A",
+      serial: "offline:demo",
+      preflight: {
+        source_path: "D:/release",
+        source_kind: "directory",
+        platform_hint: "unisoc",
+        metadata_ready: true,
+        deliverables: [
+          {
+            role: "symbols",
+            file_name: "",
+            status: "missing",
+            size_bytes: 0,
+            detail: "missing",
+          },
+        ],
+        checks: [
+          {
+            level: "error",
+            code: "preflight_deliverable_missing",
+            params: { role: "symbols" },
+          },
+        ],
+      },
+    };
+    selfTestEnv.mockResolvedValue({ adb_found: false, devices: [] });
+    selfTestPreflight
+      .mockRejectedValueOnce({
+        code: "multiple_target_files",
+        message: JSON.stringify(["a-target_files.zip", "b-target_files.zip"]),
+      })
+      .mockResolvedValueOnce(saved);
+    selfTestGet.mockImplementation(async (id: string) =>
+      id === saved.id ? saved : detail,
+    );
+    selfTestList
+      .mockResolvedValueOnce([summary])
+      .mockResolvedValue([
+        { ...summary, id: saved.id, name: saved.name, is_preflight: true },
+        summary,
+      ]);
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+    await user.click(screen.getByRole("button", { name: "新建采集" }));
+    await user.click(await screen.findByRole("button", { name: "离线预检" }));
+    fireEvent.change(screen.getByLabelText("发布目录或 target_files ZIP"), {
+      target: { value: "D:/release" },
+    });
+    await user.click(screen.getByRole("button", { name: "开始预检" }));
+    await user.selectOptions(
+      await screen.findByLabelText("Target files"),
+      "b-target_files.zip",
+    );
+    await user.click(screen.getByRole("button", { name: "开始预检" }));
+    expect(selfTestPreflight).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: "D:/release",
+        testType: "SMR",
+        targetFile: "b-target_files.zip",
+      }),
+    );
+    const panel = await screen.findByRole("tabpanel", { name: /交付物/ });
+    expect(within(panel).getByText("缺少符号包")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "D:/release" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: /DRM/ })).toBeNull();
   });
 
   it("enables collection only for a ready device", async () => {

@@ -34,6 +34,7 @@ fn build_record(fields: BTreeMap<String, String>) -> SelfTestRecord {
         packages: vec![],
         features: vec![],
         launcher_layout: None,
+        preflight: None,
         hardware: None,
         review: Default::default(),
         artifacts: Default::default(),

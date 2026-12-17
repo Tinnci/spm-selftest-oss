@@ -732,6 +732,7 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
         crate::checks::status(&rec.checks)
     };
     SelfTestSummary {
+        is_preflight: rec.preflight.is_some(),
         id: rec.id.clone(),
         collected_at: rec.collected_at.clone(),
         name: rec.name.clone(),

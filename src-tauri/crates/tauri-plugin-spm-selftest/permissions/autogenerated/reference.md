@@ -8,6 +8,9 @@ Default permissions for SPM Self-Test plugin commands
 - `allow-self-test-adb-restart`
 - `allow-self-test-wait-device`
 - `allow-self-test-run`
+- `allow-self-test-preflight`
+- `allow-self-test-pick-release`
+- `allow-self-test-cancel-preflight`
 - `allow-self-test-launcher-layout`
 - `allow-self-test-overlay-lookup`
 - `allow-self-test-list`
@@ -111,6 +114,32 @@ Enables the self_test_backup_import command without any pre-configured scope.
 <td>
 
 Denies the self_test_backup_import command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-cancel-preflight`
+
+</td>
+<td>
+
+Enables the self_test_cancel_preflight command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-cancel-preflight`
+
+</td>
+<td>
+
+Denies the self_test_cancel_preflight command without any pre-configured scope.
 
 </td>
 </tr>
@@ -345,6 +374,58 @@ Enables the self_test_overlay_lookup command without any pre-configured scope.
 <td>
 
 Denies the self_test_overlay_lookup command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-pick-release`
+
+</td>
+<td>
+
+Enables the self_test_pick_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-pick-release`
+
+</td>
+<td>
+
+Denies the self_test_pick_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-preflight`
+
+</td>
+<td>
+
+Enables the self_test_preflight command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-preflight`
+
+</td>
+<td>
+
+Denies the self_test_preflight command without any pre-configured scope.
 
 </td>
 </tr>

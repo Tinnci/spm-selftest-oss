@@ -7,6 +7,9 @@ export const SELF_TEST_PLUGIN_NAME = "spm-selftest";
 export const SELF_TEST_COMMANDS = [
   "self_test_env",
   "self_test_run",
+  "self_test_preflight",
+  "self_test_pick_release",
+  "self_test_cancel_preflight",
   "self_test_list",
   "self_test_launcher_layout",
   "self_test_overlay_lookup",
@@ -243,7 +246,33 @@ export type HardwareSnapshot = {
   issues: string[];
 };
 
+export type PreflightInput = Omit<
+  SelfTestRunInput,
+  "serial" | "adbPath" | "tags"
+> & {
+  path: string;
+  targetFile?: string;
+  baselineId?: string;
+};
+export type PreflightEvidence = {
+  source_path: string;
+  source_kind: "directory" | "target_files_zip";
+  platform_hint: string;
+  metadata_ready: boolean;
+  checks: SelfTestCheck[];
+  deliverables: {
+    role: string;
+    status: "ok" | "missing" | "corrupt";
+    file_name: string;
+    size_bytes: number;
+    zip_entries?: number;
+    detail: string;
+  }[];
+};
 export type SelfTestCollectStep =
+  | "scan"
+  | "metadata"
+  | "verify"
   | "properties"
   | "packages"
   | "drm"
@@ -262,6 +291,7 @@ export type SelfTestCollectProgress = {
 };
 
 export type SelfTestRecord = {
+  preflight?: PreflightEvidence;
   id: string;
   collected_at: string;
   name: string;
@@ -294,6 +324,7 @@ export type SelfTestRecord = {
 };
 
 export type SelfTestSummary = {
+  is_preflight?: boolean;
   id: string;
   collected_at: string;
   name: string;
@@ -333,6 +364,7 @@ export type SelfTestSummary = {
 };
 
 export type SelfTestDiff = {
+  mixed_sources?: boolean;
   left_id: string;
   right_id: string;
   field_changes: { key: string; left: string; right: string }[];
@@ -423,6 +455,15 @@ export function createSelfTestClient(transport: SelfTestTransport) {
       return invoke<SelfTestEnv>("self_test_env", {
         adbPath: adbPath?.trim() || null,
       });
+    },
+    preflight(input: PreflightInput) {
+      return invoke<SelfTestRecord>("self_test_preflight", { input });
+    },
+    pickRelease(directory: boolean) {
+      return invoke<string | null>("self_test_pick_release", { directory });
+    },
+    cancelPreflight() {
+      return invoke<void>("self_test_cancel_preflight", {});
     },
     run(input: SelfTestRunInput): Promise<SelfTestRecord> {
       return invoke<SelfTestRecord>("self_test_run", {
@@ -608,6 +649,16 @@ const defaultClient = createSelfTestClient(createTauriPluginTransport());
 
 export function selfTestEnv(adbPath?: string): Promise<SelfTestEnv> {
   return defaultClient.env(adbPath);
+}
+
+export function selfTestPreflight(input: PreflightInput) {
+  return defaultClient.preflight(input);
+}
+export function selfTestPickRelease(directory: boolean) {
+  return defaultClient.pickRelease(directory);
+}
+export function selfTestCancelPreflight() {
+  return defaultClient.cancelPreflight();
 }
 
 export function selfTestRun(input: SelfTestRunInput): Promise<SelfTestRecord> {

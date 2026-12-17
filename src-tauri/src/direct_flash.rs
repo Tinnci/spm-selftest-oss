@@ -184,6 +184,19 @@ pub async fn flash_tools_reset(
 }
 
 #[tauri::command]
+pub async fn flash_cache_open_extracted(app: AppHandle, key: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = flash_core::cache::extracted_dir(&key)?;
+        app.opener()
+            .open_path(path.to_string_lossy(), None::<String>)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub async fn flash_cache_overview() -> Result<FirmwareCacheOverview, String> {
     tauri::async_runtime::spawn_blocking(flash_core::cache::cache_overview)
         .await

@@ -585,6 +585,7 @@ impl StoredSelfTestRecord {
             packages,
             features,
             launcher_layout: self.launcher_layout,
+            preflight: self.preflight,
             hardware: self.hardware,
             review: self.review,
             artifacts: self.artifacts,
@@ -865,6 +866,7 @@ pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
         packages: Vec::new(),
         features: Vec::new(),
         launcher_layout: rec.launcher_layout.clone(),
+        preflight: rec.preflight.clone(),
         hardware: rec.hardware.clone(),
         review: rec.review.clone(),
         artifacts: rec.artifacts.clone(),
@@ -923,6 +925,7 @@ mod migration_tests {
             packages: vec!["com.demo".to_owned()],
             features: vec!["android.hardware.wifi".to_owned()],
             launcher_layout: None,
+            preflight: None,
             hardware: if with_hardware {
                 Some(HardwareSnapshot::default())
             } else {

@@ -13,6 +13,7 @@ mod diff;
 mod exporter;
 mod hardware;
 mod launcher;
+pub mod preflight;
 pub mod storage;
 pub use adb::*;
 pub use archive::*;
@@ -22,6 +23,7 @@ pub use diff::*;
 pub use exporter::*;
 pub use hardware::*;
 pub use launcher::*;
+pub use preflight::*;
 pub use storage::*;
 
 const ADB_TIMEOUT_SECS: u64 = 20;
@@ -129,6 +131,8 @@ pub struct SelfTestRecord {
     pub launcher_layout: Option<LauncherLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<HardwareSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<PreflightEvidence>,
     #[serde(default)]
     pub review: ReviewLedger,
     #[serde(default)]
@@ -199,6 +203,8 @@ struct StoredSelfTestRecord {
     pub launcher_layout: Option<LauncherLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<HardwareSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preflight: Option<PreflightEvidence>,
     #[serde(default)]
     pub review: ReviewLedger,
     #[serde(default)]
@@ -207,6 +213,8 @@ struct StoredSelfTestRecord {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SelfTestSummary {
+    #[serde(default)]
+    pub is_preflight: bool,
     pub id: String,
     pub collected_at: String,
     #[serde(default)]
@@ -280,6 +288,8 @@ pub struct SelfTestFieldDiff {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SelfTestDiff {
+    #[serde(default)]
+    pub mixed_sources: bool,
     pub left_id: String,
     pub right_id: String,
     pub field_changes: Vec<SelfTestFieldDiff>,
@@ -819,6 +829,7 @@ where
         packages,
         features,
         launcher_layout,
+        preflight: None,
         hardware,
         review: ReviewLedger::default(),
         artifacts: Artifacts::default(),
@@ -1306,10 +1317,86 @@ mod tests {
             packages: vec!["com.a".into()],
             features: vec!["android.hardware.drm".into()],
             launcher_layout: None,
+            preflight: None,
             hardware: None,
             review: ReviewLedger::default(),
             artifacts: Artifacts::default(),
         }
+    }
+
+    #[test]
+    fn xlsx_skips_empty_rows_without_losing_verdict_or_custom_order() {
+        use std::io::Read;
+        let file =
+            std::env::temp_dir().join(format!("spm-xlsx-fields-{}.xlsx", std::process::id()));
+        let export = |rec: &SelfTestRecord, zh, options: XlsxOptions| {
+            write_xlsx_report(&file, rec, zh, &options).unwrap();
+            let bytes = std::fs::read(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+            let mut strings = String::new();
+            archive
+                .by_name("xl/sharedStrings.xml")
+                .unwrap()
+                .read_to_string(&mut strings)
+                .unwrap();
+            let mut sheet = String::new();
+            archive
+                .by_name("xl/worksheets/sheet1.xml")
+                .unwrap()
+                .read_to_string(&mut sheet)
+                .unwrap();
+            (strings, sheet)
+        };
+        let mut rec = sample_record();
+        rec.tags = vec![" ".into(), "　".into()];
+        rec.model_code.clear();
+        rec.ota_version.clear();
+        rec.note = "  \n ".into();
+        rec.baseline_id = "__none__".into();
+        rec.verdict = "pending".into();
+        rec.test_type = "SMR".into();
+        rec.fields.insert("whitespace".into(), " ".into());
+        let (strings, _) = export(&rec, true, XlsxOptions::default());
+        for absent in [
+            "关联机型",
+            "OTA 版本",
+            "备注",
+            "标签",
+            "基线记录 ID",
+            "__none__",
+            "whitespace",
+        ] {
+            assert!(!strings.contains(absent), "{absent}");
+        }
+        for retained in [
+            "SMR",
+            "待确认",
+            "2026-11-19",
+            "90",
+            "(not set)",
+            "release-keys",
+        ] {
+            assert!(strings.contains(retained), "{retained}");
+        }
+        rec.note = "QA review".into();
+        rec.tags = vec![" ".into(), " QA ".into(), "V1".into()];
+        let (strings, sheet) = export(
+            &rec,
+            false,
+            XlsxOptions {
+                fields: Some(
+                    ["@note", "@model_code", "missing", "@tags", "@verdict"]
+                        .map(String::from)
+                        .into(),
+                ),
+                ..Default::default()
+            },
+        );
+        assert!(!strings.contains("Model code") && !strings.contains("missing"));
+        assert!(strings.find("QA review").unwrap() < strings.find("QA, V1").unwrap());
+        assert!(strings.contains("Pending"));
+        assert!(sheet.contains("ref=\"A1:B4\""));
     }
 
     #[test]

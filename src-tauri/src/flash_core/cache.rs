@@ -12,6 +12,7 @@ use crate::self_test;
 
 const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const DEFAULT_MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+static INDEX_WRITE: Mutex<()> = Mutex::new(());
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Default)]
@@ -662,6 +663,7 @@ pub fn evict_to_budget_in(
     incoming_bytes: u64,
     config: &FirmwareCacheConfig,
 ) -> Result<Vec<String>, String> {
+    let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = live_entries(root, load_index_from(root));
     let mut used: u64 = entries.iter().map(|entry| entry.cached_bytes).sum();
     let mut evicted = Vec::new();
@@ -687,9 +689,9 @@ pub fn evict_to_budget_in(
             }
             break;
         };
+        fs::remove_dir_all(dir.join(&entries[idx].key)).map_err(|error| error.to_string())?;
         let removed = entries.remove(idx);
         used = used.saturating_sub(removed.cached_bytes);
-        let _ = fs::remove_dir_all(dir.join(&removed.key));
         evicted.push(removed.key.clone());
         append_log(
             root,
@@ -715,6 +717,7 @@ pub fn evict_to_budget_in(
 }
 
 pub fn lookup_entry_in(root: &Path, key: &str) -> Option<CacheEntry> {
+    let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = live_entries(root, load_index_from(root));
     let idx = entries.iter().position(|entry| entry.key == key)?;
     entries[idx].hits = entries[idx].hits.saturating_add(1);
@@ -770,6 +773,7 @@ pub fn commit_entry_in(
     mut entry: CacheEntry,
     duration_ms: u64,
 ) -> Result<CacheEntry, String> {
+    let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let final_dir = entries_dir(root).join(&entry.key);
     if final_dir.exists() {
         if is_entry_protected(&entry.key) {
@@ -777,8 +781,8 @@ pub fn commit_entry_in(
         }
         fs::remove_dir_all(&final_dir).map_err(|error| error.to_string())?;
     }
+    fs::write(partial_dir.join(".ready"), b"ok").map_err(|error| error.to_string())?;
     fs::rename(partial_dir, &final_dir).map_err(|error| error.to_string())?;
-    fs::write(final_dir.join(".ready"), b"ok").map_err(|error| error.to_string())?;
     if let Ok(rel) = entry.payload_path.strip_prefix(partial_dir) {
         entry.payload_path = final_dir.join(rel);
     } else {
@@ -892,6 +896,22 @@ pub fn find_for_source(source_path: &str) -> CachedFirmwareMatch {
     find_for_source_in(&root, source_path)
 }
 
+fn extracted_dir_in(root: &Path, key: &str) -> Result<PathBuf, String> {
+    let entry = live_entries(root, load_index_from(root))
+        .into_iter()
+        .find(|entry| entry.key == key && entry.kind == "extracted")
+        .ok_or("Extracted firmware is no longer cached.")?;
+    let expected = payload_dir(root, &entries_dir(root).join(key));
+    if entry.payload_path != expected {
+        return Err("Invalid extracted firmware path.".into());
+    }
+    Ok(expected)
+}
+
+pub fn extracted_dir(key: &str) -> Result<PathBuf, String> {
+    extracted_dir_in(&resolve_cache_dir(&load_cache_config())?, key)
+}
+
 pub fn touch_entry(key: &str) -> Option<CacheEntry> {
     lookup_entry(key)
 }
@@ -928,7 +948,6 @@ pub fn cache_overview() -> Result<FirmwareCacheOverview, String> {
     let _ = sweep_stale_entries_in(&root);
     let mut entries = live_entries(&root, load_index_from(&root));
     entries.sort_by(|left, right| right.last_used_at.cmp(&left.last_used_at));
-    let _ = save_index_to(&root, &entries);
     let used_bytes = entries.iter().map(|entry| entry.cached_bytes).sum();
     let entry_count = entries.len();
     let log_path = log_file_path(&root);
@@ -994,6 +1013,7 @@ pub fn update_cache_config(
 }
 
 pub fn set_entry_pinned(key: &str, pinned: bool) -> Result<FirmwareCacheOverview, String> {
+    let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let config = load_cache_config();
     let root = resolve_cache_dir(&config)?;
     let mut entries = live_entries(&root, load_index_from(&root));
@@ -1006,6 +1026,7 @@ pub fn set_entry_pinned(key: &str, pinned: bool) -> Result<FirmwareCacheOverview
 }
 
 pub fn delete_entry_in(root: &Path, key: &str) -> Result<(), String> {
+    let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     if is_entry_protected(key) {
         return Err("This cache entry is currently in use and cannot be deleted.".into());
     }
@@ -1044,6 +1065,7 @@ pub fn delete_entry(key: &str) -> Result<FirmwareCacheOverview, String> {
 }
 
 pub fn clear_cache_in(root: &Path, include_pinned: bool) -> Result<usize, String> {
+    let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let entries = live_entries(root, load_index_from(root));
     let mut kept = Vec::new();
     let mut cleared = 0_usize;
@@ -1051,7 +1073,7 @@ pub fn clear_cache_in(root: &Path, include_pinned: bool) -> Result<usize, String
         if is_entry_protected(&entry.key) || (entry.pinned && !include_pinned) {
             kept.push(entry);
         } else {
-            let _ = fs::remove_dir_all(entries_dir(root).join(&entry.key));
+            fs::remove_dir_all(entries_dir(root).join(&entry.key)).map_err(|e| e.to_string())?;
             cleared += 1;
         }
     }
@@ -1333,6 +1355,12 @@ mod tests {
         .unwrap();
         drop(partial_ex);
 
+        assert_eq!(
+            extracted_dir_in(&base, "ex_entry").unwrap(),
+            committed_ex.payload_path
+        );
+        assert!(extracted_dir_in(&base, "dl_entry").is_err());
+        assert!(extracted_dir_in(&base, "../ex_entry").is_err());
         let found_smb = find_for_source_in(&base, "smb://nas/Share/Builds/rom.zip");
         assert_eq!(
             found_smb.download.as_ref().map(|e| e.key.as_str()),
@@ -1350,6 +1378,7 @@ mod tests {
         );
 
         fs::remove_dir_all(&committed_ex.payload_path).unwrap();
+        assert!(extracted_dir_in(&base, "ex_entry").is_err());
         let after_delete = find_for_source_in(&base, r"\\nas\Share\Builds\rom.zip");
         assert!(after_delete.download.is_some());
         assert!(after_delete.extracted.is_none());

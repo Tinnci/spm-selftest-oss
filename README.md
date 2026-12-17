@@ -34,6 +34,17 @@ flowchart LR
 
 ---
 
+## Offline release preflight
+
+Open **New collection → Offline preflight** and choose a release directory or a single target files ZIP. You can also paste a quoted Windows or UNC path. Directory checks cover the user package, target files and symbols. Unisoc directories additionally require an OTA package, vmlinux and a debug vendor boot image. ZIP readability checks use the central directory. They do not decompress every payload.
+
+```sh
+spm-selftest-cli preflight "/path/to/release" --type smr --json
+spm-selftest-cli preflight "/path/to/release" --target-file "demo-target_files-123.zip" --save --json
+```
+
+The desktop saves each completed scan. The CLI previews by default. Recheck uses saved evidence. Start a new scan after replacing files. Automatic baselines stay within the same capture source. For manual comparisons between offline and device records, the app skips incompatible APK, feature and DRM inventories. Verify runtime properties on the device.
+
 ## Documentation
 
 | Document | Description |

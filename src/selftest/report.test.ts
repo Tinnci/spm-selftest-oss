@@ -330,3 +330,13 @@ describe("recordMarkdown launcher layout", () => {
     expect(md).toContain("Screen 2: Gemini (1,0 1x1)");
   });
 });
+
+it("only suggests offline baselines with a build or fingerprint for preflight", () => {
+  const current = { ...summaries[1], is_preflight: true };
+  const invalid = { ...summaries[0], is_preflight: true, build: "(not set)" };
+  expect(pickSmartBaseline(current, [current, summaries[0]])).toBe("");
+  expect(pickSmartBaseline(current, [current, invalid])).toBe("");
+  expect(
+    pickSmartBaseline(current, [current, { ...invalid, fingerprint: "demo" }]),
+  ).toBe("a");
+});

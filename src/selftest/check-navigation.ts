@@ -3,6 +3,7 @@ import type { DiffScope } from "../components/self-test/diff-panel";
 import { FIELD_ORDER } from "./report";
 
 export type CheckNavTarget =
+  | { kind: "preflight" }
   | { kind: "gms_field"; field: string }
   | { kind: "gms_cdd_prop"; prop: string }
   | {
@@ -102,6 +103,13 @@ export function resolveCheckNavigation(
   check: SelfTestCheck,
   ctx: CheckNavContext,
 ): ResolvedCheckNav | undefined {
+  if (check.code.startsWith("preflight_"))
+    return { target: { kind: "preflight" }, labelKey: "selftest.pf.jump" };
+  if (check.code === "mixed_inventory_sources")
+    return {
+      target: { kind: "diff_scope", scope: "features", alignBaseline: true },
+      labelKey: "selftest.jumpToFeatureDiff",
+    };
   if (NON_NAVIGABLE_CHECK_CODES.has(check.code)) {
     return undefined;
   }

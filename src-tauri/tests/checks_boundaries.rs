@@ -51,6 +51,7 @@ fn record(test_type: &str) -> SelfTestRecord {
         packages: Vec::new(),
         features: Vec::new(),
         launcher_layout: None,
+        preflight: None,
         hardware: None,
         review: ReviewLedger::default(),
         artifacts: Artifacts::default(),

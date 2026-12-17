@@ -14,7 +14,7 @@ import {
 } from "../packages/selftest-ui/src/locales";
 
 describe("SelfTest plugin transport contract", () => {
-  it("routes all 22 commands through plugin:spm-selftest|<cmd> and fires activity hooks", async () => {
+  it("routes all commands through plugin:spm-selftest|<cmd> and fires activity hooks", async () => {
     const invoked: string[] = [];
     const started: string[] = [];
     const ended: string[] = [];
@@ -38,6 +38,9 @@ describe("SelfTest plugin transport contract", () => {
 
     await client.env();
     await client.run({ serial: "SER1" });
+    await client.preflight({ path: "release" });
+    await client.pickRelease(true);
+    await client.cancelPreflight();
     await client.list();
     await client.launcherLayout("SER1");
     await client.overlayLookup("SER1", "com.android.launcher3", "bool/x");
@@ -78,7 +81,7 @@ describe("SelfTest plugin transport contract", () => {
     await client.importCtsDeviceInfo("en");
     await client.waitDevice(undefined, "SER1", 10);
 
-    expect(SELF_TEST_COMMANDS).toHaveLength(23);
+    expect(SELF_TEST_COMMANDS).toHaveLength(26);
     expect(invoked).toEqual(
       SELF_TEST_COMMANDS.map((cmd) => `plugin:spm-selftest|${cmd}`),
     );

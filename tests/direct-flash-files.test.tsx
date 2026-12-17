@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../src/App";
 import { DirectFlashDialog } from "../src/components/direct-flash-dialog";
 import { call } from "../src/api/transport";
-import { copyText } from "../src/api/shell";
+import { copyText, revealPath } from "../src/api/shell";
 import { formatTransferStats } from "../src/selftest/flash-i18n";
 
 describe("Direct version flashing", () => {
@@ -619,4 +619,96 @@ describe("Direct version flashing", () => {
     );
     await waitFor(() => expect(downloadCalls).toBe(2));
   });
+});
+
+it("keeps extracted firmware selectable after inspecting its downloaded ZIP", async () => {
+  mockIPC(() => undefined);
+  const archive = "D:/cache/a/p/firmware.zip";
+  const folder = "D:/cache/b/p";
+  const common = {
+    fileName: "firmware.zip",
+    cachedBytes: 2048,
+    lastUsedAt: "2026-12-16T01:01:23Z",
+  };
+  const entries = [
+    {
+      ...common,
+      key: "a",
+      kind: "download",
+      sourcePath: "D:/src/firmware.zip",
+      payloadPath: archive,
+    },
+    {
+      ...common,
+      key: "b",
+      kind: "extracted",
+      sourcePath: archive,
+      payloadPath: folder,
+    },
+  ];
+  const invoke = vi.mocked(call);
+  invoke.mockImplementation(
+    async <T,>(cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "flash_cache_overview") return { entries } as T;
+      if (cmd === "flash_resolve_version")
+        return {
+          normalizedPath: args?.path,
+          isArchive: args?.path === archive,
+          candidates: [],
+          partitions: [],
+          engineAvailable: false,
+          summary: args?.path === archive ? "ZIP selected" : "Folder selected",
+        } as T;
+      if (cmd === "flash_discover_targets")
+        return { targets: [], multipleMatches: false } as T;
+      return undefined as T;
+    },
+  );
+  render(
+    <DirectFlashDialog
+      open
+      onOpenChange={() => {}}
+      language="en"
+      collecting={false}
+      initialPath={archive}
+      initialPathSeq={1}
+    />,
+  );
+  await screen.findByText("ZIP selected");
+  const button = (await screen.findByText("Extracted")).closest("button")!;
+  expect(button.textContent).toContain("firmware");
+  expect(button.textContent).not.toContain(".zip");
+  expect(button.title).toContain(folder);
+  fireEvent.click(
+    within(button.parentElement!).getByRole("button", { name: "Open folder" }),
+  );
+  expect(invoke).toHaveBeenCalledWith("flash_cache_open_extracted", {
+    key: "b",
+  });
+  vi.mocked(revealPath).mockResolvedValueOnce(undefined);
+  const zip = screen
+    .getByText("Download", { selector: '[data-slot="badge"]' })
+    .closest("button")!;
+  fireEvent.click(
+    within(zip.parentElement!).getByRole("button", { name: "Open folder" }),
+  );
+  expect(revealPath).toHaveBeenCalledWith(archive);
+  fireEvent.click(button);
+  await screen.findByText("Folder selected");
+  const previousOpenCalls = invoke.mock.calls.filter(
+    ([cmd]) => cmd === "flash_cache_open_extracted",
+  ).length;
+  expect(
+    screen.getByText("firmware", { selector: "span.font-medium" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show in folder" }));
+  expect(
+    invoke.mock.calls.filter(([cmd]) => cmd === "flash_cache_open_extracted"),
+  ).toHaveLength(previousOpenCalls + 1);
+  expect(invoke).toHaveBeenCalledWith("flash_resolve_version", {
+    path: folder,
+  });
+  expect(
+    invoke.mock.calls.some(([cmd]) => cmd === "flash_execute_version"),
+  ).toBe(false);
 });

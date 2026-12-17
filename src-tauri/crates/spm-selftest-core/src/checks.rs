@@ -102,7 +102,14 @@ fn is_ir(record: &SelfTestRecord) -> bool {
 }
 
 pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> Vec<SelfTestCheck> {
-    let mut checks = Vec::new();
+    let mut checks = record
+        .preflight
+        .as_ref()
+        .map(|p| p.checks.clone())
+        .unwrap_or_default();
+    if record.preflight.as_ref().is_some_and(|p| !p.metadata_ready) {
+        return checks;
+    }
     let reference = reference_date(record);
     if is_historical_mode(record) {
         let date = reference.format("%Y-%m-%d").to_string();
@@ -624,7 +631,7 @@ fn evaluate_cdd_checks(
             result.params.insert("field".into(), "selinux".into());
         }
         checks.push(result);
-    } else {
+    } else if record.preflight.is_none() {
         checks.push(check(
             if is_user_build { "warn" } else { "info" },
             "selinux_unavailable",
@@ -689,6 +696,7 @@ fn evaluate_cdd_checks(
         return;
     }
 
+    let mixed_sources = base.preflight.is_some() != record.preflight.is_some();
     let mut had_cdd_baseline = false;
     let mut had_smr_violation = false;
 
@@ -706,7 +714,9 @@ fn evaluate_cdd_checks(
         for key in api_keys {
             let left_val = base.cdd_props.get(&key).map(String::as_str).unwrap_or("");
             let right_val = record.cdd_props.get(&key).map(String::as_str).unwrap_or("");
-            if left_val != right_val {
+            if left_val != right_val
+                && (!mixed_sources || (present(left_val) && present(right_val)))
+            {
                 had_smr_violation = true;
                 checks.push(with(
                     "error",
@@ -723,7 +733,9 @@ fn evaluate_cdd_checks(
         for key in SMR_CDD_FROZEN_PROPS {
             let left_val = base.cdd_props.get(*key).map(String::as_str).unwrap_or("");
             let right_val = record.cdd_props.get(*key).map(String::as_str).unwrap_or("");
-            if left_val != right_val {
+            if left_val != right_val
+                && (!mixed_sources || (present(left_val) && present(right_val)))
+            {
                 had_smr_violation = true;
                 checks.push(with(
                     "error",
@@ -847,6 +859,10 @@ fn evaluate_cdd_checks(
         }
     }
 
+    if mixed_sources {
+        checks.push(check("info", "mixed_inventory_sources"));
+        return;
+    }
     if !base.features.is_empty() && !record.features.is_empty() {
         had_cdd_baseline = true;
         let left_set: BTreeSet<&str> = base.features.iter().map(String::as_str).collect();
@@ -1031,6 +1047,7 @@ mod tests {
             packages: vec![],
             features: vec![],
             launcher_layout: None,
+            preflight: None,
             hardware: None,
             checks: vec![],
             review: crate::review::ReviewLedger::default(),

@@ -157,6 +157,9 @@ export function XlsxSettings({
         </div>
       </div>
       <SettingsGroup title={t("settings.xlsx.gmsFields")}>
+        <p className="quiet settings-note">
+          {t("settings.xlsx.emptyFieldsHint")}
+        </p>
         <OrderedFields
           fields={draft.fields}
           labelFor={(key) =>

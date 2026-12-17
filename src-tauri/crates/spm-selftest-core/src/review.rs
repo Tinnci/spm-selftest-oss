@@ -518,6 +518,7 @@ mod tests {
             packages: Vec::new(),
             features: Vec::new(),
             launcher_layout: None,
+            preflight: None,
             hardware: None,
             review: ReviewLedger::default(),
             artifacts: Artifacts::default(),
@@ -526,6 +527,7 @@ mod tests {
 
     fn diff() -> SelfTestDiff {
         SelfTestDiff {
+            mixed_sources: false,
             left_id: "base".to_owned(),
             right_id: "r1".to_owned(),
             field_changes: vec![SelfTestFieldDiff {

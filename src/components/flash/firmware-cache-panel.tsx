@@ -1,5 +1,6 @@
 import { PathDisplay } from "./path-display";
 import {
+  cacheDisplayName,
   indexOrigins,
   firmwareOrigin,
   distinctCacheLabel,
@@ -19,6 +20,7 @@ import {
 } from "lucide-react";
 import {
   migrateFirmwareCache,
+  openFirmwareCacheEntry,
   clearFirmwareCache,
   deleteFirmwareCacheEntry,
   getFirmwareCacheOverview,
@@ -312,7 +314,7 @@ export function FirmwareCachePanel({
                       </Badge>
                     )}
                     <span className="wrap-anywhere font-medium" title={tooltip}>
-                      {entry.fileName}
+                      {cacheDisplayName(entry)}
                     </span>
                     <span className="max-w-full wrap-anywhere text-muted-foreground">
                       {distinctCacheLabel(entry, overview.entries)}
@@ -337,6 +339,7 @@ export function FirmwareCachePanel({
                     <PathDisplay
                       label={t("fwPath.local")}
                       path={entry.payloadPath}
+                      onReveal={() => openFirmwareCacheEntry(entry)}
                       reveal
                     />
                   </details>
@@ -362,7 +365,9 @@ export function FirmwareCachePanel({
                       aria-label={t("flashCache.openFolder")}
                       title={t("flashCache.openFolder")}
                       onClick={() =>
-                        void revealPath(entry.payloadPath).catch(() => {})
+                        void openFirmwareCacheEntry(entry).catch(() =>
+                          toast.error(t("fwPath.openError")),
+                        )
                       }
                     >
                       <FolderOpen aria-hidden="true" size={13} />

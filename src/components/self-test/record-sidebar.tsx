@@ -606,6 +606,11 @@ export function RecordSidebar({
                             </time>
                           </div>
                           <div className="selftest-record-badges">
+                            {rec.is_preflight && (
+                              <Badge variant="secondary">
+                                {t("selftest.pf.short")}
+                              </Badge>
+                            )}
                             {rec.locked_baseline ? (
                               <Badge
                                 variant="outline"

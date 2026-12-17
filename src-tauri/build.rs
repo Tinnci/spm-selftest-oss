@@ -105,6 +105,7 @@ fn main() {
             "flash_tools_scan",
             "flash_tools_configure_path",
             "flash_tools_reset",
+            "flash_cache_open_extracted",
             "flash_cache_overview",
             "flash_cache_migrate_short",
             "flash_cache_update_config",

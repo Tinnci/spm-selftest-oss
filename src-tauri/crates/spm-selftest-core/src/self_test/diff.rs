@@ -9,7 +9,14 @@ fn non_empty_value(value: Option<&str>) -> Option<&str> {
 }
 
 fn same_model_record(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
-    if item.id == record.id {
+    if item.id == record.id || item.is_preflight != record.preflight.is_some() {
+        return false;
+    }
+    if item.is_preflight
+        && (record.preflight.as_ref().is_some_and(|p| !p.metadata_ready)
+            || (non_empty_value(Some(&item.build)).is_none()
+                && non_empty_value(Some(&item.fingerprint)).is_none()))
+    {
         return false;
     }
     let rec_code = non_empty_value(Some(&record.model_code));
@@ -43,13 +50,13 @@ pub fn select_auto_baseline_id<'a>(
     record: &SelfTestRecord,
     index: &'a [SelfTestSummary],
 ) -> Option<&'a str> {
-    let record_base_os = non_empty_value(
-        record
-            .fields
-            .get("base_os")
-            .or_else(|| record.cdd_props.get("ro.build.version.base_os"))
-            .map(String::as_str),
-    );
+    let record_base_os = [
+        record.fields.get("base_os"),
+        record.fields.get("baseos"),
+        record.cdd_props.get("ro.build.version.base_os"),
+    ]
+    .into_iter()
+    .find_map(|v| non_empty_value(v.map(String::as_str)));
     if let Some(base_os) = record_base_os {
         let base_os_match = index
             .iter()
@@ -128,7 +135,16 @@ pub fn review_plan_for(
     review::build_plan(record, baseline.as_ref(), diff.as_ref())
 }
 
+fn inventory(values: &[String], mixed: bool) -> BTreeSet<&str> {
+    if mixed {
+        BTreeSet::new()
+    } else {
+        values.iter().map(String::as_str).collect()
+    }
+}
+
 pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDiff {
+    let mixed_sources = left.preflight.is_some() != right.preflight.is_some();
     let mut keys = BTreeSet::new();
     keys.extend(left.fields.keys().cloned());
     keys.extend(right.fields.keys().cloned());
@@ -136,6 +152,13 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
     let mut field_changes = Vec::new();
     let mut newly_tracked_fields = Vec::new();
     for key in keys {
+        if mixed_sources
+            && [left, right]
+                .iter()
+                .any(|rec| non_empty_value(rec.fields.get(&key).map(String::as_str)).is_none())
+        {
+            continue;
+        }
         match (left.fields.get(&key), right.fields.get(&key)) {
             (Some(l), Some(r)) if l != r => {
                 field_changes.push(SelfTestFieldDiff {
@@ -162,8 +185,8 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         }
     }
 
-    let left_drm: BTreeSet<&str> = left.drm_facts.iter().map(String::as_str).collect();
-    let right_drm: BTreeSet<&str> = right.drm_facts.iter().map(String::as_str).collect();
+    let left_drm: BTreeSet<&str> = inventory(&left.drm_facts, mixed_sources);
+    let right_drm: BTreeSet<&str> = inventory(&right.drm_facts, mixed_sources);
     let drm_facts_added = right_drm
         .difference(&left_drm)
         .map(|s| (*s).to_owned())
@@ -173,8 +196,8 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         .map(|s| (*s).to_owned())
         .collect();
 
-    let left_pkgs: BTreeSet<&str> = left.packages.iter().map(String::as_str).collect();
-    let right_pkgs: BTreeSet<&str> = right.packages.iter().map(String::as_str).collect();
+    let left_pkgs: BTreeSet<&str> = inventory(&left.packages, mixed_sources);
+    let right_pkgs: BTreeSet<&str> = inventory(&right.packages, mixed_sources);
     let packages_added: Vec<String> = right_pkgs
         .difference(&left_pkgs)
         .map(|s| (*s).to_owned())
@@ -189,8 +212,8 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         .collect();
     let packages_unchanged = packages_same.len();
 
-    let left_feats: BTreeSet<&str> = left.features.iter().map(String::as_str).collect();
-    let right_feats: BTreeSet<&str> = right.features.iter().map(String::as_str).collect();
+    let left_feats: BTreeSet<&str> = inventory(&left.features, mixed_sources);
+    let right_feats: BTreeSet<&str> = inventory(&right.features, mixed_sources);
     let features_added: Vec<String> = right_feats
         .difference(&left_feats)
         .map(|s| (*s).to_owned())
@@ -269,7 +292,7 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         for key in prop_keys {
             let l = left.cdd_props.get(&key).map(String::as_str).unwrap_or("");
             let r = right.cdd_props.get(&key).map(String::as_str).unwrap_or("");
-            if l != r {
+            if l != r && (!mixed_sources || (!l.is_empty() && !r.is_empty())) {
                 cdd_prop_diffs.push(SelfTestFieldDiff {
                     key,
                     left: l.to_owned(),
@@ -296,6 +319,7 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
     }
 
     SelfTestDiff {
+        mixed_sources,
         left_id: left.id.clone(),
         right_id: right.id.clone(),
         field_changes,

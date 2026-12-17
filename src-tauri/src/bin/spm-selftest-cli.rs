@@ -132,6 +132,31 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    Preflight {
+        path: String,
+        #[arg(long)]
+        target_file: Option<String>,
+        #[arg(long, value_enum, default_value = "smr")]
+        r#type: TypeArg,
+        #[arg(long)]
+        baseline: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        model_code: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        ota_version: Option<String>,
+        #[arg(long)]
+        patch_reference: Option<String>,
+        #[arg(long)]
+        patch_valid_days: Option<u32>,
+        #[arg(long)]
+        save: bool,
+        #[arg(long)]
+        json: bool,
+    },
     ImportCts {
         path: PathBuf,
         #[arg(long)]
@@ -385,6 +410,7 @@ fn run() -> ExitCode {
                     "backup",
                     "import",
                     "import-cts",
+                    "preflight",
                     "launcher",
                     "flash",
                     "flash-history",
@@ -703,6 +729,70 @@ fn run() -> ExitCode {
                 }
                 Err(error) => fail(error, EXIT_CAPTURE),
             }
+        }
+        Commands::Preflight {
+            path,
+            target_file,
+            r#type,
+            baseline,
+            name,
+            model_code,
+            note,
+            ota_version,
+            patch_reference,
+            patch_valid_days,
+            save,
+            json,
+        } => {
+            use spm_selftest::self_test::{
+                PreflightInput, save_preflight, self_test_preflight_release,
+            };
+            let input = PreflightInput {
+                path,
+                target_file,
+                test_type: Some(r#type.as_str().into()),
+                baseline_id: baseline,
+                name,
+                model_code,
+                note,
+                ota_version,
+                patch_reference,
+                patch_valid_days,
+            };
+            let mut record = match self_test_preflight_release(input, |_| Ok(())) {
+                Ok(record) => record,
+                Err(err) => {
+                    let code = match err.code.as_str() {
+                        "multiple_target_files"
+                        | "invalid_target_file"
+                        | "invalid_path"
+                        | "path_not_found"
+                        | "record_not_found" => EXIT_USAGE,
+                        _ => EXIT_CAPTURE,
+                    };
+                    return fail(err, code);
+                }
+            };
+            if save && let Err(err) = save_preflight(&mut record) {
+                return fail(err, EXIT_CAPTURE);
+            }
+            let blocked = spm_selftest::checks::has_blocking(&record.checks);
+            if json {
+                println!("{}", serde_json::json!({"saved":save,"record":record}));
+            } else {
+                println!("{} saved={save}", record_line(&record));
+                if let Some(p) = &record.preflight {
+                    for item in &p.deliverables {
+                        println!("{} [{}] {}", item.role, item.status, item.file_name);
+                    }
+                }
+                for c in &record.checks {
+                    if c.level != "pass" {
+                        println!("[{}] {} {:?}", c.level, c.code, c.params);
+                    }
+                }
+            }
+            ExitCode::from(if blocked { EXIT_BLOCKED } else { EXIT_OK })
         }
         Commands::ImportCts {
             path,

@@ -37,6 +37,12 @@ export function useSelfTestCollection({
 }) {
   const { client, transport } = useSelfTestHost();
   const [open, setOpen] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const [path, setPath] = useState("");
+  const [targetFile, setTargetFile] = useState("");
+  const [targets, setTargets] = useState<string[]>([]);
+  const [baselineId, setBaselineId] = useState("");
+  const [picking, setPicking] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [collectProgress, setCollectProgress] =
     useState<SelfTestCollectProgress | null>(null);
@@ -57,10 +63,15 @@ export function useSelfTestCollection({
     onError: setError,
     onDeviceConnected,
   });
-  const ready = adb.env?.devices.some(
-    (device) => device.serial === adb.serial && device.state === "device",
-  );
-  const busy = collecting || adb.scanning || adb.adbBusy || adb.waiting;
+  const ready = offline
+    ? Boolean(path.trim() && (!targets.length || targetFile))
+    : adb.env?.devices.some(
+        (device) => device.serial === adb.serial && device.state === "device",
+      );
+  const busy =
+    collecting ||
+    picking ||
+    (!offline && (adb.scanning || adb.adbBusy || adb.waiting));
 
   useEffect(() => {
     if (transport.isDesktop()) void adb.scanEnv("");
@@ -77,8 +88,9 @@ export function useSelfTestCollection({
     return () => window.clearInterval(timer);
   }, [collecting]);
 
+  const listenForProgress = open || collecting;
   useEffect(() => {
-    if (!collecting || !transport.isDesktop()) return;
+    if (!listenForProgress || !transport.isDesktop()) return;
     let active = true;
     let unlisten: (() => void) | undefined;
     const safeUnlisten = (fn: (() => void) | undefined) => {
@@ -111,27 +123,75 @@ export function useSelfTestCollection({
       active = false;
       safeUnlisten(unlisten);
     };
-  }, [collecting, transport]);
+  }, [listenForProgress, transport]);
 
+  const changePath = (value: string) => {
+    setPath(value);
+    setTargets([]);
+    setTargetFile("");
+    setError("");
+  };
+  const pick = async (directory: boolean) => {
+    setPicking(true);
+    try {
+      const value = await client.pickRelease(directory);
+      if (value) changePath(value);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setPicking(false);
+    }
+  };
   const run = async () => {
     if (!ready || busy || blocked) return;
     setCollecting(true);
-    setCollectProgress(null);
+    setCollectProgress(
+      offline
+        ? {
+            step: "scan",
+            stepIndex: 1,
+            stepTotal: 3,
+            percent: 11,
+            elapsedMs: 0,
+          }
+        : null,
+    );
     setStepDetails({});
     setError("");
     try {
-      const record = await client.run({
-        ...draft,
-        adbPath: adb.adbPath,
-        serial: adb.serial,
-        patchReference: localDate(),
-        patchValidDays: 90,
-      });
+      const record = offline
+        ? await client.preflight({
+            ...draft,
+            path: path.trim(),
+            targetFile: targetFile || undefined,
+            baselineId: baselineId || undefined,
+            patchReference: localDate(),
+            patchValidDays: 90,
+          })
+        : await client.run({
+            ...draft,
+            adbPath: adb.adbPath,
+            serial: adb.serial,
+            patchReference: localDate(),
+            patchValidDays: 90,
+          });
       setDraft((current) => ({ ...current, name: "", note: "" }));
       await onCaptured(record, open);
       setOpen(false);
+      setOffline(false);
+      setBaselineId("");
     } catch (error) {
-      setError(errorText(error));
+      const failure = error as { code?: string; message?: string };
+      if (failure?.code === "multiple_target_files") {
+        try {
+          const files: unknown = JSON.parse(failure.message ?? "[]");
+          if (Array.isArray(files)) {
+            setTargets(files.filter((x) => typeof x === "string"));
+            setTargetFile("");
+          }
+        } catch {}
+      }
+      if (failure?.code !== "cancelled") setError(errorText(error));
     } finally {
       setCollecting(false);
       setCollectProgress(null);
@@ -140,6 +200,25 @@ export function useSelfTestCollection({
 
   return {
     adb,
+    offline,
+    switchMode: (value: boolean) => {
+      setOffline(value);
+      setError("");
+    },
+    path,
+    changePath,
+    pick,
+    picking,
+    targets,
+    targetFile,
+    setTargetFile: (value: string) => {
+      setTargetFile(value);
+      setError("");
+    },
+    baselineId,
+    setBaselineId,
+    cancelPreflight: () =>
+      client.cancelPreflight().catch((e) => setError(errorText(e))),
     draft,
     setDraft,
     ready,
@@ -152,7 +231,14 @@ export function useSelfTestCollection({
     error,
     open,
     onOpenChange: (next: boolean) => {
-      if (!collecting) setOpen(next);
+      if (!collecting && !picking) {
+        setOpen(next);
+        setError("");
+        if (!next) {
+          setOffline(false);
+          setBaselineId("");
+        }
+      }
     },
     run,
   };

@@ -269,11 +269,15 @@ export function RecordDetailHeader({
             ·{" "}
             <button
               type="button"
-              className="selftest-meta-chip"
-              title={t("selftest.ctxCopyValue")}
-              onClick={() => onCopy(detail.serial)}
+              className="selftest-meta-chip max-w-64 truncate align-bottom"
+              title={
+                detail.preflight?.source_path ?? t("selftest.ctxCopyValue")
+              }
+              onClick={() =>
+                onCopy(detail.preflight?.source_path ?? detail.serial)
+              }
             >
-              {detail.serial}
+              {detail.preflight?.source_path ?? detail.serial}
             </button>{" "}
             ·{" "}
             <time className="whitespace-nowrap" dateTime={detail.collected_at}>
@@ -281,6 +285,14 @@ export function RecordDetailHeader({
             </time>
           </p>
           <div className="selftest-detail-checks">
+            {detail.preflight && (
+              <Badge variant="outline">
+                {t("selftest.pf.mode")} ·{" "}
+                {detail.preflight.platform_hint === "unknown"
+                  ? t("selftest.pf.unknown")
+                  : detail.preflight.platform_hint.toUpperCase()}
+              </Badge>
+            )}
             {capturedId === detail.id ? (
               <span className="selftest-captured-status" role="status">
                 <CheckCircle2 size={14} aria-hidden="true" />

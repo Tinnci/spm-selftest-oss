@@ -35,6 +35,7 @@
     "allow-flash-tools-scan",
     "allow-flash-tools-configure-path",
     "allow-flash-tools-reset",
+    "allow-flash-cache-open-extracted",
     "allow-flash-cache-overview",
     "allow-flash-cache-migrate-short",
     "allow-flash-cache-update-config",

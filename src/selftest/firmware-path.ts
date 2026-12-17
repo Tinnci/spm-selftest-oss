@@ -69,3 +69,28 @@ export function distinctCacheLabel(entry: CacheEntry, entries: CacheEntry[]) {
     ? name
     : entry.key.slice(0, 8);
 }
+
+export function cacheVersionGroups<
+  T extends Pick<CacheEntry, "kind" | "sourcePath" | "payloadPath">,
+>(entries: T[]) {
+  const groups = new Map<string, T[]>();
+  for (const entry of entries) {
+    const key = pathKey(
+      entry.kind === "extracted" ? entry.sourcePath : entry.payloadPath,
+    );
+    const group = groups.get(key);
+    if (group) group.push(entry);
+    else groups.set(key, [entry]);
+  }
+  return [...groups.values()].map((group) =>
+    group.sort(
+      (a, b) => Number(b.kind === "extracted") - Number(a.kind === "extracted"),
+    ),
+  );
+}
+
+export function cacheDisplayName(entry: CacheEntry) {
+  return entry.kind === "extracted"
+    ? entry.fileName.replace(/\.zip$/i, "")
+    : entry.fileName;
+}

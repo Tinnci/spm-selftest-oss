@@ -339,6 +339,11 @@ try {
   const collection = page.locator(".selftest-collect-dialog");
   await collection.waitFor();
   await check("collection", ".selftest-collect-dialog");
+  await collection
+    .getByRole("button", { name: zh["selftest.pf.mode"] })
+    .click();
+  await collection.getByLabel(zh["selftest.pf.path"]).fill("D:/release");
+  await check("offline preflight", ".selftest-collect-dialog");
   await page.keyboard.press("Escape");
   await collection.waitFor({ state: "hidden" });
   await page

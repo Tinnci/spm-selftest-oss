@@ -115,6 +115,8 @@ function code(value: string): string {
 }
 
 type BaselineTarget = {
+  is_preflight?: boolean;
+  preflight?: { metadata_ready?: boolean };
   id: string;
   serial: string;
   collected_at?: string;
@@ -140,10 +142,11 @@ function cleanValue(value?: string | null): string {
 }
 
 function targetBaseOs(target: BaselineTarget): string {
-  return cleanValue(
-    target.base_os ??
-      target.fields?.base_os ??
-      target.cdd_props?.["ro.build.version.base_os"],
+  return (
+    cleanValue(target.base_os) ||
+    cleanValue(target.fields?.base_os) ||
+    cleanValue(target.fields?.baseos) ||
+    cleanValue(target.cdd_props?.["ro.build.version.base_os"])
   );
 }
 
@@ -159,7 +162,16 @@ export function isSameModelRecord(
   target: BaselineTarget,
   candidate: SelfTestSummary,
 ): boolean {
-  if (candidate.id === target.id) return false;
+  if (
+    candidate.id === target.id ||
+    target.preflight?.metadata_ready === false ||
+    (candidate.is_preflight &&
+      !cleanValue(candidate.build) &&
+      !cleanValue(candidate.fingerprint)) ||
+    Boolean(candidate.is_preflight) !==
+      Boolean(target.is_preflight || target.preflight)
+  )
+    return false;
   const targetCode = cleanValue(target.model_code);
   const candidateCode = cleanValue(candidate.model_code);
   if (targetCode && candidateCode) {
@@ -301,6 +313,22 @@ export function recordMarkdown(record: SelfTestRecord): string {
     }),
   ];
   const sections = [header, "", ...meta, "", ...table];
+  if (record.preflight) {
+    const p = record.preflight;
+    sections.push(
+      "",
+      `## ${t("selftest.pf.mode")} · ${p.platform_hint}`,
+      code(p.source_path),
+      ...p.deliverables.map(
+        (d) =>
+          `- ${t("selftest.pf.role." + d.role)} [${t("selftest.pf." + d.status)}] ${code(d.file_name || "—")} (${d.size_bytes} B)`,
+      ),
+      ...p.checks.map(
+        (c) =>
+          `- [${c.level}] ${t("selftest.check." + c.code, { ...c.params, ...(c.params.role ? { role: t("selftest.pf.role." + c.params.role) } : {}) })}`,
+      ),
+    );
+  }
   if (record.launcher_layout) {
     const layout = record.launcher_layout;
     sections.push(

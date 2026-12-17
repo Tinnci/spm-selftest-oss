@@ -384,6 +384,7 @@ mod tests {
             packages: Vec::new(),
             features: Vec::new(),
             launcher_layout: None,
+            preflight: None,
             hardware: None,
             review: crate::review::ReviewLedger::default(),
             artifacts: crate::review::Artifacts::default(),

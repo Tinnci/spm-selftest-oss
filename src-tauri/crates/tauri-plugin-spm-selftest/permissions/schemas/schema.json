@@ -331,6 +331,18 @@
           "markdownDescription": "Denies the self_test_backup_import command without any pre-configured scope."
         },
         {
+          "description": "Enables the self_test_cancel_preflight command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-self-test-cancel-preflight",
+          "markdownDescription": "Enables the self_test_cancel_preflight command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the self_test_cancel_preflight command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-self-test-cancel-preflight",
+          "markdownDescription": "Denies the self_test_cancel_preflight command without any pre-configured scope."
+        },
+        {
           "description": "Enables the self_test_delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-self-test-delete",
@@ -437,6 +449,30 @@
           "type": "string",
           "const": "deny-self-test-overlay-lookup",
           "markdownDescription": "Denies the self_test_overlay_lookup command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the self_test_pick_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-self-test-pick-release",
+          "markdownDescription": "Enables the self_test_pick_release command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the self_test_pick_release command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-self-test-pick-release",
+          "markdownDescription": "Denies the self_test_pick_release command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the self_test_preflight command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-self-test-preflight",
+          "markdownDescription": "Enables the self_test_preflight command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the self_test_preflight command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-self-test-preflight",
+          "markdownDescription": "Denies the self_test_preflight command without any pre-configured scope."
         },
         {
           "description": "Enables the self_test_recheck command without any pre-configured scope.",
@@ -571,10 +607,10 @@
           "markdownDescription": "Denies the self_test_wait_device command without any pre-configured scope."
         },
         {
-          "description": "Default permissions for SPM Self-Test plugin commands\n#### This default permission set includes:\n\n- `allow-self-test-env`\n- `allow-self-test-adb-restart`\n- `allow-self-test-wait-device`\n- `allow-self-test-run`\n- `allow-self-test-launcher-layout`\n- `allow-self-test-overlay-lookup`\n- `allow-self-test-list`\n- `allow-self-test-get`\n- `allow-self-test-update-meta`\n- `allow-self-test-rename`\n- `allow-self-test-recheck`\n- `allow-self-test-set-baseline-lock`\n- `allow-self-test-set-compliance-baseline`\n- `allow-self-test-delete`\n- `allow-self-test-diff`\n- `allow-self-test-storage`\n- `allow-self-test-backup-export`\n- `allow-self-test-backup-import`\n- `allow-self-test-import-cts-device-info`\n- `allow-self-test-review-plan`\n- `allow-self-test-review-status`\n- `allow-self-test-review-save`\n- `allow-self-test-export-file`",
+          "description": "Default permissions for SPM Self-Test plugin commands\n#### This default permission set includes:\n\n- `allow-self-test-env`\n- `allow-self-test-adb-restart`\n- `allow-self-test-wait-device`\n- `allow-self-test-run`\n- `allow-self-test-preflight`\n- `allow-self-test-pick-release`\n- `allow-self-test-cancel-preflight`\n- `allow-self-test-launcher-layout`\n- `allow-self-test-overlay-lookup`\n- `allow-self-test-list`\n- `allow-self-test-get`\n- `allow-self-test-update-meta`\n- `allow-self-test-rename`\n- `allow-self-test-recheck`\n- `allow-self-test-set-baseline-lock`\n- `allow-self-test-set-compliance-baseline`\n- `allow-self-test-delete`\n- `allow-self-test-diff`\n- `allow-self-test-storage`\n- `allow-self-test-backup-export`\n- `allow-self-test-backup-import`\n- `allow-self-test-import-cts-device-info`\n- `allow-self-test-review-plan`\n- `allow-self-test-review-status`\n- `allow-self-test-review-save`\n- `allow-self-test-export-file`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Default permissions for SPM Self-Test plugin commands\n#### This default permission set includes:\n\n- `allow-self-test-env`\n- `allow-self-test-adb-restart`\n- `allow-self-test-wait-device`\n- `allow-self-test-run`\n- `allow-self-test-launcher-layout`\n- `allow-self-test-overlay-lookup`\n- `allow-self-test-list`\n- `allow-self-test-get`\n- `allow-self-test-update-meta`\n- `allow-self-test-rename`\n- `allow-self-test-recheck`\n- `allow-self-test-set-baseline-lock`\n- `allow-self-test-set-compliance-baseline`\n- `allow-self-test-delete`\n- `allow-self-test-diff`\n- `allow-self-test-storage`\n- `allow-self-test-backup-export`\n- `allow-self-test-backup-import`\n- `allow-self-test-import-cts-device-info`\n- `allow-self-test-review-plan`\n- `allow-self-test-review-status`\n- `allow-self-test-review-save`\n- `allow-self-test-export-file`"
+          "markdownDescription": "Default permissions for SPM Self-Test plugin commands\n#### This default permission set includes:\n\n- `allow-self-test-env`\n- `allow-self-test-adb-restart`\n- `allow-self-test-wait-device`\n- `allow-self-test-run`\n- `allow-self-test-preflight`\n- `allow-self-test-pick-release`\n- `allow-self-test-cancel-preflight`\n- `allow-self-test-launcher-layout`\n- `allow-self-test-overlay-lookup`\n- `allow-self-test-list`\n- `allow-self-test-get`\n- `allow-self-test-update-meta`\n- `allow-self-test-rename`\n- `allow-self-test-recheck`\n- `allow-self-test-set-baseline-lock`\n- `allow-self-test-set-compliance-baseline`\n- `allow-self-test-delete`\n- `allow-self-test-diff`\n- `allow-self-test-storage`\n- `allow-self-test-backup-export`\n- `allow-self-test-backup-import`\n- `allow-self-test-import-cts-device-info`\n- `allow-self-test-review-plan`\n- `allow-self-test-review-status`\n- `allow-self-test-review-save`\n- `allow-self-test-export-file`"
         }
       ]
     }

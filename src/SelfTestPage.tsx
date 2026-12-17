@@ -41,6 +41,7 @@ import {
   type ContextAction,
 } from "./components/context-menu";
 import { SelfTestWorkspace } from "./components/self-test/workspace";
+import { PreflightPanel } from "./components/self-test/preflight-panel";
 import { CollectionDialog } from "./components/self-test/collection-dialog";
 import {
   ChecksPanel,
@@ -115,7 +116,14 @@ import { patchCountdown } from "./selftest/date";
 import { useRecordBrowser } from "./hooks/useRecordBrowser";
 
 type DetailTab =
-  "gms" | "drm" | "hardware" | "packages" | "features" | "launcher" | "diff";
+  | "preflight"
+  | "gms"
+  | "drm"
+  | "hardware"
+  | "packages"
+  | "features"
+  | "launcher"
+  | "diff";
 
 const VALID_TABS = new Set<DetailTab>([
   "gms",
@@ -270,14 +278,21 @@ export function SelfTestPage({
   const renameTimerRef = useRef<number | undefined>(undefined);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SelfTestRecord | null>(null);
-  const [detailTab, setDetailTab] = useState<DetailTab>(() =>
+  const [requestedTab, setDetailTab] = useState<DetailTab>(() =>
     VALID_TABS.has(lastDetailTab as DetailTab)
       ? (lastDetailTab as DetailTab)
       : "gms",
   );
+  const detailTab =
+    (requestedTab === "preflight" && !detail?.preflight) ||
+    (detail?.preflight &&
+      (requestedTab === "launcher" || requestedTab === "drm")) ||
+    (requestedTab === "hardware" && !detail?.hardware)
+      ? "gms"
+      : requestedTab;
   const selectDetailTab = (next: DetailTab) => {
     setDetailTab(next);
-    onPreferencesChange?.({ lastDetailTab: next });
+    if (next !== "preflight") onPreferencesChange?.({ lastDetailTab: next });
   };
   const togglePin = (id: string) => {
     const next = pinnedIds.includes(id)
@@ -452,7 +467,7 @@ export function SelfTestPage({
       setListFilter("");
       applyDetail(record);
       setSelectedId(record.id);
-      selectDetailTab("gms");
+      selectDetailTab(record.preflight ? "preflight" : "gms");
       const list = await refreshList(record.id);
       const smart = pickSmartBaseline(record, list);
       toast.success(t("selftest.captureSaved"), {
@@ -1204,6 +1219,10 @@ export function SelfTestPage({
     if (!resolved) return;
     const nonce = ++jumpNonceRef.current;
     const { target } = resolved;
+    if (target.kind === "preflight") {
+      selectDetailTab("preflight");
+      return;
+    }
     if (target.kind === "review") {
       setReviewOpen(true);
       return;
@@ -1360,6 +1379,21 @@ export function SelfTestPage({
 
   const visibleTabs: ScrollableTabItem<DetailTab>[] = detail
     ? [
+        ...(detail.preflight
+          ? [
+              {
+                id: "preflight",
+                label: t("selftest.pf.tab", {
+                  total: detail.preflight.deliverables.length,
+                }),
+                tabId: "selftest-tab-preflight",
+                panelId: "selftest-panel-preflight",
+                dot: detail.preflight.checks.some((c) => c.level === "error")
+                  ? "error"
+                  : undefined,
+              } satisfies ScrollableTabItem<DetailTab>,
+            ]
+          : []),
         {
           id: "gms",
           label: t("selftest.tab.gms"),
@@ -1371,12 +1405,16 @@ export function SelfTestPage({
               ? ("warn" as const)
               : undefined,
         },
-        {
-          id: "drm",
-          label: t("selftest.tab.drm"),
-          tabId: "selftest-tab-drm",
-          panelId: "selftest-panel-drm",
-        },
+        ...(detail.preflight
+          ? []
+          : [
+              {
+                id: "drm",
+                label: t("selftest.tab.drm"),
+                tabId: "selftest-tab-drm",
+                panelId: "selftest-panel-drm",
+              } satisfies ScrollableTabItem<DetailTab>,
+            ]),
         ...(detail.hardware
           ? [
               {
@@ -1403,15 +1441,19 @@ export function SelfTestPage({
           tabId: "selftest-tab-features",
           panelId: "selftest-panel-features",
         },
-        {
-          id: "launcher",
-          icon: <LayoutGrid size={13} aria-hidden="true" />,
-          label: t("selftest.tab.launcher", {
-            count: activeLauncherLayout?.items.length ?? 0,
-          }),
-          tabId: "selftest-tab-launcher",
-          panelId: "selftest-panel-launcher",
-        },
+        ...(detail.preflight
+          ? []
+          : [
+              {
+                id: "launcher",
+                icon: <LayoutGrid size={13} aria-hidden="true" />,
+                label: t("selftest.tab.launcher", {
+                  count: activeLauncherLayout?.items.length ?? 0,
+                }),
+                tabId: "selftest-tab-launcher",
+                panelId: "selftest-panel-launcher",
+              } satisfies ScrollableTabItem<DetailTab>,
+            ]),
         ...(records.length > 1
           ? [
               {
@@ -1660,6 +1702,9 @@ export function SelfTestPage({
             scrollKey={detail.id}
           />
 
+          {detailTab === "preflight" && detail.preflight ? (
+            <PreflightPanel evidence={detail.preflight} />
+          ) : null}
           {detailTab === "gms" ? (
             <>
               <KeyValueList
@@ -2026,6 +2071,7 @@ export function SelfTestPage({
               </Button>
             ) : null}
             <CollectionDialog
+              records={records}
               collection={collection}
               finalFocus={collectionFinalFocus}
             />

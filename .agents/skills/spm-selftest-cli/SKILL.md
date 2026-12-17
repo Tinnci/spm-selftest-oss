@@ -24,7 +24,7 @@ npm run cli:build
 ## Agent Safety & Execution Rules
 
 1. **Always pass `--json`** so output and argument errors are structured (`stderr` receives JSON errors and NDJSON flash progress events with optional `bytesPerSec` and `etaSeconds` during staging/extraction; `stdout` remains clean final JSON).
-2. **Always run `doctor --json` first** to confirm `adb` availability (`exit 0`, no `error`) and connected device serials.
+2. **For device operations, run `doctor --json` first** to confirm `adb` availability (`exit 0`, no `error`) and connected device serials.
 3. **Always run `flash "<PATH>" --dry-run --json` before flashing** to inspect `engine_available`, `candidates`, `targets`, `mode_plan`, `storageSummary`, and `v6RebootAction`.
 4. **Never pass `--yes` to `flash` without explicit user authorization for that specific firmware and target device.** Always pass an explicit `--serial`, `--fastboot-serial`, or `--port`.
 5. **Never pass `--force` to `export`** unless the user explicitly asks to bypass the SPM review gate.
@@ -43,6 +43,15 @@ npm run cli:build
 spm-selftest-cli doctor --json
 spm-selftest-cli capabilities --json
 ```
+
+### Offline release preflight
+
+```bash
+spm-selftest-cli preflight "<directory-or-target_files.zip>" --type smr --json
+spm-selftest-cli preflight "<directory>" --target-file "<exact-zip-name>" --baseline "<record-id>" --save --json
+```
+
+Preflight works without ADB. A directory checks release deliverables, while a single ZIP checks its own contents. The default type is SMR. Use `--save` to persist the record. Preview is the default. The JSON response contains `saved`, `record.checks` and `record.preflight`. Exit code 4 indicates blocking checks even when the report was saved. Exit code 5 with `multiple_target_files` requires an explicit archive name from the reported list. Supply `--baseline __none__` to disable automatic matching.
 
 ### 2. Safe Direct Flash
 

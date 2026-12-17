@@ -1,7 +1,11 @@
 import { useRef } from "react";
 import { Check, Circle, Play, Plus } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { SelfTestCollectStep, TestType } from "@/api/self_test";
+import type {
+  SelfTestCollectStep,
+  SelfTestSummary,
+  TestType,
+} from "@/api/self_test";
 import { AdbEnableGuide } from "@/components/adb-enable-guide";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -22,6 +26,7 @@ import { formatElapsedDuration } from "@/selftest/flash-i18n";
 import { DeviceBar } from "./device-bar";
 import { Field } from "./field";
 
+const OFFLINE_STEPS: SelfTestCollectStep[] = ["scan", "metadata", "verify"];
 const COLLECT_STEPS: SelfTestCollectStep[] = [
   "properties",
   "packages",
@@ -33,8 +38,10 @@ const COLLECT_STEPS: SelfTestCollectStep[] = [
 
 export function CollectionDialog({
   collection,
+  records = [],
   finalFocus,
 }: {
+  records?: SelfTestSummary[];
   finalFocus: () => HTMLElement | true;
   collection: ReturnType<typeof useSelfTestCollection>;
 }) {
@@ -43,6 +50,18 @@ export function CollectionDialog({
   const device = useRef<HTMLSelectElement>(null);
   const {
     adb,
+    offline,
+    switchMode,
+    path,
+    changePath,
+    pick,
+    picking,
+    targets,
+    targetFile,
+    setTargetFile,
+    baselineId,
+    setBaselineId,
+    cancelPreflight,
     draft,
     setDraft,
     ready,
@@ -187,46 +206,130 @@ export function CollectionDialog({
           </DialogTitle>
         </DialogHeader>
         <div className="selftest-collect-body">
-          <fieldset className="selftest-collect-fields" disabled={collecting}>
-            <DeviceBar
-              env={env}
-              scanning={scanning}
-              adbBusy={adbBusy}
-              onScan={() => void scanEnv()}
-              onConfigured={() => {
-                setAdbPath("");
-                void scanEnv("");
-              }}
-              onRestart={() => void restartAdb()}
-            />
-            <div className="selftest-collector selftest-collector-primary">
-              <Field
-                className="selftest-field-device"
-                label={t("selftest.deviceLabel")}
-              >
-                <select
-                  className="cal-model-select"
-                  ref={device}
-                  value={serial}
-                  onChange={(e) => setSerial(e.target.value)}
+          <fieldset
+            className="selftest-collect-fields"
+            disabled={collecting || picking}
+          >
+            <div className="flex gap-1 rounded-lg border bg-muted/40 p-1">
+              {[false, true].map((mode) => (
+                <Button
+                  key={String(mode)}
+                  size="sm"
+                  className="flex-1"
+                  variant={offline === mode ? "default" : "outline"}
+                  aria-pressed={offline === mode}
+                  onClick={() => switchMode(mode)}
                 >
-                  {!env?.devices.length ? (
-                    <option value="">{t("selftest.noDevices")}</option>
-                  ) : (
-                    <>
-                      {!env.devices.some((d) => d.serial === serial) ? (
-                        <option value="">{t("selftest.chooseDevice")}</option>
-                      ) : null}
-                      {env.devices.map((d) => (
-                        <option key={d.serial} value={d.serial}>
-                          {d.model ? `${d.model} (${d.serial})` : d.serial} ·{" "}
-                          {formatDeviceState(d.state)}
-                        </option>
+                  {t(mode ? "selftest.pf.mode" : "selftest.pf.adb")}
+                </Button>
+              ))}
+            </div>
+            {offline ? (
+              <div className="grid gap-2">
+                <Field label={t("selftest.pf.path")}>
+                  <Input
+                    aria-label={t("selftest.pf.path")}
+                    value={path}
+                    onChange={(e) => changePath(e.target.value)}
+                    placeholder={t("selftest.pf.placeholder")}
+                  />
+                </Field>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void pick(true)}
+                  >
+                    {t("selftest.pf.folder")}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void pick(false)}
+                  >
+                    {t("selftest.pf.file")}
+                  </Button>
+                </div>
+                {targets.length > 0 ? (
+                  <Field label="Target files">
+                    <select
+                      className="cal-model-select"
+                      aria-label="Target files"
+                      value={targetFile}
+                      onChange={(e) => setTargetFile(e.target.value)}
+                    >
+                      <option value="">—</option>
+                      {targets.map((name) => (
+                        <option key={name}>{name}</option>
                       ))}
-                    </>
-                  )}
-                </select>
-              </Field>
+                    </select>
+                  </Field>
+                ) : null}
+              </div>
+            ) : (
+              <DeviceBar
+                env={env}
+                scanning={scanning}
+                adbBusy={adbBusy}
+                onScan={() => void scanEnv()}
+                onConfigured={() => {
+                  setAdbPath("");
+                  void scanEnv("");
+                }}
+                onRestart={() => void restartAdb()}
+              />
+            )}
+            <div className="selftest-collector selftest-collector-primary">
+              {offline ? (
+                <Field
+                  className="selftest-field-device"
+                  label={t("selftest.pf.baseline")}
+                >
+                  <select
+                    className="cal-model-select"
+                    aria-label={t("selftest.pf.baseline")}
+                    value={baselineId}
+                    onChange={(e) => setBaselineId(e.target.value)}
+                  >
+                    <option value="">{t("selftest.pf.auto")}</option>
+                    <option value="__none__">{t("selftest.pf.none")}</option>
+                    {records.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.is_preflight ? "ZIP" : "ADB/CTS"} ·{" "}
+                        {r.name || r.build}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              ) : (
+                <Field
+                  className="selftest-field-device"
+                  label={t("selftest.deviceLabel")}
+                >
+                  <select
+                    className="cal-model-select"
+                    ref={device}
+                    value={serial}
+                    onChange={(e) => setSerial(e.target.value)}
+                  >
+                    {!env?.devices.length ? (
+                      <option value="">{t("selftest.noDevices")}</option>
+                    ) : (
+                      <>
+                        {!env.devices.some((d) => d.serial === serial) ? (
+                          <option value="">{t("selftest.chooseDevice")}</option>
+                        ) : null}
+                        {env.devices.map((d) => (
+                          <option key={d.serial} value={d.serial}>
+                            {d.model ? `${d.model} (${d.serial})` : d.serial} ·{" "}
+                            {formatDeviceState(d.state)}
+                          </option>
+                        ))}
+                      </>
+                    )}
+                  </select>
+                </Field>
+              )}
               <Field
                 className="selftest-field-type"
                 label={t("selftest.testType")}
@@ -282,16 +385,18 @@ export function CollectionDialog({
                   }
                 />
               </Field>
-              <Field
-                className="selftest-field-adb"
-                label={t("selftest.adbPathLabel")}
-              >
-                <Input
-                  value={adbPath}
-                  placeholder={t("selftest.adbPath")}
-                  onChange={(e) => setAdbPath(e.target.value)}
-                />
-              </Field>
+              {!offline && (
+                <Field
+                  className="selftest-field-adb"
+                  label={t("selftest.adbPathLabel")}
+                >
+                  <Input
+                    value={adbPath}
+                    placeholder={t("selftest.adbPath")}
+                    onChange={(e) => setAdbPath(e.target.value)}
+                  />
+                </Field>
+              )}
               <Field className="selftest-field-note" label={t("selftest.note")}>
                 <Input
                   value={draft.note}
@@ -300,7 +405,7 @@ export function CollectionDialog({
                 />
               </Field>
             </div>
-            {deviceHint ? (
+            {!offline && deviceHint ? (
               <div className="selftest-device-hint" role="status">
                 <span>{deviceHint}</span>
                 <Button
@@ -316,7 +421,7 @@ export function CollectionDialog({
                 </Button>
               </div>
             ) : null}
-            {hasUnauthorized ? (
+            {offline ? null : hasUnauthorized ? (
               <AdbEnableGuide mode="unauthorized" watching />
             ) : noDevices ? (
               <AdbEnableGuide mode="enable" collapsible />
@@ -356,51 +461,53 @@ export function CollectionDialog({
                 noBackwardTransition
               />
               <ol className="grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-3">
-                {COLLECT_STEPS.map((stepId, idx) => {
-                  const stepNum = idx + 1;
-                  const curIndex = collectProgress?.stepIndex ?? 1;
-                  const isDone =
-                    collectProgress?.step === "done" || curIndex > stepNum;
-                  const isActive =
-                    collectProgress?.step !== "done" && curIndex === stepNum;
-                  const detail = stepDetails[stepId];
-                  return (
-                    <li
-                      key={stepId}
-                      className={
-                        isActive
-                          ? "flex min-w-0 items-center gap-1.5 rounded border border-primary/40 bg-primary/8 px-2 py-1 font-medium text-foreground"
-                          : isDone
-                            ? "flex min-w-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-foreground"
-                            : "flex min-w-0 items-center gap-1.5 rounded border border-transparent px-2 py-1 text-muted-foreground"
-                      }
-                    >
-                      {isDone ? (
-                        <Check
-                          size={11}
-                          className="shrink-0 text-emerald-600 dark:text-emerald-400"
-                          aria-hidden="true"
-                        />
-                      ) : isActive ? (
-                        <Spinner />
-                      ) : (
-                        <Circle
-                          size={7}
-                          className="shrink-0 opacity-45"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <span className="truncate">
-                        {t(`selftest.collectStep.${stepId}`)}
-                      </span>
-                      {isDone && detail ? (
-                        <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">
-                          {detail}
+                {(offline ? OFFLINE_STEPS : COLLECT_STEPS).map(
+                  (stepId, idx) => {
+                    const stepNum = idx + 1;
+                    const curIndex = collectProgress?.stepIndex ?? 1;
+                    const isDone =
+                      collectProgress?.step === "done" || curIndex > stepNum;
+                    const isActive =
+                      collectProgress?.step !== "done" && curIndex === stepNum;
+                    const detail = stepDetails[stepId];
+                    return (
+                      <li
+                        key={stepId}
+                        className={
+                          isActive
+                            ? "flex min-w-0 items-center gap-1.5 rounded border border-primary/40 bg-primary/8 px-2 py-1 font-medium text-foreground"
+                            : isDone
+                              ? "flex min-w-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-foreground"
+                              : "flex min-w-0 items-center gap-1.5 rounded border border-transparent px-2 py-1 text-muted-foreground"
+                        }
+                      >
+                        {isDone ? (
+                          <Check
+                            size={11}
+                            className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                            aria-hidden="true"
+                          />
+                        ) : isActive ? (
+                          <Spinner />
+                        ) : (
+                          <Circle
+                            size={7}
+                            className="shrink-0 opacity-45"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="truncate">
+                          {t(`selftest.collectStep.${stepId}`)}
                         </span>
-                      ) : null}
-                    </li>
-                  );
-                })}
+                        {isDone && detail ? (
+                          <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">
+                            {detail}
+                          </span>
+                        ) : null}
+                      </li>
+                    );
+                  },
+                )}
               </ol>
             </div>
           ) : null}
@@ -414,18 +521,28 @@ export function CollectionDialog({
         <DialogFooter className="selftest-collect-footer">
           <Button
             variant="outline"
-            disabled={collecting}
-            onClick={() => onOpenChange(false)}
+            disabled={(collecting && !offline) || picking}
+            onClick={() =>
+              collecting ? void cancelPreflight() : onOpenChange(false)
+            }
           >
             {t("selftest.cancel")}
           </Button>
           <Button
             disabled={!ready || busy || blocked}
-            title={!ready ? t("selftest.runNeedsDevice") : undefined}
+            title={
+              !ready && !offline ? t("selftest.runNeedsDevice") : undefined
+            }
             onClick={() => void run()}
           >
             {collecting ? <Spinner /> : <Play aria-hidden="true" />}
-            {t(collecting ? "selftest.running" : "selftest.run")}
+            {t(
+              collecting
+                ? "selftest.running"
+                : offline
+                  ? "selftest.pf.run"
+                  : "selftest.run",
+            )}
           </Button>
         </DialogFooter>
       </DialogContent>

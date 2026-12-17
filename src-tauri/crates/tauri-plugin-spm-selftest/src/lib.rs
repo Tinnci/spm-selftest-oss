@@ -23,6 +23,7 @@ pub type OpHook = Arc<dyn Fn(OpEvent) + Send + Sync>;
 
 #[derive(Default)]
 pub struct PluginState {
+    pub(crate) preflight: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub on_op: Option<OpHook>,
 }
 
@@ -97,6 +98,9 @@ impl Builder {
                 commands::self_test_adb_restart,
                 commands::self_test_wait_device,
                 commands::self_test_run,
+                commands::self_test_preflight,
+                commands::self_test_pick_release,
+                commands::self_test_cancel_preflight,
                 commands::self_test_launcher_layout,
                 commands::self_test_overlay_lookup,
                 commands::self_test_list,
@@ -125,7 +129,10 @@ impl Builder {
                 if adb_watcher {
                     adb_watcher::start(app.clone());
                 }
-                app.manage(PluginState { on_op });
+                app.manage(PluginState {
+                    on_op,
+                    preflight: Default::default(),
+                });
                 Ok(())
             })
             .build()

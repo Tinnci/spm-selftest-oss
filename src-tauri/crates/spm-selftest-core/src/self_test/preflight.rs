@@ -1,0 +1,1136 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
+
+use regex::Regex;
+use sha2::{Digest, Sha256};
+use zip::ZipArchive;
+
+use super::*;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReleaseDeliverable {
+    pub role: String,
+    pub status: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zip_entries: Option<usize>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PreflightEvidence {
+    pub source_path: String,
+    pub source_kind: String,
+    pub platform_hint: String,
+    pub deliverables: Vec<ReleaseDeliverable>,
+    pub checks: Vec<SelfTestCheck>,
+    pub metadata_ready: bool,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreflightInput {
+    pub path: String,
+    pub target_file: Option<String>,
+    pub note: Option<String>,
+    pub name: Option<String>,
+    pub test_type: Option<String>,
+    pub model_code: Option<String>,
+    pub ota_version: Option<String>,
+    pub patch_reference: Option<String>,
+    pub patch_valid_days: Option<u32>,
+    pub baseline_id: Option<String>,
+}
+
+pub fn self_test_preflight_release(
+    input: PreflightInput,
+    progress: impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<SelfTestRecord, SelfTestError> {
+    let PreflightInput {
+        path,
+        target_file,
+        note,
+        name,
+        test_type,
+        model_code,
+        ota_version,
+        patch_reference,
+        patch_valid_days,
+        baseline_id,
+    } = input;
+    progress(1)?;
+    let normalized = normalize_input_path(&path);
+    if normalized.is_empty() {
+        return Err(SelfTestError::with_message(
+            "invalid_path",
+            "Release path is empty",
+        ));
+    }
+    let root = PathBuf::from(&normalized);
+    if !root.exists() {
+        return Err(SelfTestError::with_message(
+            "path_not_found",
+            format!("Path does not exist: {normalized}"),
+        ));
+    }
+
+    let mut deliverables = Vec::new();
+    let mut preflight_checks = Vec::new();
+    let (source_kind, target_files_path, dir_files) = if root.is_file() {
+        let size = fs::metadata(&root).map(|m| m.len()).unwrap_or(0);
+        let file_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("target_files.zip")
+            .to_owned();
+        let entries = inspect_zip_central_dir(&root);
+        let (status, detail, zip_entries) = match entries {
+            Ok(count) if size > 0 && count > 0 => {
+                ("ok".to_owned(), format!("{count} entries"), Some(count))
+            }
+            Ok(_) => ("corrupt".to_owned(), "empty archive".to_owned(), None),
+            Err(err) => ("corrupt".to_owned(), err, None),
+        };
+        if status == "corrupt" {
+            preflight_checks.push(preflight_check(
+                "error",
+                "preflight_archive_corrupt",
+                [("file", file_name.clone()), ("detail", detail.clone())],
+            ));
+        }
+        deliverables.push(ReleaseDeliverable {
+            role: "target_files".to_owned(),
+            status,
+            file_name,
+            size_bytes: size,
+            zip_entries,
+            detail,
+        });
+        (
+            "target_files_zip".to_owned(),
+            Some(root.clone()),
+            Vec::new(),
+        )
+    } else if root.is_dir() {
+        let mut files = collect_release_dir_files(&root, &progress)?;
+        let candidates: Vec<_> = files
+            .iter()
+            .filter(|p| classify_file_role(p) == Some("target_files"))
+            .cloned()
+            .collect();
+        let tf = if let Some(selection) = target_file {
+            Some(
+                candidates
+                    .iter()
+                    .find(|p| p.file_name().and_then(|v| v.to_str()) == Some(selection.as_str()))
+                    .cloned()
+                    .ok_or_else(|| SelfTestError::new("invalid_target_file"))?,
+            )
+        } else if candidates.len() > 1 {
+            let names: Vec<_> = candidates
+                .iter()
+                .filter_map(|p| p.file_name()?.to_str())
+                .collect();
+            return Err(SelfTestError::with_message(
+                "multiple_target_files",
+                serde_json::to_string(&names).unwrap_or_default(),
+            ));
+        } else {
+            candidates.into_iter().next()
+        };
+        files.retain(|p| classify_file_role(p) != Some("target_files") || Some(p) == tf.as_ref());
+        ("directory".to_owned(), tf, files)
+    } else {
+        return Err(SelfTestError::with_message(
+            "invalid_path",
+            format!("Unsupported path type: {normalized}"),
+        ));
+    };
+
+    let mut prop_map = BTreeMap::new();
+    let mut kernel_release: Option<String> = None;
+    let mut vintf_level: Option<String> = None;
+    let mut features = Vec::new();
+    let mut packages = Vec::new();
+    let mut apex_count = 0usize;
+
+    progress(2)?;
+    if let Some(tf_path) = &target_files_path {
+        match extract_target_files_metadata(tf_path, &progress) {
+            Ok(extracted) => {
+                prop_map = extracted.props;
+                kernel_release = extracted.kernel_release;
+                vintf_level = extracted.vintf_level;
+                features = extracted.features;
+                packages = extracted.packages;
+                apex_count = extracted.apex_count;
+                if prop_map.is_empty() {
+                    preflight_checks.push(preflight_check("error", "preflight_no_properties", []));
+                } else if kernel_release.is_none() {
+                    preflight_checks.push(preflight_check("warn", "preflight_kernel_unknown", []));
+                }
+            }
+            Err(e) if e.code == "cancelled" || e.code == "preflight_timeout" => return Err(e),
+            Err(e) => {
+                if preflight_checks.is_empty() {
+                    preflight_checks.push(preflight_check(
+                        "error",
+                        "preflight_archive_corrupt",
+                        [
+                            (
+                                "file",
+                                tf_path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            ),
+                            ("detail", e.message.unwrap_or(e.code)),
+                        ],
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut fields = extract_key_fields(&prop_map);
+    let mut cdd_props = extract_cdd_props(&prop_map);
+    if let Some(kernel) = &kernel_release {
+        fields.insert("kernel".to_owned(), kernel.clone());
+        cdd_props.insert("cdd.kernel.release".to_owned(), kernel.clone());
+    }
+    if let Some(level) = &vintf_level {
+        fields.insert("vintf_fcm".to_owned(), level.clone());
+        cdd_props.insert("cdd.vintf.target_fcm_level".to_owned(), level.clone());
+    }
+    if apex_count > 0 {
+        cdd_props.insert("cdd.apex.count".to_owned(), apex_count.to_string());
+    }
+
+    progress(3)?;
+    let platform_hint = detect_platform_hint(&dir_files, &fields, &prop_map);
+
+    if source_kind == "directory" {
+        evaluate_directory_deliverables(
+            &dir_files,
+            &platform_hint,
+            &prop_map,
+            &mut deliverables,
+            &mut preflight_checks,
+            &progress,
+        )?;
+    }
+
+    let build_date_utc = prop_map
+        .get("ro.build.date.utc")
+        .and_then(|value| value.trim().parse::<i64>().ok());
+    let now = chrono::Local::now();
+    let id = now.format("%Y%m%d-%H%M%S-%3f").to_string();
+    let collected_at = now.to_rfc3339();
+    let label = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("release")
+        .to_owned();
+    for item in &mut deliverables {
+        if item.role == "target_files"
+            && let Some(error) = preflight_checks.iter().find(|c| {
+                c.code == "preflight_archive_corrupt"
+                    && c.params.get("file") == Some(&item.file_name)
+            })
+        {
+            item.status = "corrupt".into();
+            item.detail = error.params.get("detail").cloned().unwrap_or_default();
+        }
+    }
+    let evidence = PreflightEvidence {
+        source_path: normalized,
+        source_kind,
+        platform_hint,
+        deliverables,
+        checks: preflight_checks,
+        metadata_ready: !prop_map.is_empty(),
+    };
+    let mut record = SelfTestRecord {
+        id: id.clone(),
+        collected_at,
+        name: String::new(),
+        serial: format!("offline:{label}"),
+        adb_path: String::new(),
+        adb_version: "offline-preflight".to_owned(),
+        note: note.unwrap_or_default().trim().into(),
+        test_type: normalize_test_type(&test_type.unwrap_or_else(|| "SMR".to_owned())),
+        tags: vec!["preflight".into()],
+        model_code: model_code.unwrap_or_default().trim().to_owned(),
+        ota_version: ota_version.unwrap_or_default().trim().to_uppercase(),
+        verdict: default_verdict(),
+        baseline_id: baseline_id.unwrap_or_default(),
+        locked_baseline: false,
+        evaluation_mode: String::new(),
+        build_date_utc,
+        patch_reference: patch_reference
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| now.format("%Y-%m-%d").to_string()),
+        patch_valid_days: patch_valid_days
+            .filter(|days| *days > 0)
+            .unwrap_or(crate::checks::DEFAULT_PATCH_VALID_DAYS),
+        checks: Vec::new(),
+        fields,
+        cdd_props,
+        drm_facts: Vec::new(),
+        drm_sections: Vec::new(),
+        packages,
+        features,
+        launcher_layout: None,
+        preflight: Some(evidence),
+        hardware: None,
+        review: ReviewLedger::default(),
+        artifacts: Artifacts::default(),
+    };
+
+    let index = read_hydrated_index()?;
+    if !record.baseline_id.is_empty()
+        && record.baseline_id != "__none__"
+        && !index.iter().any(|item| item.id == record.baseline_id)
+    {
+        return Err(SelfTestError::new("record_not_found"));
+    }
+    recompute_checks(&mut record, &index);
+    let wanted = name
+        .map(|value| sanitize_name(&value))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default_name(&record));
+    record.name = unique_name(&index, &wanted, &record.id);
+    progress(0)?;
+    Ok(record)
+}
+
+pub fn save_preflight(record: &mut SelfTestRecord) -> Result<(), SelfTestError> {
+    let mut index = read_index()?;
+    record.name = unique_name(&index, &record.name, &record.id);
+    save_record_internal(record)?;
+    index.insert(0, summary_of(record));
+    write_index(&index)
+}
+
+fn preflight_check(
+    level: &str,
+    code: &str,
+    params: impl IntoIterator<Item = (&'static str, String)>,
+) -> SelfTestCheck {
+    SelfTestCheck {
+        level: level.to_owned(),
+        code: code.to_owned(),
+        params: params.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+    }
+}
+
+fn normalize_input_path(raw: &str) -> String {
+    raw.trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_owned()
+}
+
+fn collect_release_dir_files(
+    dir: &Path,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<Vec<PathBuf>, SelfTestError> {
+    let mut files = Vec::new();
+    let entries = fs::read_dir(dir).map_err(|err| {
+        SelfTestError::with_message("read_dir_failed", format!("{}: {err}", dir.display()))
+    })?;
+    for entry in entries {
+        progress(0)?;
+        let entry =
+            entry.map_err(|e| SelfTestError::with_message("read_dir_failed", e.to_string()))?;
+        let p = entry.path();
+        if p.is_file() {
+            files.push(p);
+        } else if p.is_dir()
+            && let Ok(sub) = fs::read_dir(&p)
+        {
+            for sub_entry in sub.flatten() {
+                progress(0)?;
+                let sp = sub_entry.path();
+                if sp.is_file()
+                    && let Some(role) = classify_file_role(&sp)
+                    && matches!(role, "vendor_boot_debug" | "vendor_boot")
+                {
+                    files.push(sp);
+                }
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn classify_file_role(path: &Path) -> Option<&'static str> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if name == "vendor_boot-debug.img" || name == "vendor_boot_debug.img" {
+        return Some("vendor_boot_debug");
+    }
+    if name == "vendor_boot.img" {
+        return Some("vendor_boot");
+    }
+    if name.ends_with(".zip") {
+        if name.contains("target_files") {
+            return Some("target_files");
+        }
+        if name.contains("symbols") {
+            return Some("symbols");
+        }
+        if name.starts_with("vmlinux") || name.contains("_vmlinux") || name.contains("-vmlinux") {
+            return Some("vmlinux");
+        }
+        if name == "ota.zip"
+            || name.contains("-ota-")
+            || name.contains("_ota_")
+            || name.contains("_ota.")
+            || name.contains("-ota.")
+        {
+            return Some("ota_package");
+        }
+        if name == "user.zip"
+            || name.contains("_user")
+            || name.contains("-user")
+            || name.contains("user_")
+        {
+            return Some("user_package");
+        }
+    }
+    if name.ends_with(".pac") {
+        return Some("user_package");
+    }
+    None
+}
+
+fn inspect_zip_central_dir(path: &Path) -> Result<usize, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
+    Ok(archive.len())
+}
+
+fn detect_platform_hint(
+    files: &[PathBuf],
+    fields: &BTreeMap<String, String>,
+    props: &BTreeMap<String, String>,
+) -> String {
+    let soc = fields
+        .get("soc_vendor")
+        .map(String::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if soc.contains("qualcomm") || soc.contains("qcom") {
+        return "qualcomm".into();
+    }
+    if soc.contains("unisoc") || soc.contains("sprd") {
+        return "unisoc".to_owned();
+    }
+    if soc.contains("mediatek") || soc.contains("mtk") {
+        return "mtk".to_owned();
+    }
+    let board = props
+        .get("ro.board.platform")
+        .map(String::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if board.starts_with("ums") || board.starts_with("ud") || board.contains("sprd") {
+        return "unisoc".to_owned();
+    }
+    if board.starts_with("mt") {
+        return "mtk".to_owned();
+    }
+    for p in files {
+        let lower = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if lower.ends_with(".pac") || lower.starts_with("ums") || lower.contains("unisoc") {
+            return "unisoc".to_owned();
+        }
+        if lower.contains("scatter") {
+            return "mtk".to_owned();
+        }
+    }
+    "unknown".to_owned()
+}
+
+fn evaluate_directory_deliverables(
+    files: &[PathBuf],
+    platform_hint: &str,
+    prop_map: &BTreeMap<String, String>,
+    deliverables: &mut Vec<ReleaseDeliverable>,
+    checks: &mut Vec<SelfTestCheck>,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<(), SelfTestError> {
+    let mut by_role: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
+    for p in files {
+        if let Some(role) = classify_file_role(p) {
+            if by_role.contains_key(role) {
+                checks.push(preflight_check(
+                    "error",
+                    "preflight_duplicate_role",
+                    [("role", role.into())],
+                ));
+            }
+            by_role.entry(role).or_insert_with(|| p.clone());
+        }
+    }
+
+    let required_roles: Vec<&'static str> = if platform_hint == "unisoc" {
+        vec![
+            "user_package",
+            "target_files",
+            "symbols",
+            "ota_package",
+            "vmlinux",
+            "vendor_boot_debug",
+        ]
+    } else {
+        vec!["user_package", "target_files", "symbols"]
+    };
+
+    let all_roles = [
+        "user_package",
+        "target_files",
+        "symbols",
+        "ota_package",
+        "vmlinux",
+        "vendor_boot_debug",
+        "vendor_boot",
+    ];
+
+    let mut date_tokens: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for role in all_roles {
+        progress(0)?;
+        let is_required = required_roles.contains(&role);
+        if let Some(path) = by_role.get(role) {
+            let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_owned();
+            let is_zip = file_name.to_ascii_lowercase().ends_with(".zip");
+            let (status, detail, zip_entries) = if size == 0 {
+                ("corrupt".to_owned(), "0 bytes".to_owned(), None)
+            } else if is_zip {
+                match inspect_zip_central_dir(path) {
+                    Ok(0) => ("corrupt".into(), "empty archive".into(), Some(0)),
+                    Ok(count) => ("ok".to_owned(), format!("{count} entries"), Some(count)),
+                    Err(err) => ("corrupt".to_owned(), err, None),
+                }
+            } else {
+                ("ok".to_owned(), format!("{size} bytes"), None)
+            };
+            if status == "corrupt"
+                && !checks.iter().any(|c| {
+                    c.code == "preflight_archive_corrupt"
+                        && c.params.get("file") == Some(&file_name)
+                })
+            {
+                checks.push(preflight_check(
+                    "error",
+                    "preflight_archive_corrupt",
+                    [("file", file_name.clone()), ("detail", detail.clone())],
+                ));
+            }
+            if matches!(
+                role,
+                "user_package" | "target_files" | "symbols" | "vmlinux" | "ota_package"
+            ) && let Some(token) = extract_date_stamp(&file_name)
+            {
+                date_tokens
+                    .entry(token)
+                    .or_default()
+                    .push(file_name.clone());
+            }
+            deliverables.push(ReleaseDeliverable {
+                role: role.to_owned(),
+                status,
+                file_name,
+                size_bytes: size,
+                zip_entries,
+                detail,
+            });
+        } else if is_required {
+            checks.push(preflight_check(
+                "error",
+                "preflight_deliverable_missing",
+                [("role", role.to_owned())],
+            ));
+            deliverables.push(ReleaseDeliverable {
+                role: role.to_owned(),
+                status: "missing".to_owned(),
+                file_name: String::new(),
+                size_bytes: 0,
+                zip_entries: None,
+                detail: "missing".to_owned(),
+            });
+        }
+    }
+
+    if date_tokens.len() > 1 {
+        let summary = date_tokens
+            .iter()
+            .map(|(tok, names)| format!("{tok}: {}", names.join(", ")))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        checks.push(preflight_check(
+            "warn",
+            "preflight_version_mismatch",
+            [("detail", summary)],
+        ));
+    }
+
+    if let (Some(dbg_path), Some(rel_path)) =
+        (by_role.get("vendor_boot_debug"), by_role.get("vendor_boot"))
+    {
+        let hashes = (
+            sha256_file(dbg_path, progress)?,
+            sha256_file(rel_path, progress)?,
+        );
+        if let (Some(h_dbg), Some(h_rel)) = hashes {
+            if h_dbg == h_rel {
+                checks.push(preflight_check(
+                    "error",
+                    "preflight_vendor_boot_debug_identical",
+                    [("sha256", h_dbg[..12].to_owned())],
+                ));
+            } else {
+                checks.push(preflight_check(
+                    "pass",
+                    "preflight_vendor_boot_debug_distinct",
+                    [],
+                ));
+            }
+        } else {
+            checks.push(preflight_check("warn", "preflight_hash_unavailable", []));
+        }
+    }
+    if by_role.contains_key("vendor_boot_debug") && !by_role.contains_key("vendor_boot") {
+        checks.push(preflight_check("warn", "preflight_hash_unavailable", []));
+    }
+    if let Some(ota_path) = by_role.get("ota_package") {
+        let meta = read_ota_metadata(ota_path).unwrap_or_default();
+        let tf_fp = prop_map
+            .get("ro.build.fingerprint")
+            .or_else(|| prop_map.get("ro.system.build.fingerprint"))
+            .map(|v| v.trim())
+            .unwrap_or("");
+        let tf_ts = prop_map
+            .get("ro.build.date.utc")
+            .map(|v| v.trim())
+            .unwrap_or("");
+        let ota_fp = meta.get("post-build").map(String::as_str).unwrap_or("");
+        let ota_ts = meta.get("post-timestamp").map(String::as_str).unwrap_or("");
+        let fp_mismatch = !tf_fp.is_empty() && !ota_fp.is_empty() && tf_fp != ota_fp;
+        let ts_mismatch = !tf_ts.is_empty() && !ota_ts.is_empty() && tf_ts != ota_ts;
+        if fp_mismatch || ts_mismatch {
+            checks.push(preflight_check(
+                "error",
+                "preflight_ota_metadata_mismatch",
+                [
+                    ("ota_build", ota_fp.to_owned()),
+                    ("target_build", tf_fp.to_owned()),
+                    ("ota_ts", ota_ts.to_owned()),
+                    ("target_ts", tf_ts.to_owned()),
+                ],
+            ));
+        } else if [ota_fp, tf_fp, ota_ts, tf_ts].iter().all(|s| !s.is_empty()) {
+            checks.push(preflight_check(
+                "pass",
+                "preflight_ota_metadata_match",
+                [("build", tf_fp.to_owned())],
+            ));
+        } else {
+            checks.push(preflight_check("warn", "preflight_ota_incomplete", []));
+        }
+    }
+    Ok(())
+}
+
+fn extract_date_stamp(name: &str) -> Option<String> {
+    let re = Regex::new(r"(20\d{6})(?:\d{2,4})?").ok()?;
+    re.captures(name)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_owned())
+}
+
+fn sha256_file(
+    path: &Path,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<Option<String>, SelfTestError> {
+    let Ok(mut file) = File::open(path) else {
+        return Ok(None);
+    };
+
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        progress(0)?;
+        let n = match file.read(&mut buf) {
+            Ok(n) => n,
+            Err(_) => return Ok(None),
+        };
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(Some(hex))
+}
+
+fn read_ota_metadata(path: &Path) -> Result<BTreeMap<String, String>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
+    let entry = archive
+        .by_name("META-INF/com/android/metadata")
+        .map_err(|e| e.to_string())?;
+    if entry.size() > 1024 * 1024 {
+        return Err("metadata too large".into());
+    }
+    let mut text = String::new();
+    entry
+        .take(1024 * 1024)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    let mut out = BTreeMap::new();
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let k = k.trim();
+            let v = v.trim();
+            if !k.is_empty() && !v.is_empty() {
+                out.insert(k.to_owned(), v.to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
+struct ExtractedTargetFiles {
+    props: BTreeMap<String, String>,
+    kernel_release: Option<String>,
+    vintf_level: Option<String>,
+    features: Vec<String>,
+    packages: Vec<String>,
+    apex_count: usize,
+}
+
+fn extract_target_files_metadata(
+    path: &Path,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<ExtractedTargetFiles, SelfTestError> {
+    let file = File::open(path).map_err(|err| {
+        SelfTestError::with_message("archive_open_failed", format!("{}: {err}", path.display()))
+    })?;
+    let mut archive = ZipArchive::new(BufReader::new(file)).map_err(|err| {
+        SelfTestError::with_message("archive_corrupt", format!("{}: {err}", path.display()))
+    })?;
+
+    if archive.is_empty() {
+        return Err(SelfTestError::with_message(
+            "archive_corrupt",
+            "empty archive",
+        ));
+    }
+    let names: Vec<String> = archive
+        .file_names()
+        .map(|name| name.map(|v| v.into_owned()))
+        .collect::<Result<_, _>>()
+        .map_err(|err| SelfTestError::with_message("archive_corrupt", err.to_string()))?;
+
+    let prop_paths = [
+        "INIT_BOOT/RAMDISK/prop.default",
+        "INIT_BOOT/RAMDISK/system/etc/ramdisk/build.prop",
+        "BOOT/RAMDISK/prop.default",
+        "ODM/etc/build.prop",
+        "ODM/build.prop",
+        "VENDOR/build.prop",
+        "VENDOR/etc/build.prop",
+        "PRODUCT/etc/build.prop",
+        "PRODUCT/build.prop",
+        "SYSTEM_EXT/etc/build.prop",
+        "SYSTEM_EXT/build.prop",
+        "SYSTEM/etc/build.prop",
+        "SYSTEM/build.prop",
+    ];
+    let mut props = BTreeMap::new();
+    for candidate in prop_paths {
+        if let Some(exact) = find_zip_entry_ci(&names, candidate)
+            && let Some(text) = read_zip_text_limited(&mut archive, &exact, 1024 * 1024)
+        {
+            parse_build_prop_into(&text, &mut props);
+        }
+    }
+
+    for field in ["brand", "device", "manufacturer", "model", "name"] {
+        let key = format!("ro.product.{field}");
+        if !props.contains_key(&key) {
+            let order = props
+                .get("ro.product.property_source_order")
+                .map_or("product,odm,vendor,system_ext,system", String::as_str);
+            if let Some(value) = order.split(',').find_map(|part| {
+                props
+                    .get(&format!("ro.product.{}.{field}", part.trim()))
+                    .cloned()
+            }) {
+                props.insert(key, value);
+            }
+        }
+    }
+
+    let mut vintf_level = None;
+    for candidate in [
+        "VENDOR/etc/vintf/manifest.xml",
+        "ODM/etc/vintf/manifest.xml",
+    ] {
+        if let Some(exact) = find_zip_entry_ci(&names, candidate)
+            && let Some(xml) = read_zip_text_limited(&mut archive, &exact, 1024 * 1024)
+            && let Some(level) = parse_vintf_target_level(&xml)
+        {
+            vintf_level = Some(level);
+            break;
+        }
+    }
+
+    let mut kernel_release = None;
+    for candidate in ["BOOT/kernel", "IMAGES/boot.img", "PREBUILT_IMAGES/boot.img"] {
+        if let Some(exact) = find_zip_entry_ci(&names, candidate)
+            && let Some(ver) = extract_kernel_release_from_zip_entry(&mut archive, &exact)
+        {
+            kernel_release = Some(ver);
+            break;
+        }
+    }
+
+    let mut unavailable = BTreeSet::new();
+    let mut feature_set = BTreeSet::new();
+    let mut pkg_set = BTreeSet::new();
+    let mut apex_set = BTreeSet::new();
+
+    for entry_name in &names {
+        progress(0)?;
+        let lower = entry_name.to_ascii_lowercase();
+        if lower.ends_with(".xml")
+            && (lower.contains("/etc/permissions/") || lower.contains("/etc/sysconfig/"))
+            && let Some(xml) = read_zip_text_limited(&mut archive, entry_name, 512 * 1024)
+        {
+            use quick_xml::{Reader, events::Event};
+            let mut reader = Reader::from_str(&xml);
+            while let Ok(event) = reader.read_event() {
+                match event {
+                    Event::Start(node) | Event::Empty(node)
+                        if matches!(node.name().as_ref(), "feature" | "unavailable-feature") =>
+                    {
+                        if let Ok(Some(attr)) = node.try_get_attribute("name")
+                            && let Ok(name) =
+                                attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            && !name.trim().is_empty()
+                        {
+                            let set = if node.name().as_ref() == "feature" {
+                                &mut feature_set
+                            } else {
+                                &mut unavailable
+                            };
+                            set.insert(name.trim().to_owned());
+                        }
+                    }
+                    Event::Eof => break,
+                    _ => {}
+                }
+            }
+        }
+        if lower.ends_with(".apk")
+            && let Some(app_id) = extract_preloaded_apk_id(entry_name)
+        {
+            pkg_set.insert(app_id);
+        }
+        if (lower.ends_with(".apex") || lower.ends_with(".capex"))
+            && lower.contains("/apex/")
+            && let Some(fname) = entry_name.rsplit('/').next()
+        {
+            apex_set.insert(fname.to_owned());
+        }
+    }
+
+    feature_set.retain(|name| !unavailable.contains(name));
+    Ok(ExtractedTargetFiles {
+        props,
+        kernel_release,
+        vintf_level,
+        features: feature_set.into_iter().collect(),
+        packages: pkg_set.into_iter().collect(),
+        apex_count: apex_set.len(),
+    })
+}
+
+fn find_zip_entry_ci(names: &[String], target: &str) -> Option<String> {
+    names
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(target))
+        .cloned()
+}
+
+fn read_zip_text_limited(
+    archive: &mut ZipArchive<BufReader<File>>,
+    name: &str,
+    limit: usize,
+) -> Option<String> {
+    let entry = archive.by_name(name).ok()?;
+    if entry.size() > limit as u64 {
+        return None;
+    }
+    let mut buf = Vec::new();
+    entry.take(limit as u64).read_to_end(&mut buf).ok()?;
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn parse_build_prop_into(raw: &str, out: &mut BTreeMap<String, String>) {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            let val = v.trim();
+            if !key.is_empty() && !val.is_empty() {
+                out.insert(key.to_owned(), val.to_owned());
+            }
+        }
+    }
+}
+
+pub fn extract_kernel_release_from_bytes(bytes: &[u8]) -> Option<String> {
+    let needle = b"Linux version ";
+    let mut offset = 0usize;
+    while let Some(pos) = find_subsequence(&bytes[offset..], needle) {
+        let start = offset + pos + needle.len();
+        let rest = &bytes[start..];
+        let end = rest
+            .iter()
+            .position(|b| *b == b' ' || *b == b'\t' || *b == b'\n' || *b == b'\r' || *b == 0)
+            .unwrap_or(rest.len().min(128))
+            .min(128);
+        if end >= 4
+            && let Ok(candidate) = std::str::from_utf8(&rest[..end])
+            && candidate.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && candidate.contains('.')
+        {
+            return Some(candidate.to_owned());
+        }
+        offset = start;
+    }
+    None
+}
+
+fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn extract_kernel_release_from_zip_entry(
+    archive: &mut ZipArchive<BufReader<File>>,
+    name: &str,
+) -> Option<String> {
+    let entry = archive.by_name(name).ok()?;
+    let mut reader = entry.take(64 * 1024 * 1024);
+    let mut carry = Vec::new();
+    let mut chunk = vec![0u8; 512 * 1024];
+    loop {
+        let n = reader.read(&mut chunk).ok()?;
+        if n == 0 {
+            break;
+        }
+        carry.extend_from_slice(&chunk[..n]);
+        if let Some(found) = extract_kernel_release_from_bytes(&carry) {
+            return Some(found);
+        }
+        if carry.len() > 256 {
+            let keep_from = carry.len() - 256;
+            carry.drain(..keep_from);
+        }
+    }
+    None
+}
+
+fn extract_preloaded_apk_id(entry_name: &str) -> Option<String> {
+    let parts: Vec<&str> = entry_name.split('/').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let part_upper = parts[0].to_ascii_uppercase();
+    if !matches!(
+        part_upper.as_str(),
+        "SYSTEM" | "VENDOR" | "PRODUCT" | "ODM" | "SYSTEM_EXT"
+    ) {
+        return None;
+    }
+    let bucket = parts[1].to_ascii_lowercase();
+    if bucket != "app" && bucket != "priv-app" {
+        return None;
+    }
+    let app = if parts.len() == 3 {
+        parts[2].rsplit_once('.')?.0
+    } else {
+        parts[2]
+    };
+    Some(format!("{part_upper}/{bucket}/{app}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default();
+        for (name, data) in entries {
+            writer.start_file(*name, opts).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn extracts_kernel_release_from_raw_image_bytes() {
+        let mut blob = vec![0u8; 64];
+        blob.extend_from_slice(
+            b"Linux version 5.15.206-android13-8-00017-g91eb7ccd3875-ab15936213 (build@host)\0",
+        );
+        assert_eq!(
+            extract_kernel_release_from_bytes(&blob).as_deref(),
+            Some("5.15.206-android13-8-00017-g91eb7ccd3875-ab15936213")
+        );
+    }
+
+    #[test]
+    fn preflight_directory_detects_deliverables_ota_mismatch_and_identical_vendor_boot() {
+        let dir = std::env::temp_dir().join(format!("spm_preflight_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let fp = "LAVA/LZX421/LZX421:15/AP3A.240905.015.A2/161:user/release-keys";
+        write_zip(
+            &dir.join("LZX421-target_files-20261215.zip"),
+            &[
+                (
+                    "SYSTEM/build.prop",
+                    format!(
+                        "ro.build.display.id=LZX421_V12\n\
+                         ro.build.type=user\n\
+                         ro.build.tags=release-keys\n\
+                         ro.build.version.release=15\n\
+                         ro.build.version.sdk=35\n\
+                         ro.build.version.security_patch=2026-11-05\n\
+                         ro.build.fingerprint={fp}\n\
+                         ro.build.date.utc=1797300000\n\
+                         ro.com.google.gmsversion=15_202611\n\
+                         ro.product.model=LAVA LZX421\n"
+                    )
+                    .as_bytes(),
+                ),
+                (
+                    "VENDOR/build.prop",
+                    b"ro.product.first_api_level=35\nro.board.api_level=35\nro.board.platform=ums9621\n",
+                ),
+                (
+                    "VENDOR/etc/vintf/manifest.xml",
+                    br#"<manifest version="1.0" type="device" target-level="8"></manifest>"#,
+                ),
+                (
+                    "BOOT/kernel",
+                    b"\x00\x00Linux version 5.15.206-android13-8-g12345-ab999 (gcc)\x00",
+                ),
+                (
+                    "SYSTEM/etc/permissions/handheld_core_hardware.xml",
+                    br#"<permissions><feature name="android.hardware.wifi" /></permissions>"#,
+                ),
+                ("SYSTEM/priv-app/GmsCore/GmsCore.apk", b"apk"),
+            ],
+        );
+        write_zip(
+            &dir.join("LZX421_20261215_user.zip"),
+            &[("readme.txt", b"ok")],
+        );
+        write_zip(
+            &dir.join("LZX421_20261215_symbols.zip"),
+            &[("sym.txt", b"ok")],
+        );
+        write_zip(&dir.join("vmlinux_20261215.zip"), &[("vmlinux", b"ok")]);
+        write_zip(
+            &dir.join("LZX421-ota-20261215.zip"),
+            &[(
+                "META-INF/com/android/metadata",
+                b"post-build=LAVA/LZX421/LZX421:15/AP3A.240905.015.A2/999:user/release-keys\npost-timestamp=1797300000\n",
+            )],
+        );
+        fs::write(dir.join("vendor_boot.img"), b"same-image-bytes").unwrap();
+        fs::write(dir.join("vendor_boot-debug.img"), b"same-image-bytes").unwrap();
+
+        let record = self_test_preflight_release(
+            PreflightInput {
+                path: dir.to_string_lossy().into_owned(),
+                test_type: Some("IR".into()),
+                patch_reference: Some("2026-12-17".into()),
+                ..Default::default()
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        let report = record.preflight.as_ref().unwrap();
+        assert_eq!(report.platform_hint, "unisoc");
+        assert_eq!(
+            record.fields.get("kernel").map(String::as_str),
+            Some("5.15.206-android13-8-g12345-ab999")
+        );
+        assert_eq!(
+            record.fields.get("vintf_fcm").map(String::as_str),
+            Some("8")
+        );
+        assert!(
+            record
+                .features
+                .contains(&"android.hardware.wifi".to_owned())
+        );
+        assert!(
+            record
+                .packages
+                .contains(&"SYSTEM/priv-app/GmsCore".to_owned())
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.code == "preflight_vendor_boot_debug_identical" && c.level == "error")
+        );
+        assert!(
+            report
+                .checks
+                .iter()
+                .any(|c| c.code == "preflight_ota_metadata_mismatch" && c.level == "error")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
