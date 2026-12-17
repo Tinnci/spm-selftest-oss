@@ -121,7 +121,7 @@ where
         mut on_chunk: impl FnMut(u64),
     ) -> Result<(), String> {
         let mut out = File::create(target).map_err(|error| error.to_string())?;
-        let _ = out.set_len(entry_size);
+        super::staging::preallocate_sequential_file(&out, entry_size);
         loop {
             if is_cancelled() {
                 return Err("Extraction cancelled by user.".into());

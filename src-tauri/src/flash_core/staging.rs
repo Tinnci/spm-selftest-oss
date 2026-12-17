@@ -183,6 +183,34 @@ fn dir_total_bytes(source: &Path) -> u64 {
     total
 }
 
+#[cfg(windows)]
+pub(crate) fn preallocate_sequential_file(file: &File, total_bytes: u64) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ALLOCATION_INFO, FileAllocationInfo, SetFileInformationByHandle,
+    };
+
+    if total_bytes == 0 || total_bytes > i64::MAX as u64 {
+        return;
+    }
+    let info = FILE_ALLOCATION_INFO {
+        AllocationSize: total_bytes as i64,
+    };
+    unsafe {
+        let _ = SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileAllocationInfo,
+            (&raw const info).cast(),
+            std::mem::size_of::<FILE_ALLOCATION_INFO>() as u32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn preallocate_sequential_file(file: &File, total_bytes: u64) {
+    let _ = file.set_len(total_bytes);
+}
+
 fn copy_file_tracked(
     source: &Path,
     dest: &Path,
@@ -201,7 +229,7 @@ fn copy_file_tracked(
     let initial_modified = initial.modified().ok();
     let mut output = File::create(dest)
         .map_err(|error| format!("Could not create {}: {error}", dest.display()))?;
-    let _ = output.set_len(total);
+    preallocate_sequential_file(&output, total);
     let mut buffer = vec![0_u8; 1024 * 1024];
     let mut copied = 0_u64;
     let label = source.file_name().unwrap_or_default().to_string_lossy();
