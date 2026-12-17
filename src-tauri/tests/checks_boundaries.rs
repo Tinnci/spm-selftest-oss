@@ -20,6 +20,7 @@ fn record(test_type: &str) -> SelfTestRecord {
         ("firstapi".to_owned(), "36".to_owned()),
         ("sdk".to_owned(), "36".to_owned()),
         ("baseos".to_owned(), String::new()),
+        ("selinux".to_owned(), "Enforcing".to_owned()),
         ("buildtype".to_owned(), "user".to_owned()),
         ("tags".to_owned(), "release-keys".to_owned()),
     ]);

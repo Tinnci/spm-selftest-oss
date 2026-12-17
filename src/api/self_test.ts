@@ -234,6 +234,7 @@ export type ReviewStatusSummary = {
 };
 
 export type HardwareSnapshot = {
+  capture_ms?: Record<string, number>;
   active: Record<string, { source: string; status: string; values: string[] }>;
   inventory: Record<string, string[]>;
   inventory_sources: Record<string, Record<string, string>>;

@@ -26,6 +26,8 @@ pub struct HardwareRead {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct HardwareSnapshot {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capture_ms: BTreeMap<String, u64>,
     pub active: BTreeMap<String, HardwareRead>,
     pub inventory: BTreeMap<String, Vec<String>>,
     pub inventory_sources: BTreeMap<String, BTreeMap<String, String>>,

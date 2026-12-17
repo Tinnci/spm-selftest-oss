@@ -32,34 +32,13 @@ function runTask(label, cmd, args) {
 
 async function runRustLane() {
   const results = [];
-  results.push(
-    await runTask("rust:fmt", "cargo", [
-      "fmt",
-      "--manifest-path",
-      "src-tauri/Cargo.toml",
-      "--check",
-    ]),
-  );
-  results.push(
-    await runTask("rust:clippy", "cargo", [
-      "clippy",
-      "--locked",
-      "--manifest-path",
-      "src-tauri/Cargo.toml",
-      "--all-targets",
-      "--",
-      "-D",
-      "warnings",
-    ]),
-  );
-  results.push(
-    await runTask("rust:test", "cargo", [
-      "test",
-      "--locked",
-      "--manifest-path",
-      "src-tauri/Cargo.toml",
-    ]),
-  );
+  for (const [label, script] of [
+    ["rust:fmt", "fmt:rust"],
+    ["rust:clippy", "clippy"],
+    ["rust:test", "test:rust"],
+  ]) {
+    results.push(await runTask(label, "npm", ["run", script]));
+  }
   return results;
 }
 

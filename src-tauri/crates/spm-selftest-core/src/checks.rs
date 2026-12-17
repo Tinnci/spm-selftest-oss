@@ -227,9 +227,11 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
 
     let build_type = field(record, "buildtype");
     let tags = field(record, "tags");
-    if build_type.eq_ignore_ascii_case("userdebug") {
+    if !present(build_type) {
+        checks.push(check("warn", "build_type_missing"));
+    } else if build_type.eq_ignore_ascii_case("userdebug") {
         checks.push(check("warn", "build_userdebug"));
-    } else if present(build_type) && !build_type.eq_ignore_ascii_case("user") {
+    } else if !build_type.eq_ignore_ascii_case("user") {
         checks.push(with(
             "warn",
             "build_unusual_type",
@@ -378,14 +380,6 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
     }
 
     let is_user_build = build_type.eq_ignore_ascii_case("user");
-    let selinux = field(record, "selinux");
-    if is_user_build && selinux.eq_ignore_ascii_case("permissive") {
-        checks.push(with(
-            "error",
-            "selinux_permissive",
-            [("value", selinux.to_owned())],
-        ));
-    }
     let verified_boot = field(record, "verified_boot");
     if is_user_build && present(verified_boot) && !verified_boot.eq_ignore_ascii_case("green") {
         checks.push(with(
@@ -584,14 +578,31 @@ fn evaluate_cdd_checks(
             [("value", crypto_state.clone())],
         ));
     }
-    if let Some(selinux) = record.cdd_props.get("cdd.security.selinux")
-        && present(selinux)
-        && !selinux.eq_ignore_ascii_case("enforcing")
+    let cdd_selinux = record
+        .cdd_props
+        .get("cdd.security.selinux")
+        .map(String::as_str)
+        .filter(|mode| present(mode));
+    let selinux = cdd_selinux
+        .unwrap_or_else(|| field(record, "selinux"))
+        .trim();
+    if selinux.eq_ignore_ascii_case("enforcing") {
+        checks.push(check("pass", "selinux_enforcing"));
+    } else if selinux.eq_ignore_ascii_case("permissive") || selinux.eq_ignore_ascii_case("disabled")
     {
-        checks.push(with(
+        let mut result = with(
             if is_user_build { "error" } else { "warn" },
             "selinux_not_enforcing",
-            [("value", selinux.clone())],
+            [("value", selinux.to_owned())],
+        );
+        if cdd_selinux.is_none() {
+            result.params.insert("field".into(), "selinux".into());
+        }
+        checks.push(result);
+    } else {
+        checks.push(check(
+            if is_user_build { "warn" } else { "info" },
+            "selinux_unavailable",
         ));
     }
 
@@ -923,6 +934,7 @@ mod tests {
                     "brand/model:16/B1/user/release-keys".into(),
                 ),
                 ("buildtype".into(), "user".into()),
+                ("selinux".into(), "Enforcing".into()),
                 ("tags".into(), "release-keys".into()),
                 ("baseos".into(), "(not set)".into()),
                 ("model".into(), "Demo".into()),
@@ -1252,7 +1264,7 @@ mod tests {
             Some("brand/dev/rel1")
         );
         for expected in [
-            "selinux_permissive",
+            "selinux_not_enforcing",
             "verified_boot_not_green",
             "bootloader_unlocked",
             "oem_unlock_enabled",
@@ -1268,17 +1280,22 @@ mod tests {
     #[test]
     fn smr_flags_added_board_api_level_while_mr_allows_it() {
         let mut base = record("IR");
-        base.cdd_props.insert("ro.vendor.api_level".into(), "33".into());
-        base.cdd_props.insert("ro.sf.lcd_density".into(), "320".into());
+        base.cdd_props
+            .insert("ro.vendor.api_level".into(), "33".into());
+        base.cdd_props
+            .insert("ro.sf.lcd_density".into(), "320".into());
 
         let mut smr = record("SMR");
         smr.fields.insert(
             "baseos".into(),
             "brand/model/dev:16/B1/1:user/release-keys".into(),
         );
-        smr.cdd_props.insert("ro.vendor.api_level".into(), "33".into());
-        smr.cdd_props.insert("ro.board.api_level".into(), "33".into());
-        smr.cdd_props.insert("ro.sf.lcd_density".into(), "320".into());
+        smr.cdd_props
+            .insert("ro.vendor.api_level".into(), "33".into());
+        smr.cdd_props
+            .insert("ro.board.api_level".into(), "33".into());
+        smr.cdd_props
+            .insert("ro.sf.lcd_density".into(), "320".into());
 
         let smr_checks = evaluate(&smr, Some(&base));
         let api_err = smr_checks
@@ -1316,8 +1333,10 @@ mod tests {
             "fingerprint".into(),
             "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys".into(),
         );
-        base.cdd_props.insert("ro.vendor.api_level".into(), "33".into());
-        base.cdd_props.insert("ro.sf.lcd_density".into(), "320".into());
+        base.cdd_props
+            .insert("ro.vendor.api_level".into(), "33".into());
+        base.cdd_props
+            .insert("ro.sf.lcd_density".into(), "320".into());
         base.features = vec!["android.hardware.camera".into()];
         base.packages = vec!["com.android.settings".into()];
 
@@ -1340,10 +1359,10 @@ mod tests {
             "baseos".into(),
             "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keyss".into(),
         );
-        bad_smr.cdd_props.insert("ro.sf.lcd_density".into(), "360".into());
         bad_smr
-            .features
-            .push("android.hardware.nfc".into());
+            .cdd_props
+            .insert("ro.sf.lcd_density".into(), "360".into());
+        bad_smr.features.push("android.hardware.nfc".into());
         bad_smr.packages.push("com.comm.sys.push".into());
         let bad_checks = evaluate(&bad_smr, Some(&base));
         assert!(has(&bad_checks, "baseos_format_invalid", "error"));
@@ -1357,24 +1376,29 @@ mod tests {
     fn kernel_eol_reports_expired_expiring_and_valid() {
         let mut expired = record("SMR");
         expired.patch_reference = "2026-12-16".into();
-        expired
-            .cdd_props
-            .insert("cdd.kernel.release".into(), "5.15.185-android14-11-g1234".into());
+        expired.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "5.15.185-android14-11-g1234".into(),
+        );
         let expired_checks = evaluate(&expired, None);
         assert!(has(&expired_checks, "kernel_eol_expired", "error"));
 
         let mut expiring = record("SMR");
         expiring.patch_reference = "2026-12-16".into();
-        expiring
-            .cdd_props
-            .insert("cdd.kernel.release".into(), "6.1.145-android14-11-4k".into());
+        expiring.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "6.1.145-android14-11-4k".into(),
+        );
         let expiring_checks = evaluate(&expiring, None);
         let warn = expiring_checks
             .iter()
             .find(|c| c.code == "kernel_eol_expiring")
             .unwrap();
         assert_eq!(warn.level, "warn");
-        assert_eq!(warn.params.get("eol").map(String::as_str), Some("2027-01-01"));
+        assert_eq!(
+            warn.params.get("eol").map(String::as_str),
+            Some("2027-01-01")
+        );
         assert_eq!(warn.params.get("remaining").map(String::as_str), Some("16"));
 
         let mut valid = record("MR");
@@ -1412,5 +1436,48 @@ mod tests {
             .insert("cdd.security.selinux".into(), "Enforcing".into());
         let ok_checks = evaluate(&ok_rec, None);
         assert!(!ok_checks.iter().any(|c| c.code == "selinux_not_enforcing"));
+    }
+
+    #[test]
+    fn missing_or_unusual_build_is_never_reported_as_user() {
+        for build in ["", "(not set)", "eng", "custom", "userdebug"] {
+            let mut rec = record("IR");
+            rec.fields.insert("buildtype".into(), build.into());
+            let checks = evaluate(&rec, None);
+            assert!(!has(&checks, "build_type_user", "pass"));
+            if !present(build) {
+                assert!(has(&checks, "build_type_missing", "warn"));
+            }
+        }
+    }
+
+    #[test]
+    fn selinux_has_one_result_with_cdd_priority_and_legacy_fallback() {
+        for (build, mode, level) in [
+            ("user", "Permissive", "error"),
+            ("user", "Disabled", "error"),
+            ("userdebug", "Disabled", "warn"),
+            ("eng", "Permissive", "warn"),
+            ("user", "(not set)", "warn"),
+            ("userdebug", "", "info"),
+            ("user", "Enforcing", "pass"),
+        ] {
+            let mut rec = record("IR");
+            rec.fields.insert("buildtype".into(), build.into());
+            rec.fields.insert("selinux".into(), mode.into());
+            for cdd in [false, true] {
+                if cdd {
+                    rec.cdd_props
+                        .insert("cdd.security.selinux".into(), mode.into());
+                }
+                let checks = evaluate(&rec, None);
+                let modes = checks
+                    .iter()
+                    .filter(|c| c.code.starts_with("selinux_"))
+                    .collect::<Vec<_>>();
+                assert_eq!(modes.len(), 1);
+                assert_eq!(modes[0].level, level);
+            }
+        }
     }
 }

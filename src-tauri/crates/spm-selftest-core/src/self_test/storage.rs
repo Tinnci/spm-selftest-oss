@@ -506,7 +506,10 @@ pub fn gc_orphan_blobs() -> usize {
         return 0;
     };
     with_index_lock(&root, || {
-        Ok(gc_orphan_blobs_in(&root.join("records"), &root.join("blobs")))
+        Ok(gc_orphan_blobs_in(
+            &root.join("records"),
+            &root.join("blobs"),
+        ))
     })
     .unwrap_or(0)
 }
@@ -984,8 +987,20 @@ mod migration_tests {
         std::fs::create_dir_all(target.join("records")).unwrap();
         std::fs::create_dir_all(target.join("blobs")).unwrap();
 
-        let legacy_only = make_stored("rec-legacy", "2026-11-01T10:00:00Z", "only legacy", "", false);
-        let target_only = make_stored("rec-target", "2026-11-05T10:00:00Z", "only target", "", false);
+        let legacy_only = make_stored(
+            "rec-legacy",
+            "2026-11-01T10:00:00Z",
+            "only legacy",
+            "",
+            false,
+        );
+        let target_only = make_stored(
+            "rec-target",
+            "2026-11-05T10:00:00Z",
+            "only target",
+            "",
+            false,
+        );
 
         let shared_target_richer = make_stored(
             "rec-keep-target",
@@ -1050,14 +1065,25 @@ mod migration_tests {
             serde_json::from_slice(&std::fs::read(target.join("index.json")).unwrap()).unwrap();
         assert_eq!(index.len(), 4);
 
-        let added_later = make_stored("rec-after-sentinel", "2026-11-09T10:00:00Z", "late", "", false);
+        let added_later = make_stored(
+            "rec-after-sentinel",
+            "2026-11-09T10:00:00Z",
+            "late",
+            "",
+            false,
+        );
         std::fs::write(
             legacy.join("records").join("rec-after-sentinel.json"),
             serde_json::to_vec(&added_later).unwrap(),
         )
         .unwrap();
         ensure_imported_from(&target, &legacy);
-        assert!(!target.join("records").join("rec-after-sentinel.json").exists());
+        assert!(
+            !target
+                .join("records")
+                .join("rec-after-sentinel.json")
+                .exists()
+        );
 
         std::fs::remove_dir_all(root).unwrap();
     }

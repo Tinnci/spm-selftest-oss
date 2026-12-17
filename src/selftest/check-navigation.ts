@@ -51,6 +51,9 @@ const SINGLE_FIELD_BY_CODE: Record<string, string> = {
   baseos_must_be_empty: "baseos",
   baseos_must_be_set: "baseos",
   baseos_format_invalid: "baseos",
+  build_type_missing: "buildtype",
+  selinux_enforcing: "selinux",
+  selinux_unavailable: "selinux",
   build_type_user: "buildtype",
   build_userdebug: "buildtype",
   build_unusual_type: "buildtype",
@@ -188,6 +191,16 @@ export function resolveCheckNavigation(
         sectionAnchor: "packages",
       },
       labelKey: "selftest.jumpToPackageDiff",
+    };
+  }
+
+  if (
+    check.code === "selinux_not_enforcing" &&
+    (!ctx.hasCddProps || check.params?.field === "selinux")
+  ) {
+    return {
+      target: { kind: "gms_field", field: "selinux" },
+      labelKey: "selftest.jumpToField",
     };
   }
 

@@ -6,6 +6,7 @@ use crate::review::{self, Artifacts, ReviewLedger};
 
 mod adb;
 mod archive;
+mod capture;
 mod cdd_import;
 pub mod collector;
 mod diff;
@@ -473,34 +474,43 @@ pub async fn self_test_run(
         return Err(SelfTestError::new("collect_failed"));
     }
     let adb = resolve_adb(adb_path.as_deref()).ok_or_else(|| SelfTestError::new("adb_missing"))?;
-    let adb_version = run_adb(&adb, &["version"])
-        .await
+    let started = std::time::Instant::now();
+    let device = capture::Device {
+        adb: &adb,
+        serial: &serial,
+    };
+    let prop_args = ["-s", serial.as_str(), "shell", "getprop"];
+    let (version, props) = tokio::join!(run_adb(&adb, &["version"]), run_adb(&adb, &prop_args));
+    let adb_version = version
         .unwrap_or_default()
         .lines()
         .next()
-        .unwrap_or("")
+        .unwrap_or_default()
         .trim()
         .to_owned();
-
-    let getprop_raw = run_adb(&adb, &["-s", &serial, "shell", "getprop"])
-        .await
-        .map_err(|message| SelfTestError::with_message("adb_failed", message))?;
+    let getprop_raw =
+        props.map_err(|message| SelfTestError::with_message("adb_failed", message))?;
     let prop_map = parse_getprop_map(&getprop_raw);
     if prop_map.is_empty() {
         return Err(SelfTestError::new("collect_failed"));
     }
     let mut fields = extract_key_fields(&prop_map);
-
-    let pkg_raw = run_adb(&adb, &["-s", &serial, "shell", "pm", "list", "package"])
-        .await
-        .unwrap_or_default();
+    let properties_ms = started.elapsed().as_millis() as u64;
+    let ((pkg_raw, feat_raw, lib_raw), packages_ms) = capture::timed(async {
+        tokio::join!(
+            device.shell("pm list package"),
+            device.shell("pm list features"),
+            device.shell("pm list libraries")
+        )
+    })
+    .await;
     let packages = clean_list_lines(&pkg_raw, "package:");
-
-    let feat_raw = run_adb(&adb, &["-s", &serial, "shell", "pm", "list", "features"])
-        .await
-        .unwrap_or_default();
     let features = clean_list_lines(&feat_raw, "feature:");
-
+    let (
+        ((widevine, dumpsys_media_drm, dumpsys_aidl_widevine, dumpsys_media_metrics), svc_raw),
+        drm_ms,
+    ) = capture::timed(async { tokio::join!(device.drm(&prop_map), device.shell("service list")) })
+        .await;
     let mut drm_sections = Vec::new();
     let drm_props = getprop_raw
         .lines()
@@ -528,7 +538,7 @@ pub async fn self_test_run(
     }
 
     let mut drm_facts = Vec::new();
-    if let Ok(svc_raw) = run_adb(&adb, &["-s", &serial, "shell", "service", "list"]).await {
+    if !svc_raw.is_empty() {
         let drm_svcs = svc_raw
             .lines()
             .map(str::trim)
@@ -543,39 +553,17 @@ pub async fn self_test_run(
         }
     }
 
-    let dumpsys_media_drm = run_adb(&adb, &["-s", &serial, "shell", "dumpsys", "media.drm"])
-        .await
-        .ok()
-        .filter(|s| !s.trim().is_empty() && !s.contains("Can't find service"))
-        .unwrap_or_default();
-
-    let dumpsys_aidl_widevine = run_adb(
-        &adb,
-        &[
-            "-s",
-            &serial,
-            "shell",
-            "dumpsys",
-            "android.hardware.drm.IDrmFactory/widevine",
-        ],
-    )
-    .await
-    .ok()
-    .filter(|s| !s.trim().is_empty() && !s.contains("Can't find service"))
-    .unwrap_or_default();
-
-    let dumpsys_media_metrics =
-        run_adb(&adb, &["-s", &serial, "shell", "dumpsys", "media.metrics"])
-            .await
-            .ok()
-            .unwrap_or_default();
-
-    let widevine = parse_widevine_details(
-        &dumpsys_media_drm,
-        &dumpsys_aidl_widevine,
-        &dumpsys_media_metrics,
-        &prop_map,
-    );
+    if !widevine.source.is_empty() {
+        fields.insert("widevine_source".into(), widevine.source.clone());
+        drm_facts.push(format!("Widevine source: {}", widevine.source));
+    }
+    if !widevine.inferred_level.is_empty() {
+        fields.insert(
+            "widevine_inferred_level".into(),
+            widevine.inferred_level.clone(),
+        );
+        drm_facts.push(format!("Widevine inferred: {}", widevine.inferred_level));
+    }
     if !widevine.level.is_empty() {
         drm_facts.push(format!("Widevine securityLevel: {}", widevine.level));
         fields.insert("widevine_level".to_owned(), widevine.level.clone());
@@ -622,19 +610,6 @@ pub async fn self_test_run(
             .take(120)
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        for line in &lines {
-            let trimmed = line.trim();
-            if (trimmed.contains("securityLevel")
-                || trimmed.contains("SecurityLevel")
-                || trimmed.contains("hdcpLevel")
-                || trimmed.contains("vendor")
-                || trimmed.contains("version"))
-                && drm_facts.len() < 10
-                && !drm_facts.iter().any(|existing| existing == trimmed)
-            {
-                drm_facts.push(trimmed.to_owned());
-            }
-        }
         if !lines.is_empty() {
             drm_sections.push(DrmSection {
                 name: sec_name.to_owned(),
@@ -648,7 +623,7 @@ pub async fn self_test_run(
         .map(str::trim_end)
         .filter(|l| {
             let low = l.to_ascii_lowercase();
-            !low.trim().is_empty() && (low.contains("mediadrm") || low.contains("widevine"))
+            low.contains("widevine") || low.contains("edef8ba9")
         })
         .take(60)
         .map(str::to_owned)
@@ -660,7 +635,7 @@ pub async fn self_test_run(
         });
     }
 
-    if let Ok(lib_raw) = run_adb(&adb, &["-s", &serial, "shell", "pm", "list", "libraries"]).await {
+    if !lib_raw.is_empty() {
         let drm_libs = lib_raw
             .lines()
             .map(str::trim)
@@ -675,8 +650,29 @@ pub async fn self_test_run(
         }
     }
 
-    let launcher_layout = Some(collect_launcher_layout(&adb, &serial).await);
-    let hardware_snapshot = collect_hardware(&adb, &serial, &prop_map).await;
+    let ((launcher, launcher_ms), ((vintf_raw, apex_raw, ver_raw), cdd_ms)) = tokio::join!(
+        capture::timed(collect_launcher_layout(&adb, &serial)),
+        capture::timed(async {
+            let (vintf, apex) = tokio::join!(
+                device.shell("cat /vendor/etc/vintf/manifest.xml /odm/etc/vintf/manifest.xml 2>/dev/null; true"),
+                device.shell("pm list packages --apex-only")
+            );
+            let versions = device.shell("pm list packages --show-versioncode").await;
+            (vintf, apex, versions)
+        })
+    );
+    let launcher_layout = Some(launcher);
+    let (mut hardware_snapshot, hardware_ms) =
+        capture::timed(collect_hardware(&adb, &serial, &prop_map)).await;
+    hardware_snapshot.capture_ms = BTreeMap::from([
+        ("properties".into(), properties_ms),
+        ("packages".into(), packages_ms),
+        ("drm".into(), drm_ms),
+        ("launcher".into(), launcher_ms),
+        ("cdd".into(), cdd_ms),
+        ("hardware".into(), hardware_ms),
+        ("total".into(), started.elapsed().as_millis() as u64),
+    ]);
     let mut cdd_props = extract_cdd_props(&prop_map);
     if !widevine.level.is_empty() {
         cdd_props.insert("cdd.drm.widevine.level".to_owned(), widevine.level.clone());
@@ -691,81 +687,15 @@ pub async fn self_test_run(
             cdd_props.insert("cdd.display.density".to_owned(), density.to_owned());
         }
     }
-    if let Ok(kernel_raw) = run_adb(&adb, &["-s", &serial, "shell", "uname", "-r"]).await {
-        let k = kernel_raw.trim();
-        if !k.is_empty() {
-            cdd_props.insert("cdd.kernel.release".to_owned(), k.to_owned());
-        }
+    capture::system_fields(&hardware_snapshot, &mut fields, &mut cdd_props);
+    if let Some(level) = parse_vintf_target_level(&vintf_raw) {
+        cdd_props.insert("cdd.vintf.target_fcm_level".into(), level);
     }
-    if let Ok(selinux_raw) = run_adb(&adb, &["-s", &serial, "shell", "getenforce"]).await {
-        let mode = selinux_raw.trim();
-        if mode.eq_ignore_ascii_case("Enforcing")
-            || mode.eq_ignore_ascii_case("Permissive")
-            || mode.eq_ignore_ascii_case("Disabled")
-        {
-            cdd_props.insert("cdd.security.selinux".to_owned(), mode.to_owned());
-        }
+    let apex_count = clean_list_lines(&apex_raw, "package:").len();
+    if apex_count > 0 {
+        cdd_props.insert("cdd.apex.count".into(), apex_count.to_string());
     }
-    if let Ok(vintf_raw) = run_adb(
-        &adb,
-        &[
-            "-s",
-            &serial,
-            "shell",
-            "cat /vendor/etc/vintf/manifest.xml /odm/etc/vintf/manifest.xml 2>/dev/null",
-        ],
-    )
-    .await
-        && let Some(level) = parse_vintf_target_level(&vintf_raw)
-    {
-        cdd_props.insert("cdd.vintf.target_fcm_level".to_owned(), level);
-    }
-    if let Ok(mem_raw) = run_adb(&adb, &["-s", &serial, "shell", "head -n 3 /proc/meminfo"]).await
-        && let Some(mb) = parse_memtotal_mb(&mem_raw)
-    {
-        cdd_props.insert("cdd.memory.total_mb".to_owned(), mb);
-    }
-    if let Ok(apex_raw) = run_adb(
-        &adb,
-        &["-s", &serial, "shell", "pm", "list", "packages", "--apex-only"],
-    )
-    .await
-    {
-        let apex_count = clean_list_lines(&apex_raw, "package:").len();
-        if apex_count > 0 {
-            cdd_props.insert("cdd.apex.count".to_owned(), apex_count.to_string());
-        }
-    }
-    if let Ok(ver_raw) = run_adb(
-        &adb,
-        &[
-            "-s",
-            &serial,
-            "shell",
-            "pm",
-            "list",
-            "packages",
-            "--show-versioncode",
-        ],
-    )
-    .await
-    {
-        cdd_props.extend(parse_key_package_versions(&ver_raw));
-    }
-    let selinux = hardware_snapshot
-        .active
-        .get("selinux")
-        .and_then(|read| read.values.first())
-        .map(|val| val.trim().to_owned())
-        .filter(|val| !val.is_empty() && val != "(not set)")
-        .or_else(|| {
-            prop_map
-                .get("ro.boot.selinux")
-                .map(|val| val.trim().to_owned())
-                .filter(|val| !val.is_empty())
-        })
-        .unwrap_or_else(|| "(not set)".to_owned());
-    fields.insert("selinux".to_owned(), selinux);
+    cdd_props.extend(parse_key_package_versions(&ver_raw));
     let hardware = Some(hardware_snapshot);
 
     let build_date_utc = prop_map
@@ -1588,9 +1518,10 @@ mod tests {
         base_v06_debug.id = "rec-v06-debug".into();
         base_v06_debug.model_code = "E6765GDL".into();
         base_v06_debug.collected_at = "2026-11-25T10:00:00Z".into();
-        base_v06_debug
-            .fields
-            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+        base_v06_debug.fields.insert(
+            "fingerprint".into(),
+            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+        );
         base_v06_debug
             .fields
             .insert("build_type".into(), "userdebug".into());
@@ -1599,9 +1530,10 @@ mod tests {
         base_v06_user.id = "rec-v06-user".into();
         base_v06_user.model_code = "E6765GDL".into();
         base_v06_user.collected_at = "2026-11-24T10:00:00Z".into();
-        base_v06_user
-            .fields
-            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+        base_v06_user.fields.insert(
+            "fingerprint".into(),
+            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+        );
         base_v06_user
             .fields
             .insert("build_type".into(), "user".into());
@@ -1611,9 +1543,10 @@ mod tests {
         newer_locked.model_code = "E6765GDL".into();
         newer_locked.collected_at = "2026-12-01T10:00:00Z".into();
         newer_locked.locked_baseline = true;
-        newer_locked
-            .fields
-            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V07:user/release-keys".into());
+        newer_locked.fields.insert(
+            "fingerprint".into(),
+            "GigaX/Y32/Y32:16/V07:user/release-keys".into(),
+        );
 
         let mut other_model = sample_record();
         other_model.id = "rec-other-model".into();
@@ -1623,17 +1556,19 @@ mod tests {
         other_model
             .fields
             .insert("model".into(), "Other Phone".into());
-        other_model
-            .fields
-            .insert("fingerprint".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+        other_model.fields.insert(
+            "fingerprint".into(),
+            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+        );
 
         let mut current = sample_record();
         current.id = "rec-v08-smr".into();
         current.model_code = "E6765GDL".into();
         current.collected_at = "2026-12-16T10:00:00Z".into();
-        current
-            .fields
-            .insert("base_os".into(), "GigaX/Y32/Y32:16/V06:user/release-keys".into());
+        current.fields.insert(
+            "base_os".into(),
+            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+        );
 
         let index = vec![
             summary_of(&other_model),

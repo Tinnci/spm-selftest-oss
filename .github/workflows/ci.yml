@@ -96,7 +96,8 @@ jobs:
       - run: npm run lint
       - run: npm run lint:comments
       - run: npm run format:check
-      - run: npm run build
+      - if: needs.changes.outputs.native != 'true'
+        run: npm run build
       - uses: actions/cache@v4
         id: playwright-cache
         with:
@@ -152,13 +153,13 @@ jobs:
 
       - name: Formatting
         if: runner.os == 'Linux'
-        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+        run: npm run fmt:rust
 
       - name: Clippy
-        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
+        run: npm run clippy
 
       - name: Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --workspace
+        run: npm run test:rust
 
       - name: Build desktop and CLI
         run: cargo build --locked --manifest-path src-tauri/Cargo.toml --bins

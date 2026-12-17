@@ -37,6 +37,8 @@ export const FIELD_ORDER = [
   "baseband",
   "gms",
   "widevine_level",
+  "widevine_source",
+  "widevine_inferred_level",
   "patch",
   "vpatch",
   "bpatch",

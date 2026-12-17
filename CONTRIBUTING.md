@@ -31,9 +31,9 @@ npm run build
 npx playwright-core install --only-shell chromium
 npm run check:buttons
 npm test
-cargo fmt --manifest-path src-tauri/Cargo.toml --check
-cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run fmt:rust
+npm run clippy
+npm run test:rust
 ```
 
 ## Button visibility
@@ -48,4 +48,4 @@ The check opens the app, collection dialog, guide and settings. It checks nested
 2. **Locale Parity**: Every i18n key added to `src/locales/en.json` must also be added to `src/locales/zh-CN.json` (verified by `src/locales.test.ts`).
 3. **Tauri Command ACLs**: Any new `#[tauri::command]` registered in `src-tauri/src/main.rs` must be added to `src-tauri/build.rs` and `src-tauri/capabilities/main.json` (verified by `scripts/release-checks.mjs`).
 4. **Cross-Platform Builds**: Gate Windows-only APIs (`windows_sys`, `CommandExt::creation_flags`, `pnputil`) with `#[cfg(windows)]` so Linux CI builds cleanly with `-D warnings`.
-5. **Formatting**: Run `npm run format` and `cargo fmt --manifest-path src-tauri/Cargo.toml` before committing.
+5. **Formatting**: Run `npm run format` and `cargo fmt --all --manifest-path src-tauri/Cargo.toml` before committing.

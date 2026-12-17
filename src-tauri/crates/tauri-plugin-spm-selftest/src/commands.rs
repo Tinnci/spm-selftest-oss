@@ -358,8 +358,7 @@ async fn import_cts_inner<R: Runtime>(
         picked.to_string_lossy().into_owned()
     };
     tokio::task::spawn_blocking(move || {
-        self_test::self_test_import_cts_device_info(selected, name, model_code, test_type)
-            .map(Some)
+        self_test::self_test_import_cts_device_info(selected, name, model_code, test_type).map(Some)
     })
     .await
     .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
@@ -379,8 +378,7 @@ pub async fn self_test_export_file<R: Runtime>(
 ) -> Result<Option<String>, SelfTestError> {
     let started = Instant::now();
     let format_tag = format.clone();
-    let result =
-        export_file_inner(app, id, format, locale, encoding, xlsx_options, ids).await;
+    let result = export_file_inner(app, id, format, locale, encoding, xlsx_options, ids).await;
     emit_op(
         &state,
         "selftest.export",

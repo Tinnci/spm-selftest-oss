@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
 use chrono::NaiveDate;
-use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
 
 const BUNDLED_XML: &str = include_str!("../data/kernel-lifetimes.xml");
 pub const KERNEL_EOL_WARN_DAYS: i64 = 60;

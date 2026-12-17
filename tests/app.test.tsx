@@ -393,12 +393,29 @@ describe("App shell", () => {
     ).toBeTruthy();
   });
 
-  it("saves workbook naming, field order, and record badge visibility", async () => {
+  it("persists record badge visibility", async () => {
     const { unmount } = render(<App />);
     const user = userEvent.setup();
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
     await user.click(screen.getByText("Record card badges"));
     await user.click(await screen.findByRole("checkbox", { name: "Chipset" }));
+    unmount();
+    render(<App />);
+    await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
+    await user.click(screen.getByText("Record card badges"));
+    expect(
+      (
+        await screen.findByRole("checkbox", {
+          name: "Chipset",
+        })
+      ).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  it("persists workbook and sheet names", async () => {
+    const { unmount } = render(<App />);
+    const user = userEvent.setup();
+    await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
     await user.click(screen.getByText("Excel export"));
     await user.type(
       screen.getByRole("textbox", { name: "Filename template" }),
@@ -408,6 +425,28 @@ describe("App shell", () => {
       screen.getByRole("textbox", { name: "GMS & Baseline" }),
       "Build",
     );
+    await user.click(
+      screen.getByRole("button", { name: "Save export settings" }),
+    );
+    expect(readPreferences().xlsx).toMatchObject({
+      filename: "QA report",
+      sheetNames: ["Build", "", "", ""],
+    });
+    unmount();
+    render(<App />);
+    await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
+    await user.click(screen.getByText("Excel export"));
+    expect(
+      screen.getByRole<HTMLInputElement>("textbox", { name: "GMS & Baseline" })
+        .value,
+    ).toBe("Build");
+  });
+
+  it("saves export field order and visibility", async () => {
+    render(<App />);
+    const user = userEvent.setup();
+    await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
+    await user.click(screen.getByText("Excel export"));
     const gms = screen.getByText("GMS & Baseline · Fields and order");
     await user.click(gms);
     expect(gms.closest("details")?.open).toBe(true);
@@ -418,31 +457,10 @@ describe("App shell", () => {
     await user.click(
       screen.getByRole("button", { name: "Save export settings" }),
     );
-    expect(readPreferences().xlsx).toMatchObject({
-      filename: "QA report",
-      sheetNames: ["Build", "", "", ""],
-    });
     expect(readPreferences().xlsx.fields.slice(0, 2)).toEqual([
       { key: "@name", enabled: true },
       { key: "@id", enabled: false },
     ]);
-
-    unmount();
-    render(<App />);
-    await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    await user.click(screen.getByText("Record card badges"));
-    await user.click(screen.getByText("Excel export"));
-    expect(
-      (
-        await screen.findByRole("checkbox", {
-          name: "Chipset",
-        })
-      ).getAttribute("aria-checked"),
-    ).toBe("false");
-    expect(
-      screen.getByRole<HTMLInputElement>("textbox", { name: "GMS & Baseline" })
-        .value,
-    ).toBe("Build");
   });
 
   it("preserves Self-Test state and pauses shortcuts when switching modes", async () => {

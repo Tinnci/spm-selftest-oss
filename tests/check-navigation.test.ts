@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from "vitest";
 import zhCN from "@/locales/zh-CN.json";
 import {
@@ -9,6 +10,18 @@ import { FIELD_ORDER } from "@/selftest/report";
 const KNOWN_FIELDS = new Set<string>(FIELD_ORDER);
 
 describe("check-navigation contract", () => {
+  it("navigates to the original SELinux field for legacy captures", () => {
+    const resolved = resolveCheckNavigation(
+      {
+        level: "error",
+        code: "selinux_not_enforcing",
+        params: { field: "selinux" },
+      },
+      { hasComplianceBaseline: false, hasCddProps: true, isBackupCheck: false },
+    );
+    expect(resolved?.target).toEqual({ kind: "gms_field", field: "selinux" });
+  });
+
   it("resolves every localized selftest.check.* code except non-navigable summaries", () => {
     const checkCodes = Object.keys(zhCN)
       .filter((key) => key.startsWith("selftest.check."))

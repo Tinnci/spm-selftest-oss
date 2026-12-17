@@ -230,7 +230,9 @@ fn parse_display_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> 
         matched = true;
     }
     if let Some(dpi) = obj.get("density_dpi").and_then(value_as_string) {
-        parsed.props.insert("cdd.display.density".to_owned(), dpi.clone());
+        parsed
+            .props
+            .insert("cdd.display.density".to_owned(), dpi.clone());
         insert_if_absent(&mut parsed.props, "ro.sf.lcd_density", Some(dpi.as_str()));
         matched = true;
     }
@@ -257,9 +259,7 @@ fn parse_vintf_device_info(root: &Value, parsed: &mut ParsedCtsDeviceInfo) -> bo
         .or_else(|| obj.get("kernel_version"))
         .and_then(value_as_string)
     {
-        parsed
-            .props
-            .insert("cdd.kernel.release".to_owned(), kernel);
+        parsed.props.insert("cdd.kernel.release".to_owned(), kernel);
         matched = true;
     }
     matched
@@ -562,7 +562,11 @@ mod tests {
         let feat_json = r#"{"feature": [{"name": "android.hardware.camera"}, {"name": "android.hardware.wifi"}]}"#;
         let pkg_json = r#"{"package": [{"name": "com.android.settings"}, {"name": "com.google.android.gms"}]}"#;
 
-        std::fs::write(cts_dir.join("PropertyDeviceInfo.deviceinfo.json"), prop_json).unwrap();
+        std::fs::write(
+            cts_dir.join("PropertyDeviceInfo.deviceinfo.json"),
+            prop_json,
+        )
+        .unwrap();
         std::fs::write(cts_dir.join("FeatureDeviceInfo.deviceinfo.json"), feat_json).unwrap();
         std::fs::write(cts_dir.join("PackageDeviceInfo.deviceinfo.json"), pkg_json).unwrap();
 
@@ -576,7 +580,13 @@ mod tests {
 
         assert!(imported.locked_baseline);
         assert_eq!(imported.test_type, "IR");
-        assert_eq!(imported.cdd_props.get("ro.vendor.api_level").map(String::as_str), Some("33"));
+        assert_eq!(
+            imported
+                .cdd_props
+                .get("ro.vendor.api_level")
+                .map(String::as_str),
+            Some("33")
+        );
         assert!(!imported.cdd_props.contains_key("ro.board.api_level"));
         assert_eq!(imported.features.len(), 2);
         assert_eq!(imported.packages.len(), 2);
@@ -588,7 +598,8 @@ mod tests {
             "baseos".into(),
             "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys".into(),
         );
-        smr.cdd_props.insert("ro.board.api_level".into(), "33".into());
+        smr.cdd_props
+            .insert("ro.board.api_level".into(), "33".into());
 
         let checks = crate::checks::evaluate(&smr, Some(&imported));
         assert!(checks.iter().any(|c| {
@@ -617,7 +628,10 @@ mod tests {
         let mut writer = zip::ZipWriter::new(file);
         let options = zip::write::SimpleFileOptions::default();
         writer
-            .start_file("2026.12.01/device-info-files/GenericDeviceInfo.deviceinfo.json", options)
+            .start_file(
+                "2026.12.01/device-info-files/GenericDeviceInfo.deviceinfo.json",
+                options,
+            )
             .unwrap();
         writer
             .write_all(
@@ -640,9 +654,15 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(imported.fields.get("model").map(String::as_str), Some("GigaX_Y32"));
         assert_eq!(
-            imported.cdd_props.get("ro.build.version.sdk").map(String::as_str),
+            imported.fields.get("model").map(String::as_str),
+            Some("GigaX_Y32")
+        );
+        assert_eq!(
+            imported
+                .cdd_props
+                .get("ro.build.version.sdk")
+                .map(String::as_str),
             Some("36")
         );
 
@@ -718,11 +738,17 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            imported.cdd_props.get("cdd.display.size").map(String::as_str),
+            imported
+                .cdd_props
+                .get("cdd.display.size")
+                .map(String::as_str),
             Some("720x1600")
         );
         assert_eq!(
-            imported.cdd_props.get("cdd.display.density").map(String::as_str),
+            imported
+                .cdd_props
+                .get("cdd.display.density")
+                .map(String::as_str),
             Some("320")
         );
         assert_eq!(
@@ -733,11 +759,17 @@ mod tests {
             Some("8")
         );
         assert_eq!(
-            imported.cdd_props.get("cdd.kernel.release").map(String::as_str),
+            imported
+                .cdd_props
+                .get("cdd.kernel.release")
+                .map(String::as_str),
             Some("6.1.75-android14")
         );
         assert_eq!(
-            imported.cdd_props.get("cdd.memory.total_mb").map(String::as_str),
+            imported
+                .cdd_props
+                .get("cdd.memory.total_mb")
+                .map(String::as_str),
             Some("4096")
         );
         assert_eq!(
@@ -768,8 +800,10 @@ mod tests {
             "baseos".to_owned(),
             "GDL/Y32/Y32:16/BP2A/1:user/release-keys".to_owned(),
         );
-        smr.cdd_props
-            .insert("ro.com.google.clientidbase".to_owned(), "android-other".to_owned());
+        smr.cdd_props.insert(
+            "ro.com.google.clientidbase".to_owned(),
+            "android-other".to_owned(),
+        );
         smr.cdd_props
             .insert("ro.build.version.preview_sdk".to_owned(), "1".to_owned());
         let checks = crate::checks::evaluate(&smr, Some(&imported));
@@ -791,7 +825,8 @@ mod tests {
             "package:com.google.android.gms versionCode:250412000\npackage:com.example.foo versionCode:1\n",
         );
         assert_eq!(
-            vers.get("cdd.pkg.com.google.android.gms").map(String::as_str),
+            vers.get("cdd.pkg.com.google.android.gms")
+                .map(String::as_str),
             Some("250412000")
         );
 
