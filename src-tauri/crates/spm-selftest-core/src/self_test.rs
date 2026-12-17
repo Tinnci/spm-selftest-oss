@@ -726,15 +726,16 @@ where
         None
     };
     emit("launcher_cdd", 4, 54, drm_hint);
-    let ((launcher, launcher_ms), ((vintf_raw, apex_raw, ver_raw), cdd_ms)) = tokio::join!(
+    let ((launcher, launcher_ms), ((vintf_raw, apex_raw, mainline_raw, ver_raw), cdd_ms)) = tokio::join!(
         capture::timed(collect_launcher_layout(&adb, &serial)),
         capture::timed(async {
-            let (vintf, apex) = tokio::join!(
-                device.shell("cat /vendor/etc/vintf/manifest.xml /odm/etc/vintf/manifest.xml 2>/dev/null; true"),
-                device.shell("pm list packages --apex-only")
-            );
+            let (vintf, apex, mainline) = tokio::join!(
+                    device.shell("cat /vendor/etc/vintf/manifest.xml /odm/etc/vintf/manifest.xml 2>/dev/null; true"),
+                    device.shell("pm list packages --apex-only"),
+                    device.shell("dumpsys package com.google.android.modulemetadata")
+                );
             let versions = device.shell("pm list packages --show-versioncode").await;
-            (vintf, apex, versions)
+            (vintf, apex, mainline, versions)
         })
     );
     let launcher_layout = Some(launcher);
@@ -766,7 +767,12 @@ where
     }
     capture::system_fields(&hardware_snapshot, &mut fields, &mut cdd_props);
     if let Some(level) = parse_vintf_target_level(&vintf_raw) {
+        fields.insert("vintf_fcm".into(), level.clone());
         cdd_props.insert("cdd.vintf.target_fcm_level".into(), level);
+    }
+    if let Some(mainline) = parse_mainline_version(&mainline_raw) {
+        fields.insert("mainline".into(), mainline.clone());
+        cdd_props.insert("cdd.mainline.version".into(), mainline);
     }
     let apex_count = clean_list_lines(&apex_raw, "package:").len();
     if apex_count > 0 {

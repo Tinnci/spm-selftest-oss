@@ -65,6 +65,10 @@ const SINGLE_FIELD_BY_CODE: Record<string, string> = {
   verified_boot_not_green: "verified_boot",
   bootloader_unlocked: "flash_locked",
   oem_unlock_enabled: "oem_unlock_allowed",
+  verity_not_enforcing: "verity_mode",
+  mainline_expired: "mainline",
+  mainline_expiring: "mainline",
+  mainline_valid: "mainline",
 };
 
 const BASELINE_DIFF_FIELD_BY_CODE: Record<string, string> = {

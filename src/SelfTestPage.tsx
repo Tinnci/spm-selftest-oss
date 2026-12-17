@@ -95,10 +95,13 @@ import {
   type savePreferences,
 } from "./preferences";
 import {
+  CDD_PROP_FIELD_FALLBACK,
   FIELD_ORDER,
+  OPTIONAL_EMPTY_FIELDS,
   collectBaseOsReferencedIds,
   diffMarkdown,
   findBaseOsPromotionCandidate,
+  formatPageSizeValue,
   pickSmartBaseline,
   recordMarkdown,
 } from "./selftest/report";
@@ -1665,40 +1668,68 @@ export function SelfTestPage({
                 labelledBy="selftest-tab-gms"
                 tabIndex={0}
                 items={(() => {
-                  const baseItems = FIELD_ORDER.map((key) => {
+                  const baseItems = FIELD_ORDER.flatMap((key) => {
                     const highlighted =
                       fieldTarget?.key === key &&
                       fieldTarget.recordId === detail.id;
-                    const value = detail.fields[key] ?? t("selftest.notSet");
+                    const rawField = detail.fields[key]?.trim();
+                    const fallbackKey = CDD_PROP_FIELD_FALLBACK[key];
+                    const rawFallback = fallbackKey
+                      ? detail.cdd_props?.[fallbackKey]?.trim()
+                      : undefined;
+                    const resolved =
+                      rawField && rawField !== "(not set)"
+                        ? rawField
+                        : rawFallback && rawFallback !== "(not set)"
+                          ? rawFallback
+                          : "";
+                    if (!resolved && OPTIONAL_EMPTY_FIELDS.has(key)) {
+                      return [];
+                    }
+                    const value = resolved
+                      ? key === "page_size"
+                        ? formatPageSizeValue(resolved)
+                        : resolved
+                      : t("selftest.notSet");
                     const countdown =
                       key === "patch"
                         ? patchCountdown(
-                            value,
+                            resolved,
                             detail.patch_reference,
                             detail.patch_valid_days,
                           )
-                        : null;
-                    return {
-                      key: key as string,
-                      label: t(`selftest.field.${key}`, { defaultValue: key }),
-                      value,
-                      badge: countdown ? (
-                        <Badge
-                          variant="outline"
-                          className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.soon ? " selftest-tone-warn" : ""}`}
-                        >
-                          {countdown.expired
-                            ? t("selftest.patchExpiredAgo", {
-                                days: Math.abs(countdown.remainingDays),
-                              })
-                            : t("selftest.patchDaysLeft", {
-                                days: countdown.remainingDays,
-                              })}
-                        </Badge>
-                      ) : undefined,
-                      highlighted,
-                      rowRef: highlighted ? checkFieldRef : undefined,
-                    };
+                        : key === "mainline"
+                          ? patchCountdown(
+                              resolved.slice(0, 10),
+                              detail.patch_reference,
+                              detail.patch_valid_days,
+                            )
+                          : null;
+                    return [
+                      {
+                        key: key as string,
+                        label: t(`selftest.field.${key}`, {
+                          defaultValue: key,
+                        }),
+                        value,
+                        badge: countdown ? (
+                          <Badge
+                            variant="outline"
+                            className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.soon ? " selftest-tone-warn" : ""}`}
+                          >
+                            {countdown.expired
+                              ? t("selftest.patchExpiredAgo", {
+                                  days: Math.abs(countdown.remainingDays),
+                                })
+                              : t("selftest.patchDaysLeft", {
+                                  days: countdown.remainingDays,
+                                })}
+                          </Badge>
+                        ) : undefined,
+                        highlighted,
+                        rowRef: highlighted ? checkFieldRef : undefined,
+                      },
+                    ];
                   });
                   const kernelRelease = (
                     detail.cdd_props?.["cdd.kernel.release"] ??
@@ -1764,9 +1795,13 @@ export function SelfTestPage({
                     const kernelHighlighted =
                       fieldTarget?.key === "kernel" &&
                       fieldTarget.recordId === detail.id;
-                    const bpatchIdx = baseItems.findIndex(
-                      (item) => item.key === "bpatch",
+                    const anchorIdx = baseItems.findIndex(
+                      (item) => item.key === "mainline",
                     );
+                    const bpatchIdx =
+                      anchorIdx >= 0
+                        ? anchorIdx
+                        : baseItems.findIndex((item) => item.key === "bpatch");
                     const insertAt =
                       bpatchIdx >= 0 ? bpatchIdx + 1 : baseItems.length;
                     baseItems.splice(insertAt, 0, {

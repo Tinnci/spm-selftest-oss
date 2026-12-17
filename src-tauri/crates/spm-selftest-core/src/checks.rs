@@ -414,6 +414,7 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
     evaluate_gemini_placement(record, &mut checks);
     evaluate_cdd_checks(record, baseline, &mut checks);
     evaluate_kernel_eol_check(record, reference, &mut checks);
+    evaluate_mainline_check(record, reference, &mut checks);
 
     checks
 }
@@ -576,6 +577,20 @@ fn evaluate_cdd_checks(
             "warn",
             "crypto_not_encrypted",
             [("value", crypto_state.clone())],
+        ));
+    }
+    let verity_mode = record
+        .cdd_props
+        .get("ro.boot.veritymode")
+        .map(String::as_str)
+        .filter(|v| present(v))
+        .unwrap_or_else(|| field(record, "verity_mode"))
+        .trim();
+    if is_user_build && present(verity_mode) && !verity_mode.eq_ignore_ascii_case("enforcing") {
+        checks.push(with(
+            "warn",
+            "verity_not_enforcing",
+            [("value", verity_mode.to_owned())],
         ));
     }
     let cdd_selinux = record
@@ -814,6 +829,48 @@ fn is_gemini_item(item: &crate::self_test::LauncherItem) -> bool {
             .to_ascii_lowercase()
             .contains("com.google.android.apps.bard")
         || item.title.trim().eq_ignore_ascii_case("gemini")
+}
+
+fn evaluate_mainline_check(
+    record: &SelfTestRecord,
+    reference: NaiveDate,
+    checks: &mut Vec<SelfTestCheck>,
+) {
+    let raw = record
+        .cdd_props
+        .get("cdd.mainline.version")
+        .map(String::as_str)
+        .filter(|v| present(v))
+        .unwrap_or_else(|| field(record, "mainline"))
+        .trim();
+    if !present(raw) {
+        return;
+    }
+    let Some(prefix) = raw.get(0..10) else {
+        return;
+    };
+    let Some(date) = parse_date(prefix) else {
+        return;
+    };
+    let days = valid_days(record);
+    let expiry = date
+        .checked_add_signed(chrono::Duration::days(days))
+        .unwrap_or(date);
+    let remaining = (expiry - reference).num_days();
+    let params = [
+        ("mainline", raw.to_owned()),
+        ("reference", reference.format("%Y-%m-%d").to_string()),
+        ("expiry", expiry.format("%Y-%m-%d").to_string()),
+        ("remaining", remaining.to_string()),
+        ("days_overdue", (-remaining).max(0).to_string()),
+    ];
+    if remaining < 0 {
+        checks.push(with("warn", "mainline_expired", params));
+    } else if remaining <= EXPIRY_WARN_DAYS {
+        checks.push(with("warn", "mainline_expiring", params));
+    } else {
+        checks.push(with("pass", "mainline_valid", params));
+    }
 }
 
 fn evaluate_gemini_placement(record: &SelfTestRecord, checks: &mut Vec<SelfTestCheck>) {
@@ -1479,5 +1536,44 @@ mod tests {
                 assert_eq!(modes[0].level, level);
             }
         }
+    }
+
+    #[test]
+    fn verity_mode_warns_when_not_enforcing_on_user_build() {
+        let mut rec = record("SMR");
+        rec.cdd_props
+            .insert("ro.boot.veritymode".into(), "logging".into());
+        let checks = evaluate(&rec, None);
+        assert!(has(&checks, "verity_not_enforcing", "warn"));
+
+        let mut ok = record("SMR");
+        ok.cdd_props
+            .insert("ro.boot.veritymode".into(), "enforcing".into());
+        let ok_checks = evaluate(&ok, None);
+        assert!(!ok_checks.iter().any(|c| c.code == "verity_not_enforcing"));
+    }
+
+    #[test]
+    fn mainline_version_checks_expiry_windows() {
+        let mut expired = record("SMR");
+        expired.patch_reference = "2026-12-17".into();
+        expired
+            .cdd_props
+            .insert("cdd.mainline.version".into(), "2026-08-01S+".into());
+        assert!(has(&evaluate(&expired, None), "mainline_expired", "warn"));
+
+        let mut expiring = record("SMR");
+        expiring.patch_reference = "2026-12-17".into();
+        expiring
+            .cdd_props
+            .insert("cdd.mainline.version".into(), "2026-10-01".into());
+        assert!(has(&evaluate(&expiring, None), "mainline_expiring", "warn"));
+
+        let mut valid = record("SMR");
+        valid.patch_reference = "2026-12-17".into();
+        valid
+            .cdd_props
+            .insert("cdd.mainline.version".into(), "2026-11-01".into());
+        assert!(has(&evaluate(&valid, None), "mainline_valid", "pass"));
     }
 }

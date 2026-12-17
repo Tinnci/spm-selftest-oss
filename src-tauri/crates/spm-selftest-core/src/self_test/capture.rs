@@ -67,6 +67,10 @@ pub(super) fn system_fields(
     if let Some(mb) = value("memtotal").and_then(parse_memtotal_mb) {
         cdd.insert("cdd.memory.total_mb".into(), mb);
     }
+    if let Some(page_size) = value("page_size").filter(|v| v.chars().all(|c| c.is_ascii_digit())) {
+        cdd.insert("cdd.memory.page_size".into(), page_size.into());
+        fields.insert("page_size".into(), page_size.into());
+    }
     let mode = value("selinux").filter(|m| {
         ["Enforcing", "Permissive", "Disabled"]
             .iter()

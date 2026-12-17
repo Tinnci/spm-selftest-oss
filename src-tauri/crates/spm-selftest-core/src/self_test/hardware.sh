@@ -154,6 +154,7 @@ probe adb_uid 'id -u' id -u
 probe selinux getenforce getenforce
 probe kernel_release 'uname -r' uname -r
 probe memtotal /proc/meminfo grep '^MemTotal:' /proc/meminfo
+probe page_size 'getconf PAGESIZE' getconf PAGESIZE
 
 for name in Memory Storage Storage_fwrev back_camera_name front_camera_name back2_camera_name front2_camera_name back3_camera_name Fingerprint Gsensor PSensor LightSensor GyroSensor MagSensor Battery; do
     node "$name" "/sys/devices/deviceinfo/$name"

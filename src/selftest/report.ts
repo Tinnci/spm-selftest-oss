@@ -21,6 +21,7 @@ export function formatBackupImportMessage(res: BackupArchiveSummary): string {
 
 export const FIELD_ORDER = [
   "build",
+  "incremental",
   "buildtype",
   "tags",
   "debuggable",
@@ -29,32 +30,81 @@ export const FIELD_ORDER = [
   "verified_boot",
   "flash_locked",
   "vbmeta_state",
+  "verity_mode",
+  "crypto_state",
+  "crypto_type",
   "oem_unlock_allowed",
   "android",
   "sdk",
+  "sdk_full",
   "firstapi",
   "board_api_level",
+  "vintf_fcm",
+  "abi_list",
+  "page_size",
+  "ab_update",
+  "slot_suffix",
   "baseband",
   "gms",
+  "clientid",
   "widevine_level",
   "widevine_source",
   "widevine_inferred_level",
   "patch",
   "vpatch",
   "bpatch",
+  "mainline",
   "fingerprint",
   "vfingerprint",
   "baseos",
+  "vendor_baseos",
   "vendor",
   "model",
   "device",
   "manufacturer",
+  "hw_revision",
   "soc_vendor",
   "soc_model",
   "builddate",
 ] as const;
 
 export type FieldKey = (typeof FIELD_ORDER)[number];
+
+export const CDD_PROP_FIELD_FALLBACK: Partial<Record<FieldKey, string>> = {
+  incremental: "ro.build.version.incremental",
+  sdk_full: "ro.build.version.sdk_full",
+  verity_mode: "ro.boot.veritymode",
+  crypto_state: "ro.crypto.state",
+  crypto_type: "ro.crypto.type",
+  vintf_fcm: "cdd.vintf.target_fcm_level",
+  abi_list: "ro.product.cpu.abilist",
+  page_size: "cdd.memory.page_size",
+  ab_update: "ro.build.ab_update",
+  slot_suffix: "ro.boot.slot_suffix",
+  clientid: "ro.com.google.clientidbase",
+  mainline: "cdd.mainline.version",
+  vendor_baseos: "ro.vendor.build.version.base_os",
+  hw_revision: "ro.boot.hardware.revision",
+};
+
+export const OPTIONAL_EMPTY_FIELDS = new Set<string>([
+  "incremental",
+  "sdk_full",
+  "vintf_fcm",
+  "page_size",
+  "slot_suffix",
+  "mainline",
+  "vendor_baseos",
+  "hw_revision",
+]);
+
+export function formatPageSizeValue(raw: string): string {
+  const bytes = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(bytes) || bytes <= 0 || bytes % 1024 !== 0) {
+    return raw;
+  }
+  return `${bytes / 1024} KB (${bytes} B)`;
+}
 
 export function fieldLabel(key: string): string {
   return t(`selftest.field.${key}`, { defaultValue: key });

@@ -54,6 +54,11 @@ pub const FIELD_SPECS: &[FieldSpec] = &[
         stem_hints: &[],
     },
     FieldSpec {
+        id: "sdk_full",
+        keys: &["ro.build.version.sdk_full"],
+        stem_hints: &[],
+    },
+    FieldSpec {
         id: "firstapi",
         keys: &[
             "ro.product.first_api_level",
@@ -86,6 +91,11 @@ pub const FIELD_SPECS: &[FieldSpec] = &[
         id: "gms",
         keys: &["ro.com.google.gmsversion"],
         stem_hints: &["gmsversion"],
+    },
+    FieldSpec {
+        id: "clientid",
+        keys: &["ro.com.google.clientidbase"],
+        stem_hints: &["clientidbase"],
     },
     FieldSpec {
         id: "patch",
@@ -152,8 +162,38 @@ pub const FIELD_SPECS: &[FieldSpec] = &[
         stem_hints: &["vbmeta.device_state"],
     },
     FieldSpec {
+        id: "verity_mode",
+        keys: &["ro.boot.veritymode"],
+        stem_hints: &["veritymode"],
+    },
+    FieldSpec {
+        id: "crypto_state",
+        keys: &["ro.crypto.state"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "crypto_type",
+        keys: &["ro.crypto.type"],
+        stem_hints: &[],
+    },
+    FieldSpec {
         id: "oem_unlock_allowed",
         keys: &["sys.oem_unlock_allowed"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "ab_update",
+        keys: &["ro.build.ab_update"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "slot_suffix",
+        keys: &["ro.boot.slot_suffix"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "abi_list",
+        keys: &["ro.product.cpu.abilist", "ro.product.cpu.abi"],
         stem_hints: &[],
     },
     FieldSpec {
@@ -169,6 +209,16 @@ pub const FIELD_SPECS: &[FieldSpec] = &[
     FieldSpec {
         id: "manufacturer",
         keys: &["ro.product.manufacturer"],
+        stem_hints: &[],
+    },
+    FieldSpec {
+        id: "hw_revision",
+        keys: &[
+            "ro.boot.hardware.revision",
+            "ro.boot.hwversion",
+            "ro.boot.hwc",
+            "ro.hardware.revision",
+        ],
         stem_hints: &[],
     },
     FieldSpec {
@@ -237,6 +287,18 @@ pub fn extract_key_fields(props: &BTreeMap<String, String>) -> BTreeMap<String, 
     let (soc_vendor, soc_model) = crate::soc::from_props(props);
     out.insert("soc_vendor".to_owned(), soc_vendor);
     out.insert("soc_model".to_owned(), soc_model);
+    for (field_id, prop_key) in [
+        ("incremental", "ro.build.version.incremental"),
+        ("vendor_baseos", "ro.vendor.build.version.base_os"),
+    ] {
+        if let Some(val) = props
+            .get(prop_key)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            out.insert(field_id.to_owned(), val.to_owned());
+        }
+    }
     out
 }
 
@@ -246,6 +308,8 @@ pub const CDD_EXACT_PROPS: &[&str] = &[
     "ro.vendor.api_level",
     "ro.product.first_api_level",
     "ro.build.version.sdk",
+    "ro.build.version.sdk_full",
+    "ro.build.version.incremental",
     "ro.build.version.release",
     "ro.build.version.codename",
     "ro.build.version.preview_sdk",
@@ -314,6 +378,8 @@ pub const CDD_EXACT_PROPS: &[&str] = &[
     "ro.crypto.type",
     "ro.boot.dynamic_partitions",
     "ro.build.ab_update",
+    "ro.boot.slot_suffix",
+    "ro.boot.hardware.revision",
     "ro.boot.vbmeta.avb_version",
     "ro.boot.verifiedbootstate",
     "ro.boot.flash.locked",
@@ -369,7 +435,21 @@ pub const CDD_KEY_PACKAGES: &[&str] = &[
     "com.google.android.gms",
     "com.android.vending",
     "com.google.android.webview",
+    "com.google.android.modulemetadata",
 ];
+
+pub fn parse_mainline_version(dumpsys_raw: &str) -> Option<String> {
+    for line in dumpsys_raw.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("versionName=") {
+            let val = rest.split_whitespace().next().unwrap_or("").trim();
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        }
+    }
+    None
+}
 
 pub fn parse_key_package_versions(pm_version_raw: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -822,5 +902,12 @@ systemId: 21456
         assert_eq!(info.inferred_level, "L3");
         assert_eq!(info.source, "ro.drm.widevine.level");
         assert!(info.level.is_empty());
+    }
+
+    #[test]
+    fn parses_mainline_modulemetadata_version_name() {
+        let raw = "  Package [com.google.android.modulemetadata] (abc):\n    versionCode=361010000 minSdk=36\n    versionName=2026-10-01S+\n";
+        assert_eq!(parse_mainline_version(raw), Some("2026-10-01S+".to_owned()));
+        assert_eq!(parse_mainline_version("no version line"), None);
     }
 }
