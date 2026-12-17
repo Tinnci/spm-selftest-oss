@@ -273,6 +273,7 @@ export type DirectFlashBatchRequest = {
   waitAdb: boolean;
   continueOnError: boolean;
   mtkRebootMode?: MtkRebootMode;
+  mtkFlashMode?: MtkFlashMode;
   selectedPartitions?: string[] | null;
   chinese: boolean;
 };
@@ -322,6 +323,8 @@ export type FlashHistoryEntry = {
 
 export type MtkRebootMode = "preloader" | "download" | "manual";
 
+export type MtkFlashMode = "firmware_upgrade" | "download_only";
+
 export type DirectFlashRequest = {
   path: string;
   candidate?: string;
@@ -335,6 +338,7 @@ export type DirectFlashRequest = {
   reset: boolean;
   waitAdb: boolean;
   mtkRebootMode?: MtkRebootMode;
+  mtkFlashMode?: MtkFlashMode;
   selectedPartitions?: string[] | null;
   chinese: boolean;
 };
@@ -357,6 +361,8 @@ export type DirectFlashResult = {
   adbSerial: string | null;
   adbBootCompleted?: boolean | null;
   adbBuildId?: string | null;
+  mtkFlashMode?: MtkFlashMode | null;
+  mtkFallbackReason?: string | null;
 };
 
 export function resolveFirmwareVersion(

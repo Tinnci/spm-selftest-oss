@@ -40,6 +40,7 @@ import {
   type FlashProgressEvent,
   type FirmwareDownloadProgress,
   type FirmwarePathRoute,
+  type MtkFlashMode,
   type MtkRebootMode,
   type ResolvedFirmware,
   type TargetDiscovery,
@@ -165,6 +166,8 @@ export function DirectFlashDialog({
   const [manualPort, setManualPort] = useState("");
   const [mtkRebootMode, setMtkRebootMode] =
     useState<MtkRebootMode>("preloader");
+  const [mtkFlashMode, setMtkFlashMode] =
+    useState<MtkFlashMode>("firmware_upgrade");
   const [reset, setReset] = useState(true);
   const [autoEnterMode, setAutoEnterMode] = useState(true);
   const [waitAdb, setWaitAdb] = useState(false);
@@ -740,8 +743,19 @@ export function DirectFlashDialog({
     const userdataEntry = (resolved.partitionTable ?? []).find((item) =>
       /^userdata$/i.test(item.name),
     );
+    const isMtkEngine =
+      resolved.engine === "mtk_v5" || resolved.engine === "mtk_v6";
+    const isV6ConsoleXml =
+      resolved.engine === "mtk_v6" &&
+      Boolean(resolved.summary?.includes("WRITE-PARTITIONS"));
+    const effectiveMtkFirmwareUpgrade =
+      isMtkEngine &&
+      mtkFlashMode === "firmware_upgrade" &&
+      !isCustomPartitionSubset &&
+      !isV6ConsoleXml;
     const willWipeUserdata =
       resolved.engine === "unisoc" ||
+      effectiveMtkFirmwareUpgrade ||
       Boolean(
         userdataEntry &&
         (flashMode === "expert" && userdataEntry.selectable
@@ -806,6 +820,7 @@ export function DirectFlashDialog({
       reset,
       waitAdb,
       mtkRebootMode,
+      ...(isMtkEngine && { mtkFlashMode }),
       ...(isCustomPartitionSubset && { selectedPartitions }),
       chinese: language === "zh-CN",
     };
@@ -1368,6 +1383,18 @@ export function DirectFlashDialog({
             targetNotice={targetNotice}
             mtkRebootMode={mtkRebootMode}
             onMtkRebootModeChange={setMtkRebootMode}
+            mtkFlashMode={mtkFlashMode}
+            onMtkFlashModeChange={setMtkFlashMode}
+            mtkFlashModeFallbackReason={
+              mtkFlashMode === "firmware_upgrade"
+                ? isCustomPartitionSubset
+                  ? "selected_partitions"
+                  : resolved.engine === "mtk_v6" &&
+                      resolved.summary?.includes("WRITE-PARTITIONS")
+                    ? "v6_console_xml"
+                    : null
+                : null
+            }
             onEnterDownloadMode={(serial, vendor) =>
               void handleEnterDownloadMode(serial, vendor)
             }

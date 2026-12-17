@@ -10,6 +10,7 @@ import type {
   FlashEngine,
   FlashTarget,
   ModeTransition,
+  MtkFlashMode,
   MtkRebootMode,
   TargetCompatibility,
   TargetDiscovery,
@@ -73,6 +74,9 @@ export function TargetSelector({
   targetNotice = null,
   mtkRebootMode,
   onMtkRebootModeChange,
+  mtkFlashMode = "firmware_upgrade",
+  onMtkFlashModeChange,
+  mtkFlashModeFallbackReason = null,
   onEnterDownloadMode,
   autoEnterMode = true,
   onAutoEnterModeChange,
@@ -105,6 +109,9 @@ export function TargetSelector({
   targetNotice?: { tone: "info" | "error"; text: string } | null;
   mtkRebootMode: MtkRebootMode;
   onMtkRebootModeChange: (mode: MtkRebootMode) => void;
+  mtkFlashMode?: MtkFlashMode;
+  onMtkFlashModeChange?: (mode: MtkFlashMode) => void;
+  mtkFlashModeFallbackReason?: "selected_partitions" | "v6_console_xml" | null;
   onEnterDownloadMode?: (serial: string, vendor: string) => void;
   autoEnterMode?: boolean;
   onAutoEnterModeChange?: (value: boolean) => void;
@@ -388,28 +395,62 @@ export function TargetSelector({
       </div>
 
       {showMtkRebootMode && (
-        <label className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="text-muted-foreground">
-            {t("directFlash.mtkRebootMode")}
-          </span>
-          <select
-            className={selectClass}
-            aria-label={t("directFlash.mtkRebootMode")}
-            value={mtkRebootMode}
-            disabled={busy}
-            onChange={(event) =>
-              onMtkRebootModeChange(event.target.value as MtkRebootMode)
-            }
-          >
-            <option value="preloader">
-              {t("directFlash.mtkReboot.preloader")}
-            </option>
-            <option value="download">
-              {t("directFlash.mtkReboot.download")}
-            </option>
-            <option value="manual">{t("directFlash.mtkReboot.manual")}</option>
-          </select>
-        </label>
+        <div className="grid gap-1.5">
+          {onMtkFlashModeChange && (
+            <div className="grid gap-1">
+              <label className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">
+                  {t("directFlash.mtkFlashMode")}
+                </span>
+                <select
+                  className={selectClass}
+                  aria-label={t("directFlash.mtkFlashMode")}
+                  value={mtkFlashMode}
+                  disabled={busy}
+                  onChange={(event) =>
+                    onMtkFlashModeChange(event.target.value as MtkFlashMode)
+                  }
+                >
+                  <option value="firmware_upgrade">
+                    {t("directFlash.mtkFlash.firmwareUpgrade")}
+                  </option>
+                  <option value="download_only">
+                    {t("directFlash.mtkFlash.downloadOnly")}
+                  </option>
+                </select>
+              </label>
+              {mtkFlashModeFallbackReason && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                  {mtkFlashModeFallbackReason === "selected_partitions"
+                    ? t("directFlash.mtkFlash.fallbackSelectedPartitions")
+                    : t("directFlash.mtkFlash.fallbackV6ConsoleXml")}
+                </p>
+              )}
+            </div>
+          )}
+          <label className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-muted-foreground">
+              {t("directFlash.mtkRebootMode")}
+            </span>
+            <select
+              className={selectClass}
+              aria-label={t("directFlash.mtkRebootMode")}
+              value={mtkRebootMode}
+              disabled={busy}
+              onChange={(event) =>
+                onMtkRebootModeChange(event.target.value as MtkRebootMode)
+              }
+            >
+              <option value="preloader">
+                {t("directFlash.mtkReboot.preloader")}
+              </option>
+              <option value="download">
+                {t("directFlash.mtkReboot.download")}
+              </option>
+              <option value="manual">{t("directFlash.mtkReboot.manual")}</option>
+            </select>
+          </label>
+        </div>
       )}
 
       {primaryTargets.length === 0 && (

@@ -5,7 +5,7 @@ use spm_selftest::flash_core::{
     self, BatchTargetSpec, CacheEntry, CachedFirmwareMatch, ComPortInfo, DirectFlashBatchOptions,
     DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FirmwareCacheOverview,
     FlashEngine, FlashHistoryEntry, FlashProgressEvent, FlashToolKind, FlashToolsOverview,
-    ResolvedFirmware, TargetDiscovery, ToolConfigureResult, ToolScanResult,
+    MtkFlashMode, ResolvedFirmware, TargetDiscovery, ToolConfigureResult, ToolScanResult,
 };
 use tauri::{AppHandle, Manager, ipc::Channel};
 
@@ -25,6 +25,8 @@ pub struct DirectFlashCommandRequest {
     wait_adb: bool,
     mtk_reboot_mode: Option<String>,
     #[serde(default)]
+    mtk_flash_mode: Option<MtkFlashMode>,
+    #[serde(default)]
     selected_partitions: Option<Vec<String>>,
     chinese: bool,
 }
@@ -43,6 +45,8 @@ pub struct DirectFlashBatchCommandRequest {
     wait_adb: bool,
     continue_on_error: bool,
     mtk_reboot_mode: Option<String>,
+    #[serde(default)]
+    mtk_flash_mode: Option<MtkFlashMode>,
     #[serde(default)]
     selected_partitions: Option<Vec<String>>,
     chinese: bool,
@@ -439,6 +443,27 @@ pub async fn flash_execute_version(
         desktop.as_deref(),
         request.chinese,
     );
+    let mtk_mode_note = if matches!(engine, FlashEngine::MtkV5 | FlashEngine::MtkV6) {
+        let is_v6_console_xml = engine == FlashEngine::MtkV6
+            && resolved
+                .summary
+                .as_deref()
+                .is_some_and(|s| s.contains("WRITE-PARTITIONS"));
+        let decision = flash_core::resolve::resolve_mtk_flash_mode(
+            request.mtk_flash_mode,
+            request
+                .selected_partitions
+                .as_ref()
+                .is_some_and(|list| !list.is_empty()),
+            is_v6_console_xml,
+        );
+        Some(flash_core::resolve::mtk_flash_mode_note(
+            decision,
+            request.chinese,
+        ))
+    } else {
+        None
+    };
     let reboot_action_note =
         flash_core::resolve::v6_reboot_action_note(&resolved, request.reset, request.chinese);
 
@@ -464,6 +489,10 @@ pub async fn flash_execute_version(
             if request.reset { "Yes" } else { "No" }
         )
     };
+    if let Some(note) = mtk_mode_note {
+        message.push('\n');
+        message.push_str(&note);
+    }
     if let Some(note) = reboot_action_note {
         message.push('\n');
         message.push_str(&note);
@@ -507,6 +536,7 @@ pub async fn flash_execute_version(
         wait_adb: request.wait_adb,
         port_timeout_secs: Some(60),
         mtk_reboot_mode: request.mtk_reboot_mode,
+        mtk_flash_mode: request.mtk_flash_mode,
         selected_partitions: request.selected_partitions,
     };
 
@@ -562,7 +592,7 @@ pub async fn flash_execute_batch(
     let FlashCommandContext {
         desktop,
         cache_root,
-        resolved: _,
+        resolved,
         engine,
         file_label,
     } = resolve_flash_command_context(&app, &request.path, request.candidate.as_deref()).await?;
@@ -571,7 +601,28 @@ pub async fn flash_execute_batch(
         .iter()
         .map(|item| item.label.as_str())
         .collect();
-    let message = if request.chinese {
+    let mtk_mode_note = if matches!(engine, FlashEngine::MtkV5 | FlashEngine::MtkV6) {
+        let is_v6_console_xml = engine == FlashEngine::MtkV6
+            && resolved
+                .summary
+                .as_deref()
+                .is_some_and(|s| s.contains("WRITE-PARTITIONS"));
+        let decision = flash_core::resolve::resolve_mtk_flash_mode(
+            request.mtk_flash_mode,
+            request
+                .selected_partitions
+                .as_ref()
+                .is_some_and(|list| !list.is_empty()),
+            is_v6_console_xml,
+        );
+        Some(flash_core::resolve::mtk_flash_mode_note(
+            decision,
+            request.chinese,
+        ))
+    } else {
+        None
+    };
+    let mut message = if request.chinese {
         format!(
             "确认按队列依次刷写 {} 台设备？\n引擎：{}\n版本：{}\n目标：\n- {}",
             request.targets.len(),
@@ -588,6 +639,10 @@ pub async fn flash_execute_batch(
             target_list.join("\n- ")
         )
     };
+    if let Some(note) = mtk_mode_note {
+        message.push('\n');
+        message.push_str(&note);
+    }
 
     if !spm_selftest::dialog_util::confirm_warning(
         &app,
@@ -618,6 +673,7 @@ pub async fn flash_execute_batch(
         continue_on_error: request.continue_on_error,
         port_timeout_secs: Some(60),
         mtk_reboot_mode: request.mtk_reboot_mode,
+        mtk_flash_mode: request.mtk_flash_mode,
         selected_partitions: request.selected_partitions,
     };
 

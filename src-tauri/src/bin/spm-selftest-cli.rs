@@ -192,6 +192,8 @@ enum Commands {
         wait_adb: bool,
         #[arg(long)]
         mtk_reboot_mode: Option<String>,
+        #[arg(long, value_enum)]
+        mtk_mode: Option<MtkFlashModeArg>,
         #[arg(long)]
         dry_run: bool,
         #[arg(long)]
@@ -215,6 +217,21 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum MtkFlashModeArg {
+    FirmwareUpgrade,
+    DownloadOnly,
+}
+
+impl From<MtkFlashModeArg> for spm_selftest::flash_core::MtkFlashMode {
+    fn from(arg: MtkFlashModeArg) -> Self {
+        match arg {
+            MtkFlashModeArg::FirmwareUpgrade => Self::FirmwareUpgrade,
+            MtkFlashModeArg::DownloadOnly => Self::DownloadOnly,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -840,6 +857,7 @@ fn run() -> ExitCode {
             no_reset,
             wait_adb,
             mtk_reboot_mode,
+            mtk_mode,
             dry_run,
             yes,
             json,
@@ -875,11 +893,36 @@ fn run() -> ExitCode {
                 let v6_reboot_action = spm_selftest::flash_core::resolve::v6_reboot_action_note(
                     &resolved, !no_reset, false,
                 );
+                let mtk_mode_note = if matches!(
+                    resolved.engine,
+                    Some(
+                        spm_selftest::flash_core::FlashEngine::MtkV5
+                            | spm_selftest::flash_core::FlashEngine::MtkV6
+                    )
+                ) {
+                    let is_v6_console_xml = resolved.engine
+                        == Some(spm_selftest::flash_core::FlashEngine::MtkV6)
+                        && resolved
+                            .summary
+                            .as_deref()
+                            .is_some_and(|s| s.contains("WRITE-PARTITIONS"));
+                    let decision = spm_selftest::flash_core::resolve::resolve_mtk_flash_mode(
+                        mtk_mode.map(Into::into),
+                        false,
+                        is_v6_console_xml,
+                    );
+                    Some(spm_selftest::flash_core::resolve::mtk_flash_mode_note(
+                        decision, false,
+                    ))
+                } else {
+                    None
+                };
                 if json {
                     return print_json(&serde_json::json!({
                         "firmware": resolved,
                         "discovery": discovery,
                         "storageSummary": storage_summary,
+                        "mtkMode": mtk_mode_note,
                         "v6RebootAction": v6_reboot_action,
                     }));
                 }
@@ -897,6 +940,9 @@ fn run() -> ExitCode {
                 }
                 if let Some(storage) = storage_summary {
                     println!("storage={storage}");
+                }
+                if let Some(mode_note) = mtk_mode_note {
+                    println!("mtk_mode={mode_note}");
                 }
                 if let Some(reboot_note) = v6_reboot_action {
                     println!("v6_reboot={reboot_note}");
@@ -974,6 +1020,7 @@ fn run() -> ExitCode {
                 wait_adb,
                 port_timeout_secs: Some(60),
                 mtk_reboot_mode,
+                mtk_flash_mode: mtk_mode.map(Into::into),
                 selected_partitions: None,
             };
             let mut emit = |event: FlashProgressEvent| {

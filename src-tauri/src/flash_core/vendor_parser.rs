@@ -576,9 +576,14 @@ impl VendorStreamParser {
         }
 
         if lower.contains("download succeeded")
+            || lower.contains("firmware upgrade succeeded")
+            || lower.contains("upgrade succeeded")
             || lower.contains("all command exec done")
             || lower.contains("cmd:write-partitions command execute successed")
             || lower.contains("cmd:write-flash command execute successed")
+            || lower.contains("cmd:flash-update command execute successed")
+            || lower.contains("cmd:firmware-upgrade command execute successed")
+            || lower.contains("cmd:flash-all command execute successed")
         {
             self.passed = true;
             self.last_partition_percent = Some(100);

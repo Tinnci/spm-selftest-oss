@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -9,7 +10,7 @@ use super::resolve::{
     parse_flash_mode_info, parse_scatter_xml_partition_table, resolve_vendor_engine,
     scatter_partition_field, small_text_file,
 };
-use super::types::{FlashEngine, ResolvedFirmware};
+use super::types::{FlashEngine, MtkFlashMode, ResolvedFirmware};
 
 pub fn rewrite_v6_port(config: &str, port: &str) -> Result<String, String> {
     use quick_xml::{Reader, Writer, XmlVersion, events::Event};
@@ -433,6 +434,106 @@ pub fn v6_rebase_paths(text: &str, mapping: Option<(&Path, &Path)>) -> Result<St
     String::from_utf8(writer.into_inner()).map_err(|error| error.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MtkFlashModeDecision {
+    pub requested: MtkFlashMode,
+    pub effective: MtkFlashMode,
+    pub fallback_reason: Option<&'static str>,
+}
+
+pub fn resolve_mtk_flash_mode(
+    requested: Option<MtkFlashMode>,
+    has_selected_partitions: bool,
+    is_v6_console_xml: bool,
+) -> MtkFlashModeDecision {
+    let requested = requested.unwrap_or_default();
+    if requested == MtkFlashMode::DownloadOnly {
+        return MtkFlashModeDecision {
+            requested,
+            effective: MtkFlashMode::DownloadOnly,
+            fallback_reason: None,
+        };
+    }
+    if has_selected_partitions {
+        return MtkFlashModeDecision {
+            requested,
+            effective: MtkFlashMode::DownloadOnly,
+            fallback_reason: Some("selected_partitions"),
+        };
+    }
+    if is_v6_console_xml {
+        return MtkFlashModeDecision {
+            requested,
+            effective: MtkFlashMode::DownloadOnly,
+            fallback_reason: Some("v6_console_xml"),
+        };
+    }
+    MtkFlashModeDecision {
+        requested,
+        effective: MtkFlashMode::FirmwareUpgrade,
+        fallback_reason: None,
+    }
+}
+
+pub fn mtk_flash_mode_note(decision: MtkFlashModeDecision, chinese: bool) -> String {
+    match (decision.effective, decision.fallback_reason) {
+        (MtkFlashMode::FirmwareUpgrade, _) => {
+            if chinese {
+                "MTK 模式：Firmware Upgrade（重建分区布局并清空用户数据）".into()
+            } else {
+                "MTK Mode: Firmware Upgrade (rebuilds layout and wipes user data)".into()
+            }
+        }
+        (MtkFlashMode::DownloadOnly, Some("selected_partitions")) => {
+            if chinese {
+                "MTK 模式：Download Only（已勾选指定分区，自动从 Firmware Upgrade 回落）".into()
+            } else {
+                "MTK Mode: Download Only (auto fallback from Firmware Upgrade for partial partition selection)".into()
+            }
+        }
+        (MtkFlashMode::DownloadOnly, Some("v6_console_xml")) => {
+            if chinese {
+                "MTK 模式：Download Only（控制台 XML 仅支持 WRITE-PARTITIONS，自动从 Firmware Upgrade 回落）".into()
+            } else {
+                "MTK Mode: Download Only (auto fallback from Firmware Upgrade for V6 console XML)".into()
+            }
+        }
+        (MtkFlashMode::DownloadOnly, _) => {
+            if chinese {
+                "MTK 模式：Download Only（仅写入启用分区）".into()
+            } else {
+                "MTK Mode: Download Only (writes enabled partitions only)".into()
+            }
+        }
+    }
+}
+
+pub fn build_v6_firmware_upgrade_args(
+    flash_xml: &Path,
+    port: Option<u16>,
+    auth: Option<&Path>,
+    reset: bool,
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("-c"),
+        OsString::from("firmware-upgrade"),
+        OsString::from("-f"),
+        flash_xml.as_os_str().to_os_string(),
+    ];
+    if let Some(p) = port.filter(|&p| p > 0) {
+        args.push(OsString::from("-p"));
+        args.push(OsString::from(format!("COM{p}")));
+    }
+    if let Some(auth_path) = auth {
+        args.push(OsString::from("-a"));
+        args.push(auth_path.as_os_str().to_os_string());
+    }
+    if reset {
+        args.push(OsString::from("-b"));
+    }
+    args
+}
+
 pub fn v5_config(
     chip: &str,
     storage: &str,
@@ -440,6 +541,26 @@ pub fn v5_config(
     scatter: &Path,
     da: &Path,
     auth: Option<&Path>,
+) -> String {
+    v5_config_with_mode(
+        chip,
+        storage,
+        port,
+        scatter,
+        da,
+        auth,
+        MtkFlashMode::DownloadOnly,
+    )
+}
+
+pub fn v5_config_with_mode(
+    chip: &str,
+    storage: &str,
+    port: &str,
+    scatter: &Path,
+    da: &Path,
+    auth: Option<&Path>,
+    mode: MtkFlashMode,
 ) -> String {
     let xml = |path: &Path| quick_xml::escape::escape(path.to_string_lossy()).into_owned();
     let auth = auth
@@ -450,6 +571,10 @@ pub fn v5_config(
     } else {
         format!(" com-port=\"{}\"", quick_xml::escape::escape(port.trim()))
     };
+    let command_tag = match mode {
+        MtkFlashMode::FirmwareUpgrade => "<firmware-upgrade/>",
+        MtkFlashMode::DownloadOnly => "<download-only/>",
+    };
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <flashtool-config version="2.0"><general>
@@ -457,7 +582,7 @@ pub fn v5_config(
 <download-agent>{}</download-agent><scatter>{}</scatter>{auth}
 <connection type="BromUSB" high-speed="true" power="AutoDetect"{port_attr} brom_timeout_ms="60000" da_timeout_ms="60000" />
 <checksum-level>both</checksum-level></general>
-<commands><download-only/></commands></flashtool-config>"#,
+<commands>{command_tag}</commands></flashtool-config>"#,
         xml(da),
         xml(scatter)
     )
@@ -1249,5 +1374,89 @@ mod tests {
         assert!(filtered.contains(r#"name="boot""#));
         assert!(!filtered.contains(r#"name="preloader""#));
         assert!(!filtered.contains(r#"name="userdata""#));
+    }
+
+    #[test]
+    fn v5_config_with_mode_switches_firmware_upgrade_and_download_only() {
+        let upgrade = super::v5_config_with_mode(
+            "MT6768",
+            "EMMC",
+            "COM5",
+            Path::new("scatter.txt"),
+            Path::new("da.bin"),
+            None,
+            super::MtkFlashMode::FirmwareUpgrade,
+        );
+        assert!(upgrade.contains("<commands><firmware-upgrade/></commands>"));
+
+        let dl = super::v5_config_with_mode(
+            "MT6768",
+            "EMMC",
+            "COM5",
+            Path::new("scatter.txt"),
+            Path::new("da.bin"),
+            None,
+            super::MtkFlashMode::DownloadOnly,
+        );
+        assert!(dl.contains("<commands><download-only/></commands>"));
+    }
+
+    #[test]
+    fn resolve_mtk_flash_mode_defaults_to_firmware_upgrade_with_preflight_fallbacks() {
+        let default_full = super::resolve_mtk_flash_mode(None, false, false);
+        assert_eq!(default_full.effective, super::MtkFlashMode::FirmwareUpgrade);
+        assert_eq!(default_full.fallback_reason, None);
+
+        let partial = super::resolve_mtk_flash_mode(None, true, false);
+        assert_eq!(partial.effective, super::MtkFlashMode::DownloadOnly);
+        assert_eq!(partial.fallback_reason, Some("selected_partitions"));
+
+        let v6_console = super::resolve_mtk_flash_mode(None, false, true);
+        assert_eq!(v6_console.effective, super::MtkFlashMode::DownloadOnly);
+        assert_eq!(v6_console.fallback_reason, Some("v6_console_xml"));
+
+        let explicit_dl = super::resolve_mtk_flash_mode(
+            Some(super::MtkFlashMode::DownloadOnly),
+            false,
+            false,
+        );
+        assert_eq!(explicit_dl.effective, super::MtkFlashMode::DownloadOnly);
+        assert_eq!(explicit_dl.fallback_reason, None);
+    }
+
+    #[test]
+    fn build_v6_firmware_upgrade_args_formats_cli_flags() {
+        let args = super::build_v6_firmware_upgrade_args(
+            Path::new(r"C:\fw\flash.xml"),
+            Some(7),
+            Some(Path::new(r"C:\fw\oem.auth")),
+            true,
+        );
+        let strings: Vec<String> = args
+            .iter()
+            .map(|item| item.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            strings,
+            vec![
+                "-c",
+                "firmware-upgrade",
+                "-f",
+                r"C:\fw\flash.xml",
+                "-p",
+                "COM7",
+                "-a",
+                r"C:\fw\oem.auth",
+                "-b",
+            ]
+        );
+
+        let minimal =
+            super::build_v6_firmware_upgrade_args(Path::new("flash.xml"), None, None, false);
+        let min_strings: Vec<String> = minimal
+            .iter()
+            .map(|item| item.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(min_strings, vec!["-c", "firmware-upgrade", "-f", "flash.xml"]);
     }
 }

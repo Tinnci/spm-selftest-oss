@@ -33,8 +33,8 @@ At startup the desktop app checks known tool locations. A single directory outsi
 | Engine | Detected Files | Tool Location | Key Guardrails |
 | --- | --- | --- | --- |
 | **UNISOC** | `.pac` | `Desktop\UNISOC download tools\Bin\CmdDloader.exe` | Full header + data CRC16 verification, `WriteEfuse=0`, requires `Download Result = Passed;` |
-| **MTK V5** | `*_scatter.txt` | `Desktop\SP_Flash_Tool_Selector_*\SP_Flash_Tool_V5\flash_tool.exe` | Auto-discovers DA `.bin` and `.auth`, validates all enabled scatter images, runs `download-only` |
-| **MTK V6** | `cflashtool-config` `.xml` | `Desktop\SP_Flash_Tool_Selector_*\SP_Flash_Tool_V6\SPFlashToolV6.exe` | Rewrites `com_port_name`, rebases staged paths, whitelists `WRITE-PARTITIONS` + optional `REBOOT` only |
+| **MTK V5** | `*_scatter.txt` | `Desktop\SP_Flash_Tool_Selector_*\SP_Flash_Tool_V5\flash_tool.exe` | Auto-discovers DA `.bin` and `.auth`, validates all enabled scatter images, defaults to `firmware-upgrade` with `download-only` fallback |
+| **MTK V6** | `flash.xml` / `cflashtool-config` `.xml` | `Desktop\SP_Flash_Tool_Selector_*\SP_Flash_Tool_V6\SPFlashToolV6.exe` | Defaults to `-c firmware-upgrade -f flash.xml` for full packages; falls back to `WRITE-PARTITIONS` + optional `REBOOT` console XML for partial partitions or console XML |
 | **Fastboot** | `.img` or multi-partition `.img` folder | Bundled `tools/fastboot`, `PATH`, `ANDROID_SDK_ROOT`, `ANDROID_HOME` | Requires unlocked bootloader, validates non-empty images, auto-switches to `fastbootd` for dynamic partitions |
 
 ## Multi-Device Discovery & Recommendation

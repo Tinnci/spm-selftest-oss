@@ -12,18 +12,20 @@ use super::device_cmd::{
 use super::logs::append_flash_log_lines;
 use super::ports::{list_com_ports, matches_engine_port, wait_for_com_port};
 use super::resolve::{
-    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, V5OptionIniGuard,
-    build_v6_console_config_from_flash_mode, filter_v5_scatter, filter_v6_partitions,
-    find_mtk_companion_files, is_v6_flash_mode_xml_text, normalize_path, parse_scatter_summary,
-    resolve_adb, resolve_fastboot, resolve_vendor_engine, resolve_version, rewrite_v6_port,
-    small_text_file, stage_research_tool, v5_config, v6_rebase_paths, v6_reboot,
-    validate_fastboot_images, validate_scatter_images, validate_v6,
+    DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, MtkFlashModeDecision, V5OptionIniGuard,
+    build_v6_console_config_from_flash_mode, build_v6_firmware_upgrade_args, filter_v5_scatter,
+    filter_v6_partitions, find_mtk_companion_files, is_v6_flash_mode_xml_text, normalize_path,
+    parse_scatter_summary, resolve_adb, resolve_fastboot, resolve_mtk_flash_mode,
+    resolve_vendor_engine, resolve_version, rewrite_v6_port, small_text_file, stage_research_tool,
+    v5_config_with_mode, v6_rebase_paths, v6_reboot, validate_fastboot_images,
+    validate_scatter_images, validate_v6,
 };
 use super::staging::{StagingDir, execution_payload};
 use super::types::{
     AdbReconnectStatus, BatchTargetOutcome, BatchTargetSpec, DirectFlashBatchOptions,
     DirectFlashBatchResult, DirectFlashOptions, DirectFlashResult, FastbootImage, FlashEngine,
-    FlashProgressEvent, FlashStage, FlashUserAction, ResolvedFirmware, WriteConfirmation,
+    FlashProgressEvent, FlashStage, FlashUserAction, MtkFlashMode, ResolvedFirmware,
+    WriteConfirmation,
 };
 use super::vendor_runner::{run_vendor_streaming, run_vendor_streaming_with_trigger};
 
@@ -89,6 +91,7 @@ struct TargetExecutionParams<'a> {
     wait_adb: bool,
     port_timeout_secs: Option<u64>,
     mtk_reboot_mode: Option<&'a str>,
+    mtk_flash_mode: Option<MtkFlashMode>,
     selected_partitions: Option<&'a [String]>,
     pac_verified: bool,
     ctx: Option<(&'a str, usize, usize)>,
@@ -498,6 +501,7 @@ fn execute_mtk_v5_target(
     suffix: &str,
     log_path: &Path,
     used_port: &mut Option<u16>,
+    mtk_decision: &mut Option<MtkFlashModeDecision>,
     params: &TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
@@ -505,6 +509,27 @@ fn execute_mtk_v5_target(
     let scatter_text = small_text_file(&scatter_path)?;
     let (chip, storage) = parse_scatter_summary(&scatter_text)?;
     validate_scatter_images(&scatter_path)?;
+    let decision = resolve_mtk_flash_mode(
+        params.mtk_flash_mode,
+        params.selected_partitions.is_some(),
+        false,
+    );
+    *mtk_decision = Some(decision);
+    if let Some(reason) = decision.fallback_reason {
+        let msg = format!(
+            "MTK V5 preflight fallback: Firmware Upgrade -> Download Only ({reason})."
+        );
+        append_flash_log_lines(log_path, &[msg.clone()]);
+        emit_event(
+            on_progress,
+            FlashStage::Resolving,
+            msg,
+            None,
+            Some("mtk_mode_fallback"),
+            None,
+            params.ctx,
+        );
+    }
     let effective_scatter_path = if let Some(selected) = params.selected_partitions {
         let filtered = filter_v5_scatter(&scatter_text, selected)?;
         let filtered_path = staging.path().join(format!("scatter-filtered{suffix}.txt"));
@@ -537,8 +562,9 @@ fn execute_mtk_v5_target(
     let exe = resolve_vendor_engine(FlashEngine::MtkV5, params.desktop_dir)
         .ok_or("SP Flash Tool V5 was not found.")?;
     let _v5_option_guard = V5OptionIniGuard::apply(&exe, params.reset)?;
-    let label = format!("MTK V5 ({chip})");
+    let label = format!("MTK V5 ({chip} · {})", decision.effective.display_label());
     let config_path = staging.path().join(format!("v5-console{suffix}.xml"));
+    let effective_mode = decision.effective;
 
     let partition_plan = build_partition_progress_plan(resolved, params.selected_partitions);
     run_download_tool_target(
@@ -552,13 +578,14 @@ fn execute_mtk_v5_target(
         on_progress,
         move |port| {
             let port_name = port.map(|p| format!("COM{p}")).unwrap_or_default();
-            let xml = v5_config(
+            let xml = v5_config_with_mode(
                 &chip,
                 storage,
                 &port_name,
                 &effective_scatter_path,
                 &da_path,
                 auth_path.as_deref(),
+                effective_mode,
             );
             fs::write(&config_path, xml).map_err(|error| error.to_string())?;
             Ok(vec![OsString::from("-i"), config_path.into_os_string()])
@@ -574,6 +601,7 @@ fn execute_mtk_v6_target(
     suffix: &str,
     log_path: &Path,
     used_port: &mut Option<u16>,
+    mtk_decision: &mut Option<MtkFlashModeDecision>,
     params: &TargetExecutionParams<'_>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<(i32, bool, String), String> {
@@ -581,7 +609,67 @@ fn execute_mtk_v6_target(
     let exe = resolve_vendor_engine(FlashEngine::MtkV6, params.desktop_dir)
         .ok_or("SP Flash Tool V6 was not found.")?;
     let raw_xml = small_text_file(&xml_path)?;
-    let console_xml = if is_v6_flash_mode_xml_text(&raw_xml) {
+    let is_flash_mode = is_v6_flash_mode_xml_text(&raw_xml);
+    let decision = resolve_mtk_flash_mode(
+        params.mtk_flash_mode,
+        params.selected_partitions.is_some(),
+        !is_flash_mode,
+    );
+    *mtk_decision = Some(decision);
+    if let Some(reason) = decision.fallback_reason {
+        let msg = format!(
+            "MTK V6 preflight fallback: Firmware Upgrade -> Download Only ({reason})."
+        );
+        append_flash_log_lines(log_path, &[msg.clone()]);
+        emit_event(
+            on_progress,
+            FlashStage::Resolving,
+            msg,
+            None,
+            Some("mtk_mode_fallback"),
+            None,
+            params.ctx,
+        );
+    }
+
+    let partition_plan = build_partition_progress_plan(resolved, params.selected_partitions);
+    if decision.effective == MtkFlashMode::FirmwareUpgrade {
+        let v6_log_dir = staging.path().join(format!("v6-logs{suffix}"));
+        fs::create_dir_all(&v6_log_dir).map_err(|error| error.to_string())?;
+        // Validate flash.xml, referenced scatter XML, and all enabled partition images before launch.
+        let _ = build_v6_console_config_from_flash_mode(&xml_path, &raw_xml, &v6_log_dir, false)?;
+        let xml_dir = xml_path.parent().unwrap_or(local_root);
+        let (_, auto_auth) = find_mtk_companion_files(xml_dir, params.desktop_dir);
+        let auth_path = params
+            .auth_path
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_path)
+            .transpose()?
+            .or(auto_auth)
+            .or_else(|| resolved.auth_path.clone());
+        let reset = params.reset;
+        return run_download_tool_target(
+            FlashEngine::MtkV6,
+            &exe,
+            log_path,
+            used_port,
+            params,
+            "MTK V6 · Firmware Upgrade",
+            &partition_plan,
+            on_progress,
+            move |port| {
+                Ok(build_v6_firmware_upgrade_args(
+                    &xml_path,
+                    port,
+                    auth_path.as_deref(),
+                    reset,
+                ))
+            },
+        );
+    }
+
+    let console_xml = if is_flash_mode {
         let v6_log_dir = staging.path().join(format!("v6-logs{suffix}"));
         fs::create_dir_all(&v6_log_dir).map_err(|error| error.to_string())?;
         build_v6_console_config_from_flash_mode(
@@ -609,14 +697,13 @@ fn execute_mtk_v6_target(
     validate_v6(&preflight_xml, "COM1")?;
     let config_path = staging.path().join(format!("v6-console{suffix}.xml"));
 
-    let partition_plan = build_partition_progress_plan(resolved, params.selected_partitions);
     run_download_tool_target(
         FlashEngine::MtkV6,
         &exe,
         log_path,
         used_port,
         params,
-        "MTK V6",
+        "MTK V6 · Download Only",
         &partition_plan,
         on_progress,
         move |port| {
@@ -907,9 +994,17 @@ fn execute_target_with_payload(
                 "mtk_reboot_mode: {}",
                 params.mtk_reboot_mode.unwrap_or("default")
             ),
+            format!(
+                "mtk_flash_mode: {}",
+                params
+                    .mtk_flash_mode
+                    .unwrap_or_default()
+                    .as_str()
+            ),
         ],
     );
 
+    let mut mtk_decision: Option<MtkFlashModeDecision> = None;
     let run_result = match engine {
         FlashEngine::Unisoc => execute_unisoc_target(
             resolved,
@@ -928,6 +1023,7 @@ fn execute_target_with_payload(
             &suffix,
             &log_path,
             &mut used_port,
+            &mut mtk_decision,
             &params,
             on_progress,
         ),
@@ -938,6 +1034,7 @@ fn execute_target_with_payload(
             &suffix,
             &log_path,
             &mut used_port,
+            &mut mtk_decision,
             &params,
             on_progress,
         ),
@@ -1114,6 +1211,10 @@ fn execute_target_with_payload(
         adb_serial: final_adb_serial,
         adb_boot_completed,
         adb_build_id,
+        mtk_flash_mode: mtk_decision.map(|d| d.effective),
+        mtk_fallback_reason: mtk_decision
+            .and_then(|d| d.fallback_reason)
+            .map(str::to_owned),
     })
 }
 
@@ -1183,6 +1284,7 @@ pub fn execute_version(
             wait_adb: options.wait_adb,
             port_timeout_secs: options.port_timeout_secs,
             mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
+            mtk_flash_mode: options.mtk_flash_mode,
             selected_partitions: options.selected_partitions.as_deref(),
             pac_verified: false,
             ctx: None,
@@ -1259,6 +1361,7 @@ pub fn execute_batch(
                 wait_adb: options.wait_adb,
                 port_timeout_secs: options.port_timeout_secs,
                 mtk_reboot_mode: options.mtk_reboot_mode.as_deref(),
+                mtk_flash_mode: options.mtk_flash_mode,
                 selected_partitions: options.selected_partitions.as_deref(),
                 pac_verified: engine == FlashEngine::Unisoc,
                 ctx,

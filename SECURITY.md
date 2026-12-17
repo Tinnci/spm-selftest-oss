@@ -16,7 +16,7 @@
   - Verifies PAC header + data CRC16 checksums before UNISOC flashing.
   - Enforces zip-slip path traversal checks, symlink rejection, entry count limits (`512`), and uncompressed size limits (`32 GiB`) during `.zip` extraction.
   - Verifies SMB/remote files do not change size or timestamp mid-staging.
-  - Enforces `WriteEfuse=0` in ResearchDownload profiles, `download-only` in MTK V5, and a strict XML tag/DTD whitelist in MTK V6.
+  - Enforces `WriteEfuse=0` in ResearchDownload profiles, `firmware-upgrade` (with `download-only` fallback) in MTK V5, and native `-c firmware-upgrade` (for `flash.xml`) or a strict `WRITE-PARTITIONS` XML tag/DTD whitelist (for console XML / `download-only`) in MTK V6.
 - **Signed Desktop Updates**: Release installers and portable binaries are signed with Tauri's Ed25519 updater key and verified against the embedded public key before installation.
 
 ## Reporting a Vulnerability

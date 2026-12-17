@@ -11,6 +11,30 @@ pub enum FlashEngine {
     Fastboot,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MtkFlashMode {
+    #[default]
+    FirmwareUpgrade,
+    DownloadOnly,
+}
+
+impl MtkFlashMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirmwareUpgrade => "firmware_upgrade",
+            Self::DownloadOnly => "download_only",
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::FirmwareUpgrade => "Firmware Upgrade",
+            Self::DownloadOnly => "Download Only",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FastbootImage {
@@ -151,6 +175,8 @@ pub struct DirectFlashBatchOptions {
     #[serde(default)]
     pub mtk_reboot_mode: Option<String>,
     #[serde(default)]
+    pub mtk_flash_mode: Option<MtkFlashMode>,
+    #[serde(default)]
     pub selected_partitions: Option<Vec<String>>,
 }
 
@@ -213,6 +239,8 @@ pub struct DirectFlashOptions {
     #[serde(default)]
     pub mtk_reboot_mode: Option<String>,
     #[serde(default)]
+    pub mtk_flash_mode: Option<MtkFlashMode>,
+    #[serde(default)]
     pub selected_partitions: Option<Vec<String>>,
 }
 
@@ -248,6 +276,10 @@ pub struct DirectFlashResult {
     pub adb_serial: Option<String>,
     pub adb_boot_completed: Option<bool>,
     pub adb_build_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtk_flash_mode: Option<MtkFlashMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtk_fallback_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

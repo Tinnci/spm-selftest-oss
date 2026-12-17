@@ -224,6 +224,8 @@ mod tests {
             adb_serial: Some("DEV1".into()),
             adb_boot_completed: None,
             adb_build_id: None,
+            mtk_flash_mode: None,
+            mtk_fallback_reason: None,
         };
         let ok_entry = build_history_entry(
             "D:\\fw",
