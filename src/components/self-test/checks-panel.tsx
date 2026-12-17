@@ -28,6 +28,9 @@ const checkIcons = {
 const CDD_CHECK_CODES = new Set([
   "smr_api_level_prop_changed",
   "smr_cdd_prop_changed",
+  "smr_kernel_kmi_changed",
+  "smr_kernel_regression",
+  "smr_kernel_kmi_compatible",
   "smr_features_changed",
   "smr_packages_changed",
   "smr_cdd_frozen_ok",

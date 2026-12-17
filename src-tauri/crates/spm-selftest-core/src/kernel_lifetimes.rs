@@ -39,6 +39,7 @@ pub struct ParsedKernelRelease {
     pub minor: u32,
     pub patch: u32,
     pub android_branch_release: Option<u32>,
+    pub kmi_generation: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,15 +102,22 @@ pub fn parse_kernel_release(raw: &str) -> Option<ParsedKernelRelease> {
     }
     let (major, minor, patch) = parse_major_minor_patch(trimmed)?;
     let lower = trimmed.to_ascii_lowercase();
-    let android_branch_release = lower.find("-android").and_then(|idx| {
-        let rest = &lower[idx + "-android".len()..];
-        extract_leading_u32(rest)
-    });
+    let (android_branch_release, kmi_generation) = lower
+        .find("-android")
+        .map(|idx| {
+            let rest = &lower[idx + "-android".len()..];
+            let branch = extract_leading_u32(rest);
+            let after_branch = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+            let kmi = after_branch.strip_prefix('-').and_then(extract_leading_u32);
+            (branch, kmi)
+        })
+        .unwrap_or((None, None));
     Some(ParsedKernelRelease {
         major,
         minor,
         patch,
         android_branch_release,
+        kmi_generation,
     })
 }
 

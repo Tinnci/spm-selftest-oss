@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{Local, NaiveDate};
 
-use crate::kernel_lifetimes::{KERNEL_EOL_WARN_DAYS, bundled_db, lookup_eol};
+use crate::kernel_lifetimes::{KERNEL_EOL_WARN_DAYS, bundled_db, lookup_eol, parse_kernel_release};
 use crate::self_test::{SelfTestCheck, SelfTestRecord};
 
 pub const DEFAULT_PATCH_VALID_DAYS: u32 = 90;
@@ -517,7 +517,6 @@ const SMR_CDD_OPTIONAL_FROZEN_PROPS: &[&str] = &[
     "cdd.display.size",
     "cdd.display.density",
     "cdd.vintf.target_fcm_level",
-    "cdd.kernel.release",
 ];
 
 fn is_valid_baseos_value(raw: &str) -> bool {
@@ -750,6 +749,67 @@ fn evaluate_cdd_checks(
                         ("current", display_prop(right_val)),
                     ],
                 ));
+            }
+        }
+
+        let left_kernel = base
+            .cdd_props
+            .get("cdd.kernel.release")
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim();
+        let right_kernel = record
+            .cdd_props
+            .get("cdd.kernel.release")
+            .map(String::as_str)
+            .unwrap_or("")
+            .trim();
+        if !left_kernel.is_empty() && !right_kernel.is_empty() && left_kernel != right_kernel {
+            match (
+                parse_kernel_release(left_kernel),
+                parse_kernel_release(right_kernel),
+            ) {
+                (Some(left), Some(right))
+                    if left.major == right.major
+                        && left.minor == right.minor
+                        && left.android_branch_release == right.android_branch_release
+                        && left.kmi_generation == right.kmi_generation =>
+                {
+                    if right.patch < left.patch {
+                        had_smr_violation = true;
+                        checks.push(with(
+                            "error",
+                            "smr_kernel_regression",
+                            [
+                                ("prop", "cdd.kernel.release".to_owned()),
+                                ("baseline", display_prop(left_kernel)),
+                                ("current", display_prop(right_kernel)),
+                            ],
+                        ));
+                    } else {
+                        checks.push(with(
+                            "pass",
+                            "smr_kernel_kmi_compatible",
+                            [
+                                ("prop", "cdd.kernel.release".to_owned()),
+                                ("baseline", display_prop(left_kernel)),
+                                ("current", display_prop(right_kernel)),
+                            ],
+                        ));
+                    }
+                }
+                _ => {
+                    had_smr_violation = true;
+                    checks.push(with(
+                        "error",
+                        "smr_kernel_kmi_changed",
+                        [
+                            ("prop", "cdd.kernel.release".to_owned()),
+                            ("baseline", display_prop(left_kernel)),
+                            ("current", display_prop(right_kernel)),
+                        ],
+                    ));
+                }
             }
         }
     } else {
@@ -1575,5 +1635,46 @@ mod tests {
             .cdd_props
             .insert("cdd.mainline.version".into(), "2026-11-01".into());
         assert!(has(&evaluate(&valid, None), "mainline_valid", "pass"));
+    }
+
+    #[test]
+    fn smr_kernel_upgrade_within_same_kmi_passes_and_cross_kmi_or_regression_blocks() {
+        let mut base = record("MR");
+        base.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "5.15.185-android13-8-gcbd446aedda5-dirty-ab72".into(),
+        );
+
+        let mut same_kmi = record("SMR");
+        same_kmi.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "5.15.206-android13-8-00017-g91eb7ccd3875-ab15936213".into(),
+        );
+        let ok_checks = evaluate(&same_kmi, Some(&base));
+        assert!(has(&ok_checks, "smr_kernel_kmi_compatible", "pass"));
+        assert!(!ok_checks.iter().any(|c| c.code == "smr_cdd_prop_changed"));
+        assert!(!ok_checks.iter().any(|c| c.code == "smr_kernel_kmi_changed"));
+
+        let mut cross_kmi = record("SMR");
+        cross_kmi.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "5.15.206-android13-9-g1234567890-ab999".into(),
+        );
+        assert!(has(
+            &evaluate(&cross_kmi, Some(&base)),
+            "smr_kernel_kmi_changed",
+            "error"
+        ));
+
+        let mut regressed = record("SMR");
+        regressed.cdd_props.insert(
+            "cdd.kernel.release".into(),
+            "5.15.178-android13-8-g1234567890-ab111".into(),
+        );
+        assert!(has(
+            &evaluate(&regressed, Some(&base)),
+            "smr_kernel_regression",
+            "error"
+        ));
     }
 }
