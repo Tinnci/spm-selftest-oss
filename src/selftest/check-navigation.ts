@@ -46,6 +46,7 @@ const SINGLE_FIELD_BY_CODE: Record<string, string> = {
   patch_format_invalid: "patch",
   patch_valid: "patch",
   patch_expired: "patch",
+  patch_mada_grace: "patch",
   patch_expiring: "patch",
   patch_mr_exception: "patch",
   baseos_empty: "baseos",

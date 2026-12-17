@@ -125,7 +125,7 @@ const detail = {
     {
       level: "pass" as const,
       code: "patch_valid",
-      params: { expiry: "2027-01-30" },
+      params: { expiry: "2027-01-31", lock_date: "2027-02-28" },
     },
   ],
   fields: {
@@ -529,7 +529,9 @@ describe("SelfTestPage", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByLabelText("核对人")).toBeNull();
     expect(
-      await within(dialog).findByText("安全补丁在有效期内（至 2027-01-30）"),
+      await within(dialog).findByText(
+        "安全补丁在 MADA 有效期内（至 2027-01-31，锁 MADA 日 2027-02-28）",
+      ),
     ).toBeTruthy();
     expect(within(dialog).getByText("阻断")).toBeTruthy();
     expect(within(dialog).getByText("警告")).toBeTruthy();
@@ -666,7 +668,8 @@ describe("SelfTestPage", () => {
     await screen.findByRole("heading", { name: summary.name });
     const panel = screen.getByRole("region", { name: "校验结果" });
     const pass = await within(panel).findByRole("button", { name: "通过 1" });
-    const check = "安全补丁在有效期内（至 2027-01-30）";
+    const check =
+      "安全补丁在 MADA 有效期内（至 2027-01-31，锁 MADA 日 2027-02-28）";
     expect(within(panel).queryByText(check)).toBeNull();
     await user.click(pass);
     expect(within(panel).getByText(check)).toBeTruthy();

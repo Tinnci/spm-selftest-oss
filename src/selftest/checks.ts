@@ -5,13 +5,41 @@ import type {
   TestType,
 } from "../api/self_test";
 import { t } from "../i18n";
+import { MADA_LOCK_GRACE_DAYS } from "./date";
 import { fieldLabel } from "./report";
+
+function addUtcDays(isoDay: string, days: number): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDay.trim());
+  if (!match) return null;
+  const ms =
+    Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) +
+    days * 86_400_000;
+  const date = new Date(ms);
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
 
 export function checkText(check: SelfTestCheck): string {
   const params: Record<string, string> = { ...check.params };
   if (params.role && check.code.startsWith("preflight_"))
     params.role = t(`selftest.pf.role.${params.role}`);
   if (params.field) params.field = fieldLabel(params.field);
+  if (
+    (check.code === "patch_valid" ||
+      check.code === "patch_expiring" ||
+      check.code === "patch_mada_grace" ||
+      check.code === "patch_expired") &&
+    params.expiry &&
+    !params.lock_date
+  ) {
+    const lockDate = addUtcDays(params.expiry, MADA_LOCK_GRACE_DAYS);
+    if (lockDate) params.lock_date = lockDate;
+  }
+  if (check.code === "patch_expired" && !params.grace_days) {
+    params.grace_days = String(MADA_LOCK_GRACE_DAYS);
+  }
   return t(`selftest.check.${check.code}`, params);
 }
 

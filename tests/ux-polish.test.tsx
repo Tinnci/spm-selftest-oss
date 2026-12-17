@@ -41,18 +41,49 @@ vi.mock("@/api/shell", () => ({
 
 describe("UX polish helpers and components", () => {
   afterEach(() => cleanup());
-  it("computes patchCountdown for valid, soon, and expired dates", () => {
-    const valid = patchCountdown("2026-11-01", "2026-11-10", 90);
-    expect(valid).toEqual({ remainingDays: 81, expired: false, soon: false });
-
-    const soon = patchCountdown("2026-08-20", "2026-11-10", 90);
-    expect(soon).toEqual({ remainingDays: 8, expired: false, soon: true });
-
-    const expired = patchCountdown("2026-07-01", "2026-11-10", 90);
-    expect(expired).toEqual({
-      remainingDays: -42,
-      expired: true,
+  it("computes patchCountdown for MADA month-end validity, grace period, and lock dates", () => {
+    const valid = patchCountdown("2026-11-05", "2026-11-10");
+    expect(valid).toEqual({
+      remainingDays: 82,
+      graceRemainingDays: 110,
+      expired: false,
+      inGrace: false,
       soon: false,
+      expiry: "2027-01-31",
+      lockDate: "2027-02-28",
+    });
+
+    const soon = patchCountdown("2026-09-05", "2026-11-10");
+    expect(soon).toEqual({
+      remainingDays: 20,
+      graceRemainingDays: 48,
+      expired: false,
+      inGrace: false,
+      soon: true,
+      expiry: "2026-11-30",
+      lockDate: "2026-12-28",
+    });
+
+    const grace = patchCountdown("2026-08-05", "2026-11-10");
+    expect(grace).toEqual({
+      remainingDays: -10,
+      graceRemainingDays: 18,
+      expired: false,
+      inGrace: true,
+      soon: false,
+      expiry: "2026-10-31",
+      lockDate: "2026-11-28",
+    });
+
+    const expired = patchCountdown("2026-07-05", "2026-11-10");
+    expect(expired).toEqual({
+      remainingDays: -41,
+      graceRemainingDays: -13,
+      expired: true,
+      inGrace: false,
+      soon: false,
+      expiry: "2026-09-30",
+      lockDate: "2026-10-28",
     });
   });
 

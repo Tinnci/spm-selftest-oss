@@ -6,6 +6,7 @@ use crate::kernel_lifetimes::{KERNEL_EOL_WARN_DAYS, bundled_db, lookup_eol, pars
 use crate::self_test::{SelfTestCheck, SelfTestRecord};
 
 pub const DEFAULT_PATCH_VALID_DAYS: u32 = 90;
+pub const MADA_LOCK_GRACE_DAYS: i64 = 28;
 pub const CHECK_RULES_VERSION: u32 = 1;
 const EXPIRY_WARN_DAYS: i64 = 30;
 
@@ -81,9 +82,20 @@ pub fn valid_days(record: &SelfTestRecord) -> i64 {
     }
 }
 
+pub fn mada_patch_expiry(patch: NaiveDate) -> Option<NaiveDate> {
+    let total_months = (patch.year() as i64) * 12 + (patch.month() as i64 - 1) + 3;
+    let next_year = i32::try_from(total_months.div_euclid(12)).ok()?;
+    let next_month = u32::try_from(total_months.rem_euclid(12) + 1).ok()?;
+    NaiveDate::from_ymd_opt(next_year, next_month, 1)?.pred_opt()
+}
+
 pub fn patch_expiry(record: &SelfTestRecord) -> Option<NaiveDate> {
     let patch = parse_date(field(record, "patch"))?;
-    patch.checked_add_signed(chrono::Duration::days(valid_days(record)))
+    mada_patch_expiry(patch)
+}
+
+pub fn patch_mada_lock_date(record: &SelfTestRecord) -> Option<NaiveDate> {
+    patch_expiry(record)?.checked_add_signed(chrono::Duration::days(MADA_LOCK_GRACE_DAYS))
 }
 
 fn is_mr(record: &SelfTestRecord) -> bool {
@@ -166,20 +178,26 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
     };
 
     if let Some(patch) = patch {
-        let days = valid_days(record);
-        let expiry = patch
-            .checked_add_signed(chrono::Duration::days(days))
-            .unwrap_or(patch);
+        let expiry = mada_patch_expiry(patch).unwrap_or(patch);
+        let lock_date = expiry
+            .checked_add_signed(chrono::Duration::days(MADA_LOCK_GRACE_DAYS))
+            .unwrap_or(expiry);
         let remaining = (expiry - reference).num_days();
+        let grace_remaining = (lock_date - reference).num_days();
         let params = [
             ("patch", patch.format("%Y-%m-%d").to_string()),
             ("reference", reference.format("%Y-%m-%d").to_string()),
             ("expiry", expiry.format("%Y-%m-%d").to_string()),
-            ("days", days.to_string()),
+            ("lock_date", lock_date.format("%Y-%m-%d").to_string()),
+            ("grace_days", MADA_LOCK_GRACE_DAYS.to_string()),
             ("remaining", remaining.to_string()),
+            ("grace_remaining", grace_remaining.to_string()),
+            ("overdue", (-remaining).max(0).to_string()),
         ];
-        if remaining < 0 {
+        if grace_remaining < 0 {
             checks.push(with("error", "patch_expired", params));
+        } else if remaining < 0 {
+            checks.push(with("warn", "patch_mada_grace", params));
         } else if remaining <= EXPIRY_WARN_DAYS {
             checks.push(with("warn", "patch_expiring", params));
         } else {
@@ -1853,5 +1871,96 @@ mod tests {
             "mainline_missing",
             "warn"
         ));
+    }
+
+    #[test]
+    fn mada_patch_expiry_uses_month_plus_two_month_end() {
+        assert_eq!(
+            mada_patch_expiry(NaiveDate::from_ymd_opt(2026, 9, 5).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 11, 30)
+        );
+        assert_eq!(
+            mada_patch_expiry(NaiveDate::from_ymd_opt(2026, 10, 5).unwrap()),
+            NaiveDate::from_ymd_opt(2026, 12, 31)
+        );
+        assert_eq!(
+            mada_patch_expiry(NaiveDate::from_ymd_opt(2026, 11, 5).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 1, 31)
+        );
+        assert_eq!(
+            mada_patch_expiry(NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()),
+            NaiveDate::from_ymd_opt(2027, 2, 28)
+        );
+        assert_eq!(
+            mada_patch_expiry(NaiveDate::from_ymd_opt(2027, 12, 5).unwrap()),
+            NaiveDate::from_ymd_opt(2028, 2, 29)
+        );
+    }
+
+    #[test]
+    fn mada_28_day_grace_period_and_lock_boundaries() {
+        let mut rec = record("IR");
+        rec.fields.insert("patch".into(), "2026-10-05".into());
+        assert_eq!(patch_expiry(&rec), NaiveDate::from_ymd_opt(2026, 12, 31));
+        assert_eq!(
+            patch_mada_lock_date(&rec),
+            NaiveDate::from_ymd_opt(2027, 1, 28)
+        );
+
+        rec.patch_reference = "2026-11-30".into();
+        assert!(has(&evaluate(&rec, None), "patch_valid", "pass"));
+
+        rec.patch_reference = "2026-12-31".into();
+        let on_expiry = evaluate(&rec, None);
+        let expiring = on_expiry
+            .iter()
+            .find(|c| c.code == "patch_expiring")
+            .expect("patch_expiring on expiry day");
+        assert_eq!(expiring.level, "warn");
+        assert_eq!(
+            expiring.params.get("remaining").map(String::as_str),
+            Some("0")
+        );
+        assert_eq!(
+            expiring.params.get("lock_date").map(String::as_str),
+            Some("2027-01-28")
+        );
+
+        rec.patch_reference = "2027-01-01".into();
+        let grace_start = evaluate(&rec, None);
+        let grace = grace_start
+            .iter()
+            .find(|c| c.code == "patch_mada_grace")
+            .expect("patch_mada_grace on day after expiry");
+        assert_eq!(grace.level, "warn");
+        assert_eq!(
+            grace.params.get("grace_remaining").map(String::as_str),
+            Some("27")
+        );
+        assert_eq!(grace.params.get("overdue").map(String::as_str), Some("1"));
+
+        rec.patch_reference = "2027-01-28".into();
+        let grace_last = evaluate(&rec, None);
+        let last = grace_last
+            .iter()
+            .find(|c| c.code == "patch_mada_grace")
+            .expect("patch_mada_grace on lock date");
+        assert_eq!(last.level, "warn");
+        assert_eq!(
+            last.params.get("grace_remaining").map(String::as_str),
+            Some("0")
+        );
+
+        rec.patch_reference = "2027-01-29".into();
+        let locked = evaluate(&rec, None);
+        let expired = locked
+            .iter()
+            .find(|c| c.code == "patch_expired")
+            .expect("patch_expired day after MADA lock");
+        assert_eq!(expired.level, "error");
+        assert_eq!(
+            expired.params.get("lock_date").map(String::as_str),
+            Some("2027-01-28")
+        );
     }
 }

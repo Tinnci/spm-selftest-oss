@@ -1261,13 +1261,18 @@ export function SelfTestPage({
   const showHistoricalSuggestion = Boolean(
     detail &&
     !isHistoricalMode &&
-    (detail.checks.some((check) => check.code === "patch_expired") ||
+    (detail.checks.some(
+      (check) =>
+        check.code === "patch_expired" || check.code === "patch_mada_grace",
+    ) ||
       Boolean(
-        patchCountdown(
-          detail.fields.patch ?? "",
-          detail.patch_reference,
-          detail.patch_valid_days,
-        )?.expired,
+        (() => {
+          const countdown = patchCountdown(
+            detail.fields.patch ?? "",
+            detail.patch_reference,
+          );
+          return countdown?.expired || countdown?.inGrace;
+        })(),
       )),
   );
   const detailLocked = Boolean(detail?.locked_baseline);
@@ -1834,11 +1839,7 @@ export function SelfTestPage({
                       : t("selftest.notSet");
                     const countdown =
                       key === "patch"
-                        ? patchCountdown(
-                            resolved,
-                            detail.patch_reference,
-                            detail.patch_valid_days,
-                          )
+                        ? patchCountdown(resolved, detail.patch_reference)
                         : null;
                     return [
                       {
@@ -1850,15 +1851,19 @@ export function SelfTestPage({
                         badge: countdown ? (
                           <Badge
                             variant="outline"
-                            className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.soon ? " selftest-tone-warn" : ""}`}
+                            className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.inGrace || countdown.soon ? " selftest-tone-warn" : ""}`}
                           >
                             {countdown.expired
-                              ? t("selftest.patchExpiredAgo", {
-                                  days: Math.abs(countdown.remainingDays),
+                              ? t("selftest.patchMadaLockedAgo", {
+                                  days: Math.abs(countdown.graceRemainingDays),
                                 })
-                              : t("selftest.patchDaysLeft", {
-                                  days: countdown.remainingDays,
-                                })}
+                              : countdown.inGrace
+                                ? t("selftest.patchGraceLeft", {
+                                    days: countdown.graceRemainingDays,
+                                  })
+                                : t("selftest.patchDaysLeft", {
+                                    days: countdown.remainingDays,
+                                  })}
                           </Badge>
                         ) : undefined,
                         highlighted,

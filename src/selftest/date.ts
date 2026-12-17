@@ -30,24 +30,52 @@ function parseIsoDayUtc(value: string): number | null {
   return ms;
 }
 
+export const MADA_LOCK_GRACE_DAYS = 28;
+
+function formatUtcDay(ms: number): string {
+  const date = new Date(ms);
+  const year = date.getUTCFullYear();
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 export function patchCountdown(
   patch: string,
   reference?: string,
-  validDays = 90,
-): { remainingDays: number; expired: boolean; soon: boolean } | null {
+): {
+  remainingDays: number;
+  graceRemainingDays: number;
+  expired: boolean;
+  inGrace: boolean;
+  soon: boolean;
+  expiry: string;
+  lockDate: string;
+} | null {
   const patchMs = parseIsoDayUtc(patch);
-  if (patchMs === null || !Number.isFinite(validDays) || validDays <= 0) {
+  if (patchMs === null) {
     return null;
   }
   const refMs = parseIsoDayUtc(reference || localDate());
   if (refMs === null) return null;
+  const patchDate = new Date(patchMs);
+  const expiryMs = Date.UTC(
+    patchDate.getUTCFullYear(),
+    patchDate.getUTCMonth() + 3,
+    0,
+  );
   const dayMs = 86_400_000;
-  const expiryMs = patchMs + validDays * dayMs;
+  const lockMs = expiryMs + MADA_LOCK_GRACE_DAYS * dayMs;
   const remainingDays = Math.round((expiryMs - refMs) / dayMs);
+  const graceRemainingDays = Math.round((lockMs - refMs) / dayMs);
   return {
     remainingDays,
-    expired: remainingDays < 0,
-    soon: remainingDays >= 0 && remainingDays <= 14,
+    graceRemainingDays,
+    expired: graceRemainingDays < 0,
+    inGrace: remainingDays < 0 && graceRemainingDays >= 0,
+    soon: remainingDays >= 0 && remainingDays <= 30,
+    expiry: formatUtcDay(expiryMs),
+    lockDate: formatUtcDay(lockMs),
   };
 }
 
