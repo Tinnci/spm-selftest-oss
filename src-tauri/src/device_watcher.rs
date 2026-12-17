@@ -5,6 +5,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,10 +102,70 @@ impl ToolPathCache {
     }
 }
 
-async fn poll_adb_devices(adb: Option<&Path>) -> Vec<String> {
+const ADB_TCP_TIMEOUT: Duration = Duration::from_millis(300);
+const ADB_TCP_MAX_PAYLOAD: usize = 256 * 1024;
+const ADB_CLI_FALLBACK_COOLDOWN: Duration = Duration::from_secs(30);
+
+fn adb_server_port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .filter(|&port| port > 0)
+        .unwrap_or(5037)
+}
+
+async fn query_adb_devices_tcp(port: u16) -> Option<String> {
+    let mut stream = tokio::time::timeout(ADB_TCP_TIMEOUT, TcpStream::connect(("127.0.0.1", port)))
+        .await
+        .ok()?
+        .ok()?;
+    tokio::time::timeout(ADB_TCP_TIMEOUT, stream.write_all(b"000chost:devices"))
+        .await
+        .ok()?
+        .ok()?;
+    let mut status = [0u8; 4];
+    tokio::time::timeout(ADB_TCP_TIMEOUT, stream.read_exact(&mut status))
+        .await
+        .ok()?
+        .ok()?;
+    if &status != b"OKAY" {
+        return None;
+    }
+    let mut len_hex = [0u8; 4];
+    tokio::time::timeout(ADB_TCP_TIMEOUT, stream.read_exact(&mut len_hex))
+        .await
+        .ok()?
+        .ok()?;
+    let len_str = std::str::from_utf8(&len_hex).ok()?;
+    let payload_len = usize::from_str_radix(len_str, 16).ok()?;
+    if payload_len > ADB_TCP_MAX_PAYLOAD {
+        return None;
+    }
+    let mut buf = vec![0u8; payload_len];
+    if payload_len > 0 {
+        tokio::time::timeout(ADB_TCP_TIMEOUT, stream.read_exact(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
+    }
+    let body = String::from_utf8(buf).ok()?;
+    Some(format!("List of devices attached\n{body}"))
+}
+
+async fn poll_adb_devices(
+    adb: Option<&Path>,
+    last_cli_fallback: &mut Option<Instant>,
+) -> Vec<String> {
+    if let Some(raw) = query_adb_devices_tcp(adb_server_port()).await {
+        return format_adb_topology(&raw);
+    }
     let Some(adb) = adb else {
         return Vec::new();
     };
+    if last_cli_fallback.is_some_and(|instant| instant.elapsed() < ADB_CLI_FALLBACK_COOLDOWN) {
+        return Vec::new();
+    }
+    *last_cli_fallback = Some(Instant::now());
     let Some(raw) = run_quick_command(adb, &[OsStr::new("devices")]).await else {
         return Vec::new();
     };
@@ -126,7 +188,8 @@ fn is_main_window_inactive(app: &AppHandle) -> bool {
     };
     let hidden = matches!(window.is_visible(), Ok(false));
     let minimized = matches!(window.is_minimized(), Ok(true));
-    hidden || minimized
+    let unfocused = matches!(window.is_focused(), Ok(false));
+    hidden || minimized || unfocused
 }
 
 fn current_timestamp_ms() -> u64 {
@@ -139,25 +202,34 @@ fn current_timestamp_ms() -> u64 {
 pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut last_snapshot: Option<TopologySnapshot> = None;
-        let mut last_usb_poll: Option<Instant> = None;
+        let mut last_adb_poll: Option<Instant> = None;
+        let mut last_fastboot_poll: Option<Instant> = None;
+        let mut last_adb_cli_fallback: Option<Instant> = None;
         let mut tool_paths = ToolPathCache::new();
 
         loop {
             let low_perf = spm_selftest::host_perf::is_low_perf_or_hdd_host();
             let inactive = is_main_window_inactive(&app);
             let com_interval = if inactive {
-                Duration::from_millis(5000)
+                Duration::from_millis(6000)
             } else if low_perf {
                 Duration::from_millis(2000)
             } else {
-                Duration::from_millis(400)
+                Duration::from_millis(600)
             };
-            let usb_interval = if inactive {
-                Duration::from_millis(5000)
+            let adb_interval = if inactive {
+                Duration::from_millis(6000)
             } else if low_perf {
                 Duration::from_millis(4000)
             } else {
                 Duration::from_millis(1600)
+            };
+            let fastboot_interval = if inactive {
+                Duration::from_millis(15000)
+            } else if low_perf {
+                Duration::from_millis(10000)
+            } else {
+                Duration::from_millis(6000)
             };
 
             tokio::time::sleep(com_interval).await;
@@ -174,25 +246,39 @@ pub fn start(app: AppHandle) {
             let com_changed = last_snapshot
                 .as_ref()
                 .is_some_and(|previous| previous.com_ports != com_ports);
-            let should_poll_usb = last_usb_poll
-                .is_none_or(|instant| instant.elapsed() >= usb_interval)
+            let should_poll_adb = last_adb_poll
+                .is_none_or(|instant| instant.elapsed() >= adb_interval)
+                || com_changed;
+            let should_poll_fastboot = last_fastboot_poll
+                .is_none_or(|instant| instant.elapsed() >= fastboot_interval)
                 || com_changed;
 
-            let (adb_devices, fastboot_serials) = if should_poll_usb {
+            if should_poll_adb || should_poll_fastboot {
                 tool_paths.refresh_if_needed().await;
-                let result = tokio::join!(
-                    poll_adb_devices(tool_paths.adb.as_deref()),
-                    poll_fastboot_serials(tool_paths.fastboot.as_deref())
-                );
-                last_usb_poll = Some(Instant::now());
-                result
-            } else if let Some(previous) = &last_snapshot {
-                (
-                    previous.adb_devices.clone(),
-                    previous.fastboot_serials.clone(),
-                )
+            }
+
+            let adb_devices = if should_poll_adb {
+                last_adb_poll = Some(Instant::now());
+                poll_adb_devices(tool_paths.adb.as_deref(), &mut last_adb_cli_fallback).await
             } else {
-                (Vec::new(), Vec::new())
+                last_snapshot
+                    .as_ref()
+                    .map(|previous| previous.adb_devices.clone())
+                    .unwrap_or_default()
+            };
+
+            let adb_changed = last_snapshot
+                .as_ref()
+                .is_some_and(|previous| previous.adb_devices != adb_devices);
+
+            let fastboot_serials = if should_poll_fastboot || adb_changed {
+                last_fastboot_poll = Some(Instant::now());
+                poll_fastboot_serials(tool_paths.fastboot.as_deref()).await
+            } else {
+                last_snapshot
+                    .as_ref()
+                    .map(|previous| previous.fastboot_serials.clone())
+                    .unwrap_or_default()
             };
 
             let current = TopologySnapshot {
@@ -268,6 +354,31 @@ mod tests {
         assert_eq!(
             json["timestampMs"],
             serde_json::json!(1_700_000_000_000_u64)
+        );
+    }
+
+    #[tokio::test]
+    async fn queries_adb_devices_directly_over_tcp_without_spawning() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 16];
+            socket.read_exact(&mut req).await.unwrap();
+            assert_eq!(&req, b"000chost:devices");
+            let body = "Z99\tunauthorized\nA01\tdevice\n";
+            let resp = format!("OKAY{:04x}{body}", body.len());
+            socket.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let raw = super::query_adb_devices_tcp(port).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(
+            format_adb_topology(&raw),
+            vec!["A01:device".to_owned(), "Z99:unauthorized".to_owned()]
         );
     }
 }

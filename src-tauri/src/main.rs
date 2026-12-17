@@ -349,13 +349,14 @@ fn cleanup_stale_webview_fallback_dirs(base_dir: &std::path::Path) {
     let Ok(entries) = fs::read_dir(base_dir) else {
         return;
     };
-    let cutoff = std::time::Duration::from_secs(3600);
+    let current_name = format!("EBWebView-recovery-{}", std::process::id());
+    let cutoff = std::time::Duration::from_secs(300);
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if !name_str.starts_with("EBWebView-recovery-") {
+        if !name_str.starts_with("EBWebView-recovery-") || name_str == current_name {
             continue;
         }
         let stale = entry

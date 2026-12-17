@@ -1304,9 +1304,9 @@ pub async fn install_desktop_update(
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     for window in app.webview_windows().values() {
-                        let _ = window.close();
+                        let _ = window.destroy();
                     }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
                     if !broke_away {
                         let disarmed = crate::disarm_process_job_kill_on_close();
                         spm_selftest::app_log::log_event(
@@ -1391,9 +1391,9 @@ pub async fn install_desktop_update(
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 for window in app.webview_windows().values() {
-                    let _ = window.close();
+                    let _ = window.destroy();
                 }
-                tokio::time::sleep(Duration::from_millis(250)).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
                 if !broke_away {
                     let disarmed = crate::disarm_process_job_kill_on_close();
                     spm_selftest::app_log::log_event(

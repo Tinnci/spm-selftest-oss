@@ -177,7 +177,7 @@ pub fn with_index_lock<T>(
 
 fn richness_score(rec: &StoredSelfTestRecord) -> usize {
     let mut score = 0usize;
-    if rec.hardware.is_some() {
+    if rec.hardware.is_some() || rec.hardware_hash.is_some() {
         score += 4;
     }
     if rec.launcher_layout.is_some() {
@@ -450,6 +450,7 @@ pub fn gc_orphan_blobs_in(records_root: &Path, blobs_root: &Path) -> usize {
     struct BlobRefs {
         packages_hash: Option<String>,
         features_hash: Option<String>,
+        hardware_hash: Option<String>,
     }
 
     if !blobs_root.is_dir() {
@@ -478,6 +479,9 @@ pub fn gc_orphan_blobs_in(records_root: &Path, blobs_root: &Path) -> usize {
                 referenced.insert(hash);
             }
             if let Some(hash) = refs.features_hash {
+                referenced.insert(hash);
+            }
+            if let Some(hash) = refs.hardware_hash {
                 referenced.insert(hash);
             }
         }
@@ -548,6 +552,30 @@ pub fn read_blob(hash: &str) -> Option<Vec<String>> {
     read_blob_from_dir(&blobs_dir().ok()?, hash)
 }
 
+pub fn write_json_blob<T: serde::Serialize>(
+    prefix: &str,
+    value: &T,
+) -> Result<String, SelfTestError> {
+    let json = serde_json::to_vec(value).map_err(|_| SelfTestError::new("io_failed"))?;
+    let digest = crate::review::sha256_hex(&json);
+    let hash = format!("{prefix}-{}-{}", &digest[..24], json.len());
+    let path = blobs_dir()?.join(format!("{hash}.json"));
+    if !path.exists() {
+        write_atomic(&path, &json)?;
+    }
+    Ok(hash)
+}
+
+pub fn read_json_blob_from_dir<T: serde::de::DeserializeOwned>(
+    blobs_dir: &Path,
+    hash: &str,
+) -> Option<T> {
+    let clean = sanitize_id(hash)?;
+    let path = blobs_dir.join(format!("{clean}.json"));
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice::<T>(&bytes).ok()
+}
+
 impl StoredSelfTestRecord {
     pub fn into_record(self, blobs_dir: &Path) -> SelfTestRecord {
         let packages = match &self.packages_hash {
@@ -557,6 +585,10 @@ impl StoredSelfTestRecord {
         let features = match &self.features_hash {
             Some(hash) => read_blob_from_dir(blobs_dir, hash).unwrap_or(self.features),
             None => self.features,
+        };
+        let hardware = match &self.hardware_hash {
+            Some(hash) => read_json_blob_from_dir(blobs_dir, hash).or(self.hardware),
+            None => self.hardware,
         };
         SelfTestRecord {
             id: self.id,
@@ -587,7 +619,7 @@ impl StoredSelfTestRecord {
             features,
             launcher_layout: self.launcher_layout,
             preflight: self.preflight,
-            hardware: self.hardware,
+            hardware,
             review: self.review,
             artifacts: self.artifacts,
         }
@@ -867,13 +899,17 @@ pub fn read_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
 pub fn write_index(items: &[SelfTestSummary]) -> Result<(), SelfTestError> {
     let root = data_dir()?;
     let idx = root.join("index.json");
-    let json = serde_json::to_vec_pretty(items).map_err(|_| SelfTestError::new("io_failed"))?;
+    let json = serde_json::to_vec(items).map_err(|_| SelfTestError::new("io_failed"))?;
     with_index_lock(&root, || write_atomic(&idx, &json))
 }
 
 pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
     let packages_hash = Some(write_blob(&rec.packages)?);
     let features_hash = Some(write_blob(&rec.features)?);
+    let hardware_hash = match &rec.hardware {
+        Some(hw) => Some(write_json_blob("hw", hw)?),
+        None => None,
+    };
     let stored = StoredSelfTestRecord {
         id: rec.id.clone(),
         collected_at: rec.collected_at.clone(),
@@ -905,12 +941,13 @@ pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
         features: Vec::new(),
         launcher_layout: rec.launcher_layout.clone(),
         preflight: rec.preflight.clone(),
-        hardware: rec.hardware.clone(),
+        hardware_hash,
+        hardware: None,
         review: rec.review.clone(),
         artifacts: rec.artifacts.clone(),
     };
     let path = records_dir()?.join(format!("{}.json", rec.id));
-    let json = serde_json::to_vec_pretty(&stored).map_err(|_| SelfTestError::new("io_failed"))?;
+    let json = serde_json::to_vec(&stored).map_err(|_| SelfTestError::new("io_failed"))?;
     write_atomic(&path, &json)
 }
 
@@ -965,6 +1002,7 @@ mod migration_tests {
             features: vec!["android.hardware.wifi".to_owned()],
             launcher_layout: None,
             preflight: None,
+            hardware_hash: None,
             hardware: if with_hardware {
                 Some(HardwareSnapshot::default())
             } else {

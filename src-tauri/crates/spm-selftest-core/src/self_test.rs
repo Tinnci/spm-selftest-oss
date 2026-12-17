@@ -206,6 +206,8 @@ struct StoredSelfTestRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_layout: Option<LauncherLayout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<HardwareSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preflight: Option<PreflightEvidence>,
