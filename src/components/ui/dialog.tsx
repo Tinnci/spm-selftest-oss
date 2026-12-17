@@ -40,15 +40,27 @@ function DialogOverlay({
   );
 }
 
+const DIALOG_SIZE_CLASS = {
+  sm: "sm:max-w-sm",
+  md: "sm:max-w-md",
+  lg: "sm:max-w-lg",
+  xl: "sm:max-w-xl",
+  "2xl": "sm:max-w-2xl",
+} as const;
+
+type DialogSize = keyof typeof DIALOG_SIZE_CLASS;
+
 function DialogContent({
   className,
   overlayClassName,
   children,
   showCloseButton = true,
+  size = "sm",
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   overlayClassName?: string;
+  size?: DialogSize;
 }) {
   return (
     <DialogPortal>
@@ -56,7 +68,8 @@ function DialogContent({
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-[color-mix(in_srgb,var(--foreground)_12%,var(--line))] bg-popover [--dialog-pad:1rem] p-[var(--dialog-pad)] text-sm text-popover-foreground shadow-[var(--popup-shadow)] outline-none sm:max-w-sm",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border border-[color-mix(in_srgb,var(--foreground)_12%,var(--line))] bg-popover [--dialog-pad:1rem] p-[var(--dialog-pad)] text-sm text-popover-foreground shadow-[var(--popup-shadow)] outline-none",
+          DIALOG_SIZE_CLASS[size],
           className,
         )}
         {...props}

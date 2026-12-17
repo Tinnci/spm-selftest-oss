@@ -433,10 +433,31 @@ fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
             last_err
         ),
     );
-    tauri::WebviewWindowBuilder::from_config(app, win_cfg)?
-        .data_directory(fallback_dir)
-        .build()?;
-    Ok(())
+    match tauri::WebviewWindowBuilder::from_config(app, win_cfg)?
+        .data_directory(fallback_dir.clone())
+        .build()
+    {
+        Ok(_) => {
+            app_log::log_event(
+                "INFO",
+                "app",
+                &format!("webview2_fallback_built path={}", fallback_dir.display()),
+            );
+            Ok(())
+        }
+        Err(err) => {
+            app_log::log_event(
+                "ERROR",
+                "app",
+                &format!(
+                    "webview2_fallback_failed path={} error={}",
+                    fallback_dir.display(),
+                    err
+                ),
+            );
+            Err(err)
+        }
+    }
 }
 
 fn main() {

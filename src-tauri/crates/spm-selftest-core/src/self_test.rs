@@ -360,6 +360,58 @@ async fn resolve_adb_version_cached(adb: &std::path::Path) -> Result<String, Str
     Ok(version)
 }
 
+const ADB_TCP_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(300);
+const ADB_TCP_MAX_PAYLOAD: usize = 256 * 1024;
+
+fn adb_server_port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u16>().ok())
+        .filter(|&port| port > 0)
+        .unwrap_or(5037)
+}
+
+async fn query_adb_devices_long_tcp(port: u16) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    let mut stream = tokio::time::timeout(ADB_TCP_TIMEOUT, TcpStream::connect(("127.0.0.1", port)))
+        .await
+        .ok()?
+        .ok()?;
+    tokio::time::timeout(ADB_TCP_TIMEOUT, stream.write_all(b"000ehost:devices-l"))
+        .await
+        .ok()?
+        .ok()?;
+    let mut status = [0u8; 4];
+    tokio::time::timeout(ADB_TCP_TIMEOUT, stream.read_exact(&mut status))
+        .await
+        .ok()?
+        .ok()?;
+    if &status != b"OKAY" {
+        return None;
+    }
+    let mut len_hex = [0u8; 4];
+    tokio::time::timeout(ADB_TCP_TIMEOUT, stream.read_exact(&mut len_hex))
+        .await
+        .ok()?
+        .ok()?;
+    let len_str = std::str::from_utf8(&len_hex).ok()?;
+    let payload_len = usize::from_str_radix(len_str, 16).ok()?;
+    if payload_len > ADB_TCP_MAX_PAYLOAD {
+        return None;
+    }
+    let mut buf = vec![0u8; payload_len];
+    if payload_len > 0 {
+        tokio::time::timeout(ADB_TCP_TIMEOUT, stream.read_exact(&mut buf))
+            .await
+            .ok()?
+            .ok()?;
+    }
+    let body = String::from_utf8(buf).ok()?;
+    Some(format!("List of devices attached\n{body}"))
+}
+
 pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     let Some(adb) = resolve_adb(adb_path.as_deref()) else {
         return SelfTestEnv {
@@ -388,7 +440,11 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     };
 
     let adb_on_path = Some(find_on_path(if cfg!(windows) { "adb.exe" } else { "adb" }).is_some());
-    match run_adb(&adb, &["devices", "-l"]).await {
+    let devices_out = match query_adb_devices_long_tcp(adb_server_port()).await {
+        Some(out) => Ok(out),
+        None => run_adb(&adb, &["devices", "-l"]).await,
+    };
+    match devices_out {
         Ok(out) => SelfTestEnv {
             adb_found: true,
             adb_on_path,
@@ -424,8 +480,87 @@ fn load_record_raw(id: &str) -> Result<SelfTestRecord, SelfTestError> {
     load_record_with_options(id, true)
 }
 
+struct CachedAnalysisRecord {
+    len: u64,
+    mtime_nanos: u128,
+    record: SelfTestRecord,
+}
+
 pub(crate) fn load_record_for_analysis(id: &str) -> Result<SelfTestRecord, SelfTestError> {
-    load_record_with_options(id, false)
+    static CACHE: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedAnalysisRecord>>,
+    > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    let clean = sanitize_id(id).ok_or_else(|| SelfTestError::new("invalid_id"))?;
+    let path = records_dir()?.join(format!("{clean}.json"));
+    let stamp = std::fs::metadata(&path).ok().and_then(|meta| {
+        let modified = meta.modified().ok()?;
+        let nanos = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        Some((meta.len(), nanos))
+    });
+    if let Some((len, mtime_nanos)) = stamp
+        && let Ok(guard) = CACHE.lock()
+        && let Some(cached) = guard.get(&path)
+        && cached.len == len
+        && cached.mtime_nanos == mtime_nanos
+    {
+        return Ok(cached.record.clone());
+    }
+    let record = load_record_with_options(id, false)?;
+    if let Some((len, mtime_nanos)) = stamp
+        && let Ok(mut guard) = CACHE.lock()
+    {
+        if guard.len() >= 256 && !guard.contains_key(&path) {
+            guard.clear();
+        }
+        guard.insert(
+            path,
+            CachedAnalysisRecord {
+                len,
+                mtime_nanos,
+                record: record.clone(),
+            },
+        );
+    }
+    Ok(record)
+}
+
+fn load_records_for_analysis_parallel(ids: &[String]) -> Vec<Option<SelfTestRecord>> {
+    if ids.len() <= 4 {
+        return ids
+            .iter()
+            .map(|id| load_record_for_analysis(id).ok())
+            .collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 6)
+        .min(ids.len());
+    let chunk_size = ids.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = ids
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|id| load_record_for_analysis(id).ok())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for handle in handles {
+            if let Ok(mut part) = handle.join() {
+                out.append(&mut part);
+            }
+        }
+        out
+    })
 }
 
 fn upsert_index_summary(
@@ -1003,7 +1138,7 @@ fn read_hydrated_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
     let mut items = read_index()?;
     for item in &mut items {
         if item.fingerprint.is_empty()
-            && let Ok(record) = load_record_raw(&item.id)
+            && let Ok(record) = load_record_for_analysis(&item.id)
         {
             hydrate_summary_identity(item, &record);
         }
@@ -1013,16 +1148,17 @@ fn read_hydrated_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
 
 pub fn self_test_list() -> Result<Vec<SelfTestSummary>, SelfTestError> {
     let mut items = read_index()?;
-    let mut loaded: Vec<Option<SelfTestRecord>> = Vec::with_capacity(items.len());
-    for item in &mut items {
-        if let Ok(record) = load_record_raw(&item.id) {
+    let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+    let loaded: Vec<Option<SelfTestRecord>> = load_records_for_analysis_parallel(&ids)
+        .into_iter()
+        .zip(items.iter_mut())
+        .map(|(maybe_record, item)| {
+            let record = maybe_record?;
             let record = record_with_checks(record);
             hydrate_summary_identity(item, &record);
-            loaded.push(Some(record));
-        } else {
-            loaded.push(None);
-        }
-    }
+            Some(record)
+        })
+        .collect();
     let snapshot = items.clone();
     for (item, maybe_record) in items.iter_mut().zip(loaded) {
         let Some(record) = maybe_record else {
@@ -1326,14 +1462,17 @@ pub fn self_test_preview_recheck(
 pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, SelfTestError> {
     let current = crate::checks::CHECK_RULES_VERSION;
     let index = read_index()?;
+    let outdated: Vec<&SelfTestSummary> = index
+        .iter()
+        .filter(|item| item.rules_version < current)
+        .collect();
+    let ids: Vec<String> = outdated.iter().map(|item| item.id.clone()).collect();
+    let loaded = load_records_for_analysis_parallel(&ids);
     let mut items = Vec::new();
     let mut skipped_frozen = 0_usize;
 
-    for item in &index {
-        if item.rules_version >= current {
-            continue;
-        }
-        let Ok(mut rec) = load_record_for_analysis(&item.id) else {
+    for (item, maybe_rec) in outdated.into_iter().zip(loaded) {
+        let Some(mut rec) = maybe_rec else {
             continue;
         };
         normalize_record(&mut rec);

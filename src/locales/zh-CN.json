@@ -763,7 +763,7 @@
   "selftest.check.smr_packages_changed": "SMR 检测到预置包名变动（+{{added}} / -{{removed}}：{{sample}}），请核实是否涉及系统 APK 增删或改名（涉及则须改走 MR）",
   "selftest.check.smr_cdd_frozen_ok": "SMR CDD 冻结属性、Feature 与包名校验通过",
   "selftest.check.kernel_eol_expired": "内核版本已过期（EOL）：{{kernel}}（匹配 {{branch}} / {{version}}，EOL {{eol}}，已超期 {{days_overdue}} 天，基准日 {{reference}}），请提前升级内核并找 GMS 开单",
-  "selftest.check.kernel_eol_expiring": "内核版本临近过期（EOL）：{{kernel}}（匹配 {{branch}} / {{version}}，EOL {{eol}}，距基准日仅剩 {{remaining}} 天），请提前安排内核升级",
+  "selftest.check.kernel_eol_expiring": "内核版本临近过期（EOL）：{{kernel}}（匹配 {{branch}} / {{version}}，EOL {{eol}}，距基准日 {{reference}} 仅剩 {{remaining}} 天），请提前安排内核升级",
   "selftest.check.kernel_eol_valid": "内核维护周期有效：{{kernel}}（匹配 {{branch}} / {{version}}，EOL {{eol}}，剩余 {{remaining}} 天）",
   "selftest.check.kernel_eol_branch_ref": "内核维护周期参考：{{kernel}} 未收录具体小版本，按分支 {{branch}} 总周期（EOL {{eol}}，剩余 {{remaining}} 天）参考；具体小版本 EOL 通常早于分支总周期",
   "selftest.check.mainline_regression": "Mainline 系统更新版本发生回退：{{baseline}} → {{current}}，请核实是否误合旧版 prebuilt 或切错分支",

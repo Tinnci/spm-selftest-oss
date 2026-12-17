@@ -45,6 +45,7 @@ async function runRustLane() {
 const totalStart = performance.now();
 const staticPromises = [
   runTask("versions", "npm", ["run", "check:versions"]),
+  runTask("i18n", "npm", ["run", "check:i18n"]),
   runTask("format", "npm", ["run", "format:check"]),
   runTask("lint", "npm", ["run", "lint"]),
   runTask("comments", "npm", ["run", "lint:comments"]),

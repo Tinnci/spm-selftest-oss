@@ -2,6 +2,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import hashlib
 import json
+import msvcrt
 import os
 from pathlib import Path
 import queue
@@ -31,6 +32,17 @@ kernel.GetCurrentProcess.argtypes = []
 kernel.GetCurrentProcess.restype = w.HANDLE
 kernel.SetPriorityClass.argtypes = [w.HANDLE, w.DWORD]
 kernel.SetPriorityClass.restype = w.BOOL
+kernel.SetFileInformationByHandle.argtypes = [w.HANDLE, w.DWORD, c.c_void_p, w.DWORD]
+kernel.SetFileInformationByHandle.restype = w.BOOL
+
+
+def hint_file_allocation(file_obj, total_bytes):
+    try:
+        handle = msvcrt.get_osfhandle(file_obj.fileno())
+        alloc = c.c_longlong(total_bytes)
+        kernel.SetFileInformationByHandle(w.HANDLE(handle), 5, c.byref(alloc), c.sizeof(alloc))
+    except OSError:
+        pass
 
 
 class StageError(Exception):
@@ -177,25 +189,7 @@ def download(source, target, low_io=False, staging_dir=None):
                 output = part.open("xb", buffering=0)
             except OSError as error:
                 raise StageError("allocate", str(error), getattr(error, "winerror", None)) from error
-            alloc_step = min(256 * 1024 * 1024, max(32 * 1024 * 1024, total // 16))
-            alloc_started = time.monotonic()
-            alloc_last_t = alloc_started
-            alloc_last_done = 0
-            alloc_ema = None
-            allocated = 0
-            try:
-                while allocated < total:
-                    next_size = min(total, allocated + alloc_step)
-                    output.truncate(next_size)
-                    allocated = next_size
-                    alloc_last_t, alloc_last_done, alloc_ema, alloc_rate, alloc_eta = progress_stats(
-                        allocated, total, alloc_started, alloc_last_t, alloc_last_done, alloc_ema
-                    )
-                    emit_progress("allocating", allocated, total, alloc_rate, alloc_eta)
-                output.seek(0)
-            except OSError as error:
-                output.close()
-                raise StageError("allocate", str(error), getattr(error, "winerror", None)) from error
+            hint_file_allocation(output, total)
             emit("progress", phase="downloading", bytes=0, total=total)
             digest = hashlib.sha256()
             written = 0

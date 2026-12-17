@@ -753,7 +753,7 @@ function AppShell() {
           if (!next) setClosePromptKey(null);
         }}
       >
-        <DialogContent className="settings-dialog max-w-md">
+        <DialogContent size="md" className="settings-dialog">
           <DialogHeader>
             <DialogTitle>{t("app.confirmCloseTitle")}</DialogTitle>
             <DialogDescription>

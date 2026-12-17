@@ -92,6 +92,7 @@ jobs:
 
       - run: npm ci
       - run: npm run check:versions
+      - run: npm run check:i18n
       - run: node --test scripts/release-checks.mjs
       - run: npm run lint
       - run: npm run lint:comments

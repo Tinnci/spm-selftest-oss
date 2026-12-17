@@ -16,7 +16,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
-import { formatRecordPrimaryLabel } from "@/selftest/record-identity";
+import {
+  formatRecordPrimaryLabel,
+  parseRecordIdentity,
+} from "@/selftest/record-identity";
 
 function statusLabel(
   status: CheckStatus,
@@ -26,12 +29,12 @@ function statusLabel(
 ): string {
   const base =
     status === "error"
-      ? t("selftest.checkStatusError")
+      ? t("selftest.checkStatus.error")
       : status === "warn"
-        ? t("selftest.checkStatusWarn")
+        ? t("selftest.checkStatus.warn")
         : status === "pass"
-          ? t("selftest.checkStatusPass")
-          : t("selftest.checkStatusUnknown");
+          ? t("selftest.checkStatus.pass")
+          : t("selftest.checkStatus.unknown");
   const count = status === "error" ? errors : status === "warn" ? warnings : 0;
   return count > 0 ? `${base} ${count}` : base;
 }
@@ -63,6 +66,10 @@ export function RulesRefreshDialog({
   const { t } = useTranslation();
   const byId = new Map(records.map((item) => [item.id, item]));
   const items = preview?.items ?? [];
+  const sortedItems = [
+    ...items.filter((item) => item.changed),
+    ...items.filter((item) => !item.changed),
+  ];
   const changedCount = items.filter((item) => item.changed).length;
 
   return (
@@ -70,7 +77,7 @@ export function RulesRefreshDialog({
       open={open}
       onOpenChange={(next) => !next && !applying && onClose()}
     >
-      <DialogContent className="max-w-lg">
+      <DialogContent size="xl">
         <DialogHeader>
           <DialogTitle>{t("selftest.rules.previewTitle")}</DialogTitle>
           <DialogDescription>
@@ -95,23 +102,36 @@ export function RulesRefreshDialog({
             <span>{t("selftest.rules.previewEmpty")}</span>
           </div>
         ) : (
-          <div className="grid max-h-72 gap-1.5 overflow-y-auto pr-1">
-            {items.map((item) => {
+          <div className="flex max-h-80 flex-col gap-1.5 overflow-x-hidden overflow-y-auto pr-1">
+            {sortedItems.map((item) => {
               const summary = byId.get(item.id);
+              const identity = summary ? parseRecordIdentity(summary) : null;
               const label = summary
                 ? formatRecordPrimaryLabel(summary)
                 : item.name || item.build || item.id;
+              const meta = identity
+                ? [identity.testType, identity.collectedDate]
+                    .filter(Boolean)
+                    .join(" · ")
+                : "";
               return (
                 <div
                   key={item.id}
-                  className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+                  className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-2.5 py-1.5 text-xs"
                 >
-                  <span
-                    className="min-w-0 truncate font-medium"
-                    title={item.build}
-                  >
-                    {label}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="truncate font-medium"
+                      title={identity?.tooltip || item.build}
+                    >
+                      {label}
+                    </div>
+                    {meta ? (
+                      <div className="truncate text-[11px] text-muted-foreground">
+                        {meta}
+                      </div>
+                    ) : null}
+                  </div>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {item.changed ? (
                       <>
@@ -178,7 +198,7 @@ export function RulesRefreshDialog({
             disabled={applying}
             onClick={onClose}
           >
-            {t("controls.cancel")}
+            {t("selftest.cancel")}
           </Button>
           <Button
             type="button"
