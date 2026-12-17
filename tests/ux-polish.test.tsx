@@ -543,7 +543,9 @@ describe("UX polish helpers and components", () => {
     expect(trigger.textContent).toMatch(/No baseline|无对比基线/);
     fireEvent.click(trigger);
 
-    expect(screen.getByText("M1 · V0 · B1 · 2026-12-01 10:00")).toBeTruthy();
+    expect(
+      screen.getByText("IR · V0 · 2026-11-01 · Android 16 · 2026-12-01 10:00"),
+    ).toBeTruthy();
     fireEvent.click(screen.getByText("Golden Baseline"));
     expect(onSelectComplianceBaseline).toHaveBeenCalledWith(
       "r-base",
@@ -596,7 +598,7 @@ describe("UX polish helpers and components", () => {
     expect(lockedTrigger.textContent).toContain(
       "Y32_EU_Android16_GMS_Release_20261205_user_release_keys_OTA_V3.2.8_20261205_1800",
     );
-    expect(lockedTrigger.querySelector("time")?.textContent).toBe("2026-12-01");
+    expect(lockedTrigger.querySelector("time")?.textContent).toBe("2026-11-01");
     expect(lockedTrigger.disabled).toBe(true);
   });
 

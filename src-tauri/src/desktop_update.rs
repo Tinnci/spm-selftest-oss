@@ -1332,7 +1332,7 @@ pub async fn install_desktop_update(
                 .await
                 .map_err(|error| error.to_string())??;
         let path_string = installer_path.display().to_string();
-        emit_progress(&webview, "launching", 0, None);
+        emit_progress(&webview, "launching", 0, None, None, None);
         let mut command = Command::new(&installer_path);
         if !pending.portable {
             command.args(["/P", "/UPDATE", "/R"]);
