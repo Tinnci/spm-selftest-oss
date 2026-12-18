@@ -618,6 +618,7 @@ impl StoredSelfTestRecord {
             baseline_id: self.baseline_id,
             locked_baseline: self.locked_baseline,
             evaluation_mode: self.evaluation_mode,
+            mada_lock_scope: self.mada_lock_scope,
             build_date_utc: self.build_date_utc,
             patch_reference: self.patch_reference,
             patch_valid_days: self.patch_valid_days,
@@ -1000,6 +1001,7 @@ fn save_record_unlocked(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
         baseline_id: rec.baseline_id.clone(),
         locked_baseline: rec.locked_baseline,
         evaluation_mode: rec.evaluation_mode.clone(),
+        mada_lock_scope: rec.mada_lock_scope.clone(),
         build_date_utc: rec.build_date_utc,
         patch_reference: rec.patch_reference.clone(),
         patch_valid_days: rec.patch_valid_days,
@@ -1028,6 +1030,96 @@ fn save_record_unlocked(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
 pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
     let root = data_dir()?;
     with_index_lock(&root, || save_record_unlocked(rec))
+}
+
+const MADA_SCOPES_FILE: &str = "mada-scopes.json";
+
+fn mada_scope_keys(rec: &SelfTestRecord) -> Vec<String> {
+    let mut keys = Vec::new();
+    let code = rec.model_code.trim().to_ascii_lowercase();
+    if !code.is_empty() && code != "(not set)" {
+        keys.push(format!("code:{code}"));
+    }
+    let model = rec
+        .fields
+        .get("model")
+        .map(|v| {
+            v.trim()
+                .to_ascii_lowercase()
+                .split([' ', '_'])
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .filter(|v| !v.is_empty() && v != "(not set)");
+    let device = rec
+        .fields
+        .get("device")
+        .map(String::as_str)
+        .filter(|v| {
+            let trimmed = v.trim();
+            !trimmed.is_empty() && trimmed != "(not set)"
+        })
+        .or_else(|| {
+            rec.cdd_props
+                .get("ro.product.device")
+                .map(String::as_str)
+                .filter(|v| {
+                    let trimmed = v.trim();
+                    !trimmed.is_empty() && trimmed != "(not set)"
+                })
+        })
+        .map(|v| v.trim().to_ascii_lowercase());
+    if let (Some(m), Some(d)) = (model, device) {
+        keys.push(format!("hw:{m}|{d}"));
+    }
+    keys
+}
+
+pub fn lookup_model_mada_scope(rec: &SelfTestRecord) -> String {
+    let Ok(root) = data_dir() else {
+        return String::new();
+    };
+    let Ok(bytes) = std::fs::read(root.join(MADA_SCOPES_FILE)) else {
+        return String::new();
+    };
+    let Ok(map) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes) else {
+        return String::new();
+    };
+    for key in mada_scope_keys(rec) {
+        if let Some(value) = map.get(&key) {
+            let normalized = normalize_mada_lock_scope(value);
+            if !normalized.is_empty() {
+                return normalized;
+            }
+        }
+    }
+    String::new()
+}
+
+pub fn save_model_mada_scope(rec: &SelfTestRecord, scope: &str) -> Result<(), SelfTestError> {
+    let keys = mada_scope_keys(rec);
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let root = data_dir()?;
+    let path = root.join(MADA_SCOPES_FILE);
+    let normalized = normalize_mada_lock_scope(scope);
+    with_index_lock(&root, || {
+        let mut map = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
+            .unwrap_or_default();
+        for key in &keys {
+            if normalized.is_empty() {
+                map.remove(key);
+            } else {
+                map.insert(key.clone(), normalized.clone());
+            }
+        }
+        let json = serde_json::to_vec_pretty(&map).map_err(|_| SelfTestError::new("io_failed"))?;
+        write_atomic(&path, &json)
+    })
 }
 
 #[cfg(test)]
@@ -1063,6 +1155,7 @@ mod migration_tests {
             baseline_id: String::new(),
             locked_baseline: false,
             evaluation_mode: String::new(),
+            mada_lock_scope: String::new(),
             build_date_utc: None,
             patch_reference: "2026-11-01".to_owned(),
             patch_valid_days: 90,

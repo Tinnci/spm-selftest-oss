@@ -40,6 +40,7 @@ import {
   selfTestCancelPreflight,
   selfTestSetBaselineLock,
   selfTestSetComplianceBaseline,
+  selfTestSetMadaLockScope,
   selfTestStorage,
   selfTestUpdateMeta,
   selfTestWaitDevice,
@@ -111,6 +112,8 @@ const moduleDefaultClient: SelfTestClient = {
   setBaselineLock: (id, locked) => selfTestSetBaselineLock(id, locked),
   setComplianceBaseline: (id, baselineId) =>
     selfTestSetComplianceBaseline(id, baselineId),
+  setMadaLockScope: (id, scope, applyToModel) =>
+    selfTestSetMadaLockScope(id, scope, applyToModel),
   rename: (id, name) => selfTestRename(id, name),
   recheck: (id, baselineId) => selfTestRecheck(id, baselineId),
   previewRecheck: (id, baselineId) => selfTestPreviewRecheck(id, baselineId),

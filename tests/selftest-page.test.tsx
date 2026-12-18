@@ -38,6 +38,7 @@ const selfTestPreviewRecheckOutdated = vi.fn();
 const selfTestRecheckOutdated = vi.fn();
 const selfTestSetBaselineLock = vi.fn();
 const selfTestSetComplianceBaseline = vi.fn();
+const selfTestSetMadaLockScope = vi.fn();
 const selfTestOverlayLookup = vi.fn();
 
 vi.mock("../src/api/transport", () => ({
@@ -70,6 +71,8 @@ vi.mock("../src/api/self_test", () => ({
     selfTestSetBaselineLock(...args),
   selfTestSetComplianceBaseline: (...args: unknown[]) =>
     selfTestSetComplianceBaseline(...args),
+  selfTestSetMadaLockScope: (...args: unknown[]) =>
+    selfTestSetMadaLockScope(...args),
   selfTestOverlayLookup: (...args: unknown[]) => selfTestOverlayLookup(...args),
   selfTestStorage: vi.fn(),
   selfTestRename: vi.fn(),

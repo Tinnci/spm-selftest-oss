@@ -23,6 +23,7 @@ fn build_record(fields: BTreeMap<String, String>) -> SelfTestRecord {
         baseline_id: String::new(),
         locked_baseline: false,
         evaluation_mode: String::new(),
+        mada_lock_scope: String::new(),
         build_date_utc: None,
         patch_reference: "2026-12-01".into(),
         patch_valid_days: 90,

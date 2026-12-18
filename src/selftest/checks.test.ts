@@ -80,3 +80,43 @@ it.each(["patch_valid", "patch_expiring", "patch_expired"])(
     expect(text).not.toContain("MADA");
   },
 );
+
+it("separates MADA-applicable, unknown, and non-MADA patch copy", async () => {
+  await setLanguage("zh-CN");
+  const notApplicable = checkText({
+    level: "error",
+    code: "patch_expired",
+    params: {
+      expiry: "2026-12-31",
+      reference: "2027-01-05",
+      mada_scope: "not_applicable",
+    },
+  });
+  expect(notApplicable).not.toContain("MADA");
+  expect(notApplicable).toContain("2026-12-31");
+
+  const unknown = checkText({
+    level: "warn",
+    code: "patch_mada_grace",
+    params: {
+      expiry: "2026-12-31",
+      lock_date: "2027-01-28",
+      grace_remaining: "23",
+      mada_scope: "unknown",
+    },
+  });
+  expect(unknown).toContain("若属锁 MADA 机型");
+
+  const applicable = checkText({
+    level: "warn",
+    code: "patch_mada_grace",
+    params: {
+      expiry: "2026-12-31",
+      lock_date: "2027-01-28",
+      grace_days: "28",
+      grace_remaining: "23",
+      mada_scope: "applicable",
+    },
+  });
+  expect(applicable).toContain("28 天宽限期");
+});

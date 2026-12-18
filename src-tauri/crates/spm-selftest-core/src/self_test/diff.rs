@@ -568,6 +568,7 @@ mod baseline_identity_tests {
             baseline_id: String::new(),
             locked_baseline: false,
             evaluation_mode: String::new(),
+            mada_lock_scope: String::new(),
             build_date_utc: None,
             patch_reference: String::new(),
             patch_valid_days: 90,

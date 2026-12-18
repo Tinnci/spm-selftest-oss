@@ -10,7 +10,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import type { CheckLevel, SelfTestCheck } from "@/api/self_test";
+import type { CheckLevel, MadaLockScope, SelfTestCheck } from "@/api/self_test";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -51,6 +51,13 @@ const CDD_CHECK_CODES = new Set([
   "mainline_missing",
 ]);
 
+const PATCH_MADA_CHECK_CODES = new Set([
+  "patch_expired",
+  "patch_mada_grace",
+  "patch_expiring",
+  "patch_valid",
+]);
+
 export type ChecksPanelHandle = {
   focusIssues: (scroll?: ScrollIntoViewOptions) => void;
 };
@@ -74,6 +81,10 @@ export function ChecksPanel({
   previewingRules = false,
   loadingPreview = false,
   onTogglePreviewRules,
+  madaLockScope,
+  updatingMadaScope = false,
+  hasGms = true,
+  onSetMadaLockScope,
 }: {
   ref: Ref<ChecksPanelHandle>;
   recordId: string | undefined;
@@ -95,6 +106,10 @@ export function ChecksPanel({
   previewingRules?: boolean;
   loadingPreview?: boolean;
   onTogglePreviewRules?: () => void;
+  madaLockScope?: MadaLockScope;
+  updatingMadaScope?: boolean;
+  hasGms?: boolean;
+  onSetMadaLockScope?: (scope: "applicable" | "not_applicable") => void;
 }) {
   const sectionRef = useRef<HTMLElement>(null);
   const { t } = useTranslation();
@@ -304,6 +319,11 @@ export function ChecksPanel({
                   const action = getAction(check);
                   const isCdd = CDD_CHECK_CODES.has(check.code);
                   const propName = check.params.prop;
+                  const showMadaConfirm =
+                    PATCH_MADA_CHECK_CODES.has(check.code) &&
+                    (!madaLockScope || madaLockScope === "unknown") &&
+                    !lockedBaseline &&
+                    Boolean(onSetMadaLockScope);
                   return (
                     <li
                       key={`${level}-${check.code}-${index}`}
@@ -328,6 +348,35 @@ export function ChecksPanel({
                           {t(`selftest.checkStatus.${level}`)}{" "}
                         </span>
                         {checkText(check)}
+                        {showMadaConfirm ? (
+                          <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <span>
+                              {hasGms
+                                ? t("selftest.madaScope.prompt")
+                                : t("selftest.madaScope.promptNoGms")}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={updatingMadaScope}
+                              onClick={() => onSetMadaLockScope?.("applicable")}
+                            >
+                              {t("selftest.madaScope.applicable")}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              disabled={updatingMadaScope}
+                              onClick={() =>
+                                onSetMadaLockScope?.("not_applicable")
+                              }
+                            >
+                              {t("selftest.madaScope.notApplicable")}
+                            </Button>
+                          </span>
+                        ) : null}
                       </span>
                       {action ? (
                         <Button

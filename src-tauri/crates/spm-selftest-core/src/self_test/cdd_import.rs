@@ -482,6 +482,7 @@ pub fn self_test_import_cts_device_info(
         baseline_id: "__none__".to_owned(),
         locked_baseline: true,
         evaluation_mode: "build_date".to_owned(),
+        mada_lock_scope: String::new(),
         build_date_utc,
         patch_reference: now.format("%Y-%m-%d").to_string(),
         patch_valid_days: crate::checks::DEFAULT_PATCH_VALID_DAYS,
@@ -501,6 +502,9 @@ pub fn self_test_import_cts_device_info(
     };
 
     let index = read_hydrated_index()?;
+    if record.mada_lock_scope.is_empty() {
+        record.mada_lock_scope = super::storage::lookup_model_mada_scope(&record);
+    }
     recompute_checks(&mut record, &index);
     let wanted = name
         .map(|value| sanitize_name(&value))

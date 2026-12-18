@@ -77,6 +77,7 @@ import {
   CURRENT_CHECK_RULES_VERSION,
   type ExportEncoding,
   type LauncherLayout,
+  type MadaLockScope,
   type PreviewOutdatedResult,
   type ReviewPlan,
   type SelfTestCheck,
@@ -377,6 +378,7 @@ export function SelfTestPage({
     label: string;
   } | null>(null);
   const [updatingBaseline, setUpdatingBaseline] = useState(false);
+  const [updatingMadaScope, setUpdatingMadaScope] = useState(false);
   const [loadedPlan, setLoadedPlan] = useState<{
     record: SelfTestRecord;
     baselineId: string;
@@ -917,6 +919,27 @@ export function SelfTestPage({
       setError(errorText(e));
     } finally {
       setUnlockingBaseline(false);
+    }
+  };
+
+  const handleSetMadaLockScope = async (scope: MadaLockScope) => {
+    if (!detail || updatingMadaScope) return;
+    const targetId = detail.id;
+    setUpdatingMadaScope(true);
+    setError("");
+    try {
+      const updated = await client.setMadaLockScope(targetId, scope, true);
+      if (detailIdRef.current === targetId) {
+        applyDetail(updated);
+      }
+      await refreshList(
+        detailIdRef.current === targetId ? updated.id : undefined,
+      );
+      toast.success(t("selftest.madaScope.updatedToast"));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setUpdatingMadaScope(false);
     }
   };
 
@@ -1883,6 +1906,8 @@ export function SelfTestPage({
             setEditNote={metaEditor.setEditNote}
             onResetMeta={handleResetMeta}
             onSaveMeta={handleSaveMeta}
+            updatingMadaScope={updatingMadaScope}
+            onSetMadaLockScope={(scope) => void handleSetMadaLockScope(scope)}
           />
 
           <ScrollableTabs
@@ -2300,6 +2325,14 @@ export function SelfTestPage({
             previewingRules={previewingRules}
             loadingPreview={loadingRulePreview}
             onTogglePreviewRules={() => void handleTogglePreviewRules()}
+            madaLockScope={detail?.mada_lock_scope}
+            updatingMadaScope={updatingMadaScope}
+            hasGms={Boolean(
+              (detail?.fields.gms && detail.fields.gms !== "(not set)") ||
+              (detail?.cdd_props?.["ro.com.google.gmsversion"] &&
+                detail.cdd_props["ro.com.google.gmsversion"] !== "(not set)"),
+            )}
+            onSetMadaLockScope={(scope) => void handleSetMadaLockScope(scope)}
             onRecheck={() => void handleRecheck()}
             getAction={(check) => {
               const resolved = resolveCheckNavigation(check, {

@@ -3,6 +3,7 @@ import type { RefObject } from "react";
 import { ChevronDown, Lock, Unlock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
+  MadaLockScope,
   SelfTestRecord,
   SelfTestSummary,
   SelfTestVerdict,
@@ -54,6 +55,8 @@ export function RecordMetaForm({
   onSaveMeta,
   lockedBaseline = false,
   onRequestUnlock,
+  updatingMadaScope = false,
+  onSetMadaLockScope,
 }: {
   detail: SelfTestRecord;
   records?: SelfTestSummary[];
@@ -84,6 +87,8 @@ export function RecordMetaForm({
   onSaveMeta: () => void;
   lockedBaseline?: boolean;
   onRequestUnlock?: () => void;
+  updatingMadaScope?: boolean;
+  onSetMadaLockScope?: (scope: MadaLockScope) => void;
 }) {
   const { t } = useTranslation();
   const dates =
@@ -275,6 +280,30 @@ export function RecordMetaForm({
                   onChange={(e) => setEditOtaVersion(e.target.value)}
                 />
               </Field>
+              {onSetMadaLockScope ? (
+                <Field
+                  className="selftest-field-short"
+                  label={t("selftest.madaScope.label")}
+                >
+                  <select
+                    className="cal-model-select"
+                    aria-label={t("selftest.madaScope.label")}
+                    disabled={updatingMadaScope || lockedBaseline}
+                    value={detail.mada_lock_scope || ""}
+                    onChange={(e) =>
+                      onSetMadaLockScope(e.target.value as MadaLockScope)
+                    }
+                  >
+                    <option value="">{t("selftest.madaScope.unknown")}</option>
+                    <option value="applicable">
+                      {t("selftest.madaScope.applicable")}
+                    </option>
+                    <option value="not_applicable">
+                      {t("selftest.madaScope.notApplicable")}
+                    </option>
+                  </select>
+                </Field>
+              ) : null}
               <Field className="selftest-field-note" label={t("selftest.note")}>
                 <Input
                   aria-label={t("selftest.note")}

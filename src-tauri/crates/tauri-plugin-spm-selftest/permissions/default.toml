@@ -24,6 +24,7 @@ permissions = [
   "allow-self-test-recheck-outdated",
   "allow-self-test-set-baseline-lock",
   "allow-self-test-set-compliance-baseline",
+  "allow-self-test-set-mada-lock-scope",
   "allow-self-test-delete",
   "allow-self-test-diff",
   "allow-self-test-storage",

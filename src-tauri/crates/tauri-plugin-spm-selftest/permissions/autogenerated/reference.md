@@ -27,6 +27,7 @@ Default permissions for SPM Self-Test plugin commands
 - `allow-self-test-recheck-outdated`
 - `allow-self-test-set-baseline-lock`
 - `allow-self-test-set-compliance-baseline`
+- `allow-self-test-set-mada-lock-scope`
 - `allow-self-test-delete`
 - `allow-self-test-diff`
 - `allow-self-test-storage`
@@ -771,6 +772,32 @@ Enables the self_test_set_compliance_baseline command without any pre-configured
 <td>
 
 Denies the self_test_set_compliance_baseline command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-set-mada-lock-scope`
+
+</td>
+<td>
+
+Enables the self_test_set_mada_lock_scope command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-set-mada-lock-scope`
+
+</td>
+<td>
+
+Denies the self_test_set_mada_lock_scope command without any pre-configured scope.
 
 </td>
 </tr>

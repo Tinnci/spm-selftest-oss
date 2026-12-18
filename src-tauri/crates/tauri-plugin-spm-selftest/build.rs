@@ -22,6 +22,7 @@ const COMMANDS: &[&str] = &[
     "self_test_recheck_outdated",
     "self_test_set_baseline_lock",
     "self_test_set_compliance_baseline",
+    "self_test_set_mada_lock_scope",
     "self_test_delete",
     "self_test_diff",
     "self_test_storage",

@@ -23,6 +23,7 @@ export const SELF_TEST_COMMANDS = [
   "self_test_update_meta",
   "self_test_set_baseline_lock",
   "self_test_set_compliance_baseline",
+  "self_test_set_mada_lock_scope",
   "self_test_rename",
   "self_test_recheck",
   "self_test_preview_recheck",
@@ -188,6 +189,7 @@ export type PreflightProgressEvent = {
   percent: number;
 };
 
+export type MadaLockScope = "" | "unknown" | "applicable" | "not_applicable";
 export type SelfTestVerdict = "pending" | "pass" | "fail";
 export type CheckLevel = "pass" | "warn" | "error";
 export type CheckStatus = "pass" | "warn" | "error" | "unknown";
@@ -344,6 +346,7 @@ export type SelfTestRecord = {
   verdict: SelfTestVerdict;
   baseline_id: string;
   evaluation_mode?: string;
+  mada_lock_scope?: MadaLockScope;
   build_date_utc?: number | null;
   locked_baseline?: boolean;
   patch_reference: string;
@@ -616,6 +619,17 @@ export function createSelfTestClient(transport: SelfTestTransport) {
         baselineId,
       });
     },
+    setMadaLockScope(
+      id: string,
+      scope: MadaLockScope,
+      applyToModel = true,
+    ): Promise<SelfTestRecord> {
+      return invoke<SelfTestRecord>("self_test_set_mada_lock_scope", {
+        id,
+        scope,
+        applyToModel,
+      });
+    },
     rename(id: string, name: string): Promise<SelfTestRecord> {
       return invoke<SelfTestRecord>("self_test_rename", { id, name });
     },
@@ -816,6 +830,14 @@ export function selfTestSetComplianceBaseline(
   baselineId: string | null,
 ): Promise<SelfTestRecord> {
   return defaultClient.setComplianceBaseline(id, baselineId);
+}
+
+export function selfTestSetMadaLockScope(
+  id: string,
+  scope: MadaLockScope,
+  applyToModel = true,
+): Promise<SelfTestRecord> {
+  return defaultClient.setMadaLockScope(id, scope, applyToModel);
 }
 
 export function selfTestRename(

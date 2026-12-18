@@ -14,13 +14,27 @@ export function checkText(check: SelfTestCheck): string {
     params.role = t(`selftest.pf.role.${params.role}`);
   if (params.field) params.field = fieldLabel(params.field);
   if (
-    (check.code === "patch_valid" ||
-      check.code === "patch_expiring" ||
-      check.code === "patch_expired") &&
-    params.expiry &&
-    !params.lock_date
+    check.code === "patch_valid" ||
+    check.code === "patch_expiring" ||
+    check.code === "patch_expired" ||
+    check.code === "patch_mada_grace"
   ) {
-    return t(`selftest.legacyCheck.${check.code}`, params);
+    if (params.mada_scope === "unknown") {
+      return t(`selftest.unknownMadaCheck.${check.code}`, params);
+    }
+    if (
+      params.mada_scope === "not_applicable" &&
+      check.code !== "patch_mada_grace"
+    ) {
+      return t(`selftest.noMadaCheck.${check.code}`, params);
+    }
+    if (
+      !params.lock_date &&
+      params.expiry &&
+      check.code !== "patch_mada_grace"
+    ) {
+      return t(`selftest.legacyCheck.${check.code}`, params);
+    }
   }
   if (check.code === "patch_expired" && !params.grace_days) {
     params.grace_days = String(MADA_LOCK_GRACE_DAYS);

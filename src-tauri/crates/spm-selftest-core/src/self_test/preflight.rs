@@ -468,6 +468,7 @@ pub fn self_test_preflight_release_with_events(
         baseline_id: baseline_id.unwrap_or_default(),
         locked_baseline: false,
         evaluation_mode: String::new(),
+        mada_lock_scope: String::new(),
         build_date_utc,
         patch_reference: patch_reference
             .map(|value| value.trim().to_owned())
@@ -492,6 +493,9 @@ pub fn self_test_preflight_release_with_events(
     let index = read_hydrated_index()?;
     if !matches!(record.baseline_id.trim(), "" | "__none__" | "__auto__") {
         super::diff::checked_baseline(&record, record.baseline_id.trim(), &index)?;
+    }
+    if record.mada_lock_scope.is_empty() {
+        record.mada_lock_scope = super::storage::lookup_model_mada_scope(&record);
     }
     recompute_checks(&mut record, &index);
     let wanted = name

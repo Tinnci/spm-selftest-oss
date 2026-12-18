@@ -280,6 +280,15 @@ pub fn self_test_set_compliance_baseline(
 }
 
 #[tauri::command]
+pub fn self_test_set_mada_lock_scope(
+    id: String,
+    scope: String,
+    apply_to_model: bool,
+) -> Result<SelfTestRecord, SelfTestError> {
+    self_test::self_test_set_mada_lock_scope(id, scope, apply_to_model)
+}
+
+#[tauri::command]
 pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
     self_test::self_test_delete(id)
 }

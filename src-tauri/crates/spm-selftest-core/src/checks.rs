@@ -170,30 +170,50 @@ pub fn evaluate(record: &SelfTestRecord, baseline: Option<&SelfTestRecord>) -> V
     };
 
     if let Some(patch) = patch {
+        let scope = crate::self_test::effective_mada_lock_scope(record);
         let expiry = mada_patch_expiry(patch).unwrap_or(patch);
-        let lock_date = expiry
-            .checked_add_signed(chrono::Duration::days(MADA_LOCK_GRACE_DAYS))
-            .unwrap_or(expiry);
         let remaining = (expiry - reference).num_days();
-        let grace_remaining = (lock_date - reference).num_days();
-        let params = [
-            ("patch", patch.format("%Y-%m-%d").to_string()),
-            ("reference", reference.format("%Y-%m-%d").to_string()),
-            ("expiry", expiry.format("%Y-%m-%d").to_string()),
-            ("lock_date", lock_date.format("%Y-%m-%d").to_string()),
-            ("grace_days", MADA_LOCK_GRACE_DAYS.to_string()),
-            ("remaining", remaining.to_string()),
-            ("grace_remaining", grace_remaining.to_string()),
-            ("overdue", (-remaining).max(0).to_string()),
-        ];
-        if grace_remaining < 0 {
-            checks.push(with("error", "patch_expired", params));
-        } else if remaining < 0 {
-            checks.push(with("warn", "patch_mada_grace", params));
-        } else if remaining <= EXPIRY_WARN_DAYS {
-            checks.push(with("warn", "patch_expiring", params));
+        if scope == "not_applicable" {
+            let params = [
+                ("patch", patch.format("%Y-%m-%d").to_string()),
+                ("reference", reference.format("%Y-%m-%d").to_string()),
+                ("expiry", expiry.format("%Y-%m-%d").to_string()),
+                ("remaining", remaining.to_string()),
+                ("overdue", (-remaining).max(0).to_string()),
+                ("mada_scope", scope.to_owned()),
+            ];
+            if remaining < 0 {
+                checks.push(with("error", "patch_expired", params));
+            } else if remaining <= EXPIRY_WARN_DAYS {
+                checks.push(with("warn", "patch_expiring", params));
+            } else {
+                checks.push(with("pass", "patch_valid", params));
+            }
         } else {
-            checks.push(with("pass", "patch_valid", params));
+            let lock_date = expiry
+                .checked_add_signed(chrono::Duration::days(MADA_LOCK_GRACE_DAYS))
+                .unwrap_or(expiry);
+            let grace_remaining = (lock_date - reference).num_days();
+            let params = [
+                ("patch", patch.format("%Y-%m-%d").to_string()),
+                ("reference", reference.format("%Y-%m-%d").to_string()),
+                ("expiry", expiry.format("%Y-%m-%d").to_string()),
+                ("lock_date", lock_date.format("%Y-%m-%d").to_string()),
+                ("grace_days", MADA_LOCK_GRACE_DAYS.to_string()),
+                ("remaining", remaining.to_string()),
+                ("grace_remaining", grace_remaining.to_string()),
+                ("overdue", (-remaining).max(0).to_string()),
+                ("mada_scope", scope.to_owned()),
+            ];
+            if grace_remaining < 0 {
+                checks.push(with("error", "patch_expired", params));
+            } else if remaining < 0 {
+                checks.push(with("warn", "patch_mada_grace", params));
+            } else if remaining <= EXPIRY_WARN_DAYS {
+                checks.push(with("warn", "patch_expiring", params));
+            } else {
+                checks.push(with("pass", "patch_valid", params));
+            }
         }
     }
 
@@ -1141,6 +1161,7 @@ mod tests {
             baseline_id: String::new(),
             locked_baseline: false,
             evaluation_mode: String::new(),
+            mada_lock_scope: String::new(),
             build_date_utc: None,
             patch_reference: "2026-11-19".into(),
             patch_valid_days: 90,
@@ -1965,5 +1986,25 @@ mod tests {
             expired.params.get("lock_date").map(String::as_str),
             Some("2027-01-28")
         );
+    }
+
+    #[test]
+    fn not_applicable_mada_scope_omits_lock_date_and_grace_period() {
+        let mut rec = record("SMR");
+        rec.fields.insert("patch".into(), "2026-10-05".into());
+        rec.patch_reference = "2027-01-05".into();
+        rec.mada_lock_scope = "not_applicable".into();
+        let checks = evaluate(&rec, None);
+        let expired = checks
+            .iter()
+            .find(|c| c.code == "patch_expired")
+            .expect("patch_expired immediately after expiry when not MADA-locked");
+        assert_eq!(expired.level, "error");
+        assert!(!expired.params.contains_key("lock_date"));
+        assert_eq!(
+            expired.params.get("mada_scope").map(String::as_str),
+            Some("not_applicable")
+        );
+        assert!(!checks.iter().any(|c| c.code == "patch_mada_grace"));
     }
 }

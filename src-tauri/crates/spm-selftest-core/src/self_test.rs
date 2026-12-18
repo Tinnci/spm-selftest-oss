@@ -112,6 +112,8 @@ pub struct SelfTestRecord {
     pub locked_baseline: bool,
     #[serde(default)]
     pub evaluation_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mada_lock_scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_date_utc: Option<i64>,
     #[serde(default = "default_patch_reference")]
@@ -180,6 +182,8 @@ struct StoredSelfTestRecord {
     pub locked_baseline: bool,
     #[serde(default)]
     pub evaluation_mode: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mada_lock_scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_date_utc: Option<i64>,
     #[serde(default = "default_patch_reference")]
@@ -1066,6 +1070,7 @@ where
         baseline_id: String::new(),
         locked_baseline: false,
         evaluation_mode: String::new(),
+        mada_lock_scope: String::new(),
         build_date_utc,
         patch_reference: patch_reference
             .map(|value| value.trim().to_owned())
@@ -1089,6 +1094,9 @@ where
 
     emit("evaluate_save", 6, 90, None);
     let mut index = read_hydrated_index()?;
+    if record.mada_lock_scope.is_empty() {
+        record.mada_lock_scope = storage::lookup_model_mada_scope(&record);
+    }
     recompute_checks(&mut record, &index);
     let wanted = name
         .map(|value| sanitize_name(&value))
@@ -1314,6 +1322,41 @@ pub fn normalize_evaluation_mode(raw: &str) -> String {
         "current" => "current".to_owned(),
         _ => String::new(),
     }
+}
+
+pub fn normalize_mada_lock_scope(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "applicable" => "applicable".to_owned(),
+        "not_applicable" => "not_applicable".to_owned(),
+        _ => String::new(),
+    }
+}
+
+pub fn effective_mada_lock_scope(record: &SelfTestRecord) -> &'static str {
+    match record.mada_lock_scope.trim().to_ascii_lowercase().as_str() {
+        "applicable" => "applicable",
+        "not_applicable" => "not_applicable",
+        _ => "unknown",
+    }
+}
+
+pub fn self_test_set_mada_lock_scope(
+    id: String,
+    scope: String,
+    apply_to_model: bool,
+) -> Result<SelfTestRecord, SelfTestError> {
+    let mut rec = record_with_checks(load_record_raw(&id)?);
+    guard_unlocked(&rec)?;
+    let normalized = normalize_mada_lock_scope(&scope);
+    rec.mada_lock_scope = normalized.clone();
+    if apply_to_model {
+        storage::save_model_mada_scope(&rec, &normalized)?;
+    }
+    let mut index = read_index()?;
+    recompute_checks(&mut rec, &index);
+    save_record_internal(&rec)?;
+    upsert_index_summary(&mut index, summary_of(&rec), true)?;
+    Ok(rec)
 }
 
 pub fn baseline_dependents(id: &str, index: &[SelfTestSummary]) -> Vec<String> {
@@ -1731,6 +1774,7 @@ mod tests {
             baseline_id: String::new(),
             locked_baseline: false,
             evaluation_mode: String::new(),
+        mada_lock_scope: String::new(),
             build_date_utc: None,
             patch_reference: "2026-11-19".into(),
             patch_valid_days: 90,

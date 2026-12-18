@@ -118,6 +118,7 @@ impl Builder {
                 commands::self_test_recheck_outdated,
                 commands::self_test_set_baseline_lock,
                 commands::self_test_set_compliance_baseline,
+                commands::self_test_set_mada_lock_scope,
                 commands::self_test_delete,
                 commands::self_test_diff,
                 commands::self_test_storage,
