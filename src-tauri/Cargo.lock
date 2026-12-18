@@ -3560,7 +3560,7 @@ dependencies = [
 
 [[package]]
 name = "spm-selftest"
-version = "0.1.68"
+version = "0.1.69-dev.1"
 dependencies = [
  "chrono",
  "clap",
@@ -3594,7 +3594,7 @@ dependencies = [
 
 [[package]]
 name = "spm-selftest-core"
-version = "0.1.68"
+version = "0.1.69-dev.1"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -4042,7 +4042,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-spm-selftest"
-version = "0.1.68"
+version = "0.1.69-dev.1"
 dependencies = [
  "chrono",
  "serde",
