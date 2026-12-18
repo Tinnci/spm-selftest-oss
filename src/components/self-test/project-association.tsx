@@ -31,6 +31,7 @@ export function ProjectAssociation(props: AssociationProps) {
       {...props}
       storageKey={resolved.key}
       writeKey={resolved.writeKey}
+      ambiguous={Boolean(resolved.ambiguous)}
       initialSaved={resolved.code}
     />
   );
@@ -45,19 +46,22 @@ function AssociationControls({
   manage = false,
   storageKey,
   writeKey,
+  ambiguous,
   initialSaved,
 }: AssociationProps & {
   storageKey: string;
   writeKey: string;
+  ambiguous: boolean;
   initialSaved: string | null;
 }) {
   const { t } = useTranslation();
   const [saved, setSaved] = useState<string | null>(initialSaved);
   const [failed, setFailed] = useState(false);
   const project = identity.model_code?.trim();
-  const suggestion = !value.trim()
-    ? suggestProject(identity, records, path, saved)
-    : null;
+  const suggestion =
+    !ambiguous && !value.trim()
+      ? suggestProject(identity, records, path, saved)
+      : null;
   const canRemember =
     manage &&
     writeKey &&
@@ -67,10 +71,10 @@ function AssociationControls({
   const update = (code: string | null) => {
     try {
       if (code) {
+        localStorage.setItem(writeKey, code);
         if (storageKey && storageKey !== writeKey) {
           localStorage.removeItem(storageKey);
         }
-        localStorage.setItem(writeKey, code);
       } else {
         if (storageKey) localStorage.removeItem(storageKey);
         if (writeKey && writeKey !== storageKey) {
@@ -83,7 +87,7 @@ function AssociationControls({
       setFailed(true);
     }
   };
-  if (!manage && !suggestion) return null;
+  if (!manage && !suggestion && (!ambiguous || value.trim())) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs [overflow-wrap:anywhere]">
       {manage && (
@@ -93,6 +97,9 @@ function AssociationControls({
             device: identity.device || "—",
           })}
         </span>
+      )}
+      {ambiguous && !value.trim() && (
+        <span>{t("selftest.project.ambiguous")}</span>
       )}
       {suggestion && (
         <>

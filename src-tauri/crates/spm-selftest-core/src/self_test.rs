@@ -641,12 +641,14 @@ pub fn is_record_frozen(rec: &SelfTestRecord) -> bool {
 
 fn recompute_checks(record: &mut SelfTestRecord, index: &[SelfTestSummary]) {
     normalize_record(record);
-    let baseline = baseline_for(record, index);
-    if record.baseline_id.trim().is_empty()
-        && let Some(base) = &baseline
-    {
-        record.baseline_id = base.id.clone();
+    let baseline = diff::resolve_baseline(record, None, index);
+    match &baseline {
+        Ok(Some(base)) => record.baseline_id = base.id.clone(),
+        Err(error) if error.code == "invalid_baseline" => record.baseline_id = "__none__".into(),
+        _ if record.baseline_id.trim() == "__auto__" => record.baseline_id.clear(),
+        _ => {}
     }
+    let baseline = baseline.ok().flatten();
     record.checks = crate::checks::evaluate(record, baseline.as_ref());
     record.rules_version = crate::checks::CHECK_RULES_VERSION;
 }
@@ -655,7 +657,7 @@ fn record_with_checks(mut record: SelfTestRecord) -> SelfTestRecord {
     normalize_record(&mut record);
     if record.checks.is_empty()
         && !is_record_frozen(&record)
-        && let Ok(index) = read_index()
+        && let Ok(index) = read_hydrated_index()
     {
         recompute_checks(&mut record, &index);
     }
@@ -1125,12 +1127,12 @@ fn field_or_cdd(record: &SelfTestRecord, field_key: &str, cdd_key: &str) -> Stri
     record
         .fields
         .get(field_key)
-        .filter(|value| !value.trim().is_empty() && value.as_str() != "(not set)")
+        .filter(|value| !value.trim().is_empty() && value.trim() != "(not set)")
         .or_else(|| {
             record
                 .cdd_props
                 .get(cdd_key)
-                .filter(|value| !value.trim().is_empty() && value.as_str() != "(not set)")
+                .filter(|value| !value.trim().is_empty() && value.trim() != "(not set)")
         })
         .map(|value| value.trim().to_owned())
         .unwrap_or_default()
@@ -1146,17 +1148,20 @@ fn record_build_type(record: &SelfTestRecord) -> String {
 }
 
 fn hydrate_summary_identity(item: &mut SelfTestSummary, record: &SelfTestRecord) {
+    item.model = field_or_cdd(record, "model", "ro.product.model");
+    item.model_code = record.model_code.clone();
+    item.is_preflight = record.preflight.is_some();
     item.vendor_boot_debug = record.artifacts.vendor_boot_debug.path.clone();
     item.soc_vendor = record
         .fields
         .get("soc_vendor")
-        .filter(|value| value.as_str() != "(not set)")
+        .filter(|value| value.trim() != "(not set)")
         .cloned()
         .unwrap_or_default();
     item.soc_model = record
         .fields
         .get("soc_model")
-        .filter(|value| value.as_str() != "(not set)")
+        .filter(|value| value.trim() != "(not set)")
         .cloned()
         .unwrap_or_default();
     item.locked_baseline = record.locked_baseline;
@@ -1170,7 +1175,14 @@ fn hydrate_summary_identity(item: &mut SelfTestSummary, record: &SelfTestRecord)
 fn read_hydrated_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
     let mut items = read_index()?;
     for item in &mut items {
-        if item.fingerprint.is_empty()
+        if [
+            &item.fingerprint,
+            &item.device,
+            &item.soc_model,
+            &item.model,
+        ]
+        .iter()
+        .any(|s| s.trim().is_empty() || s.trim() == "(not set)")
             && let Ok(record) = load_record_for_analysis(&item.id)
         {
             hydrate_summary_identity(item, &record);
@@ -1287,7 +1299,7 @@ pub fn self_test_get(id: String) -> Result<SelfTestRecord, SelfTestError> {
     normalize_record(&mut record);
     let needs_auto_refresh = !is_record_frozen(&record)
         && (record.checks.is_empty() || record.rules_version < crate::checks::CHECK_RULES_VERSION);
-    if needs_auto_refresh && let Ok(mut index) = read_index() {
+    if needs_auto_refresh && let Ok(mut index) = read_hydrated_index() {
         recompute_checks(&mut record, &index);
         if save_record_internal(&record).is_ok() {
             let _ = upsert_index_summary(&mut index, summary_of(&record), false);
@@ -1375,18 +1387,12 @@ pub fn self_test_update_meta(
     }
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
-    } else if !rec.baseline_id.trim().is_empty()
-        && rec.baseline_id.trim() != "__none__"
-        && let Ok(base) = load_record_for_analysis(rec.baseline_id.trim())
-        && diff::records_conflict(&rec, &base)
-    {
-        rec.baseline_id.clear();
     }
     if let Some(mode) = evaluation_mode {
         rec.evaluation_mode = normalize_evaluation_mode(&mode);
     }
 
-    let mut index = read_index()?;
+    let mut index = read_hydrated_index()?;
     let wanted = if name.trim().is_empty() {
         default_name(&rec)
     } else {
@@ -1433,7 +1439,7 @@ pub fn self_test_set_compliance_baseline(
 ) -> Result<SelfTestRecord, SelfTestError> {
     let mut rec = record_with_checks(load_record_raw(&id)?);
     guard_unlocked(&rec)?;
-    let mut index = read_index()?;
+    let mut index = read_hydrated_index()?;
     match baseline_id
         .as_deref()
         .map(str::trim)
@@ -1453,7 +1459,7 @@ pub fn self_test_set_compliance_baseline(
                 ));
             }
             let mut target_rec = record_with_checks(load_record_raw(target)?);
-            if diff::records_conflict(&rec, &target_rec) {
+            if !diff::valid_baseline(&rec, &target_rec, &index) {
                 return Err(SelfTestError::with_message(
                     "invalid_baseline",
                     "Baseline record conflicts with this record's model, project, or hardware.",
@@ -1481,14 +1487,8 @@ pub fn self_test_recheck(
     guard_unlocked(&rec)?;
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
-    } else if !rec.baseline_id.trim().is_empty()
-        && rec.baseline_id.trim() != "__none__"
-        && let Ok(base) = load_record_for_analysis(rec.baseline_id.trim())
-        && diff::records_conflict(&rec, &base)
-    {
-        rec.baseline_id.clear();
     }
-    let mut index = read_index()?;
+    let mut index = read_hydrated_index()?;
     recompute_checks(&mut rec, &index);
     save_record_internal(&rec)?;
     upsert_index_summary(&mut index, summary_of(&rec), false)?;
@@ -1503,14 +1503,8 @@ pub fn self_test_preview_recheck(
     normalize_record(&mut rec);
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
-    } else if !rec.baseline_id.trim().is_empty()
-        && rec.baseline_id.trim() != "__none__"
-        && let Ok(base) = load_record_for_analysis(rec.baseline_id.trim())
-        && diff::records_conflict(&rec, &base)
-    {
-        rec.baseline_id.clear();
     }
-    let index = read_index()?;
+    let index = read_hydrated_index()?;
     recompute_checks(&mut rec, &index);
     Ok(rec.checks)
 }
@@ -1524,7 +1518,7 @@ fn checks_changed(mut previous: Vec<SelfTestCheck>, current: &[SelfTestCheck]) -
 
 pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, SelfTestError> {
     let current = crate::checks::CHECK_RULES_VERSION;
-    let index = read_index()?;
+    let index = read_hydrated_index()?;
     let outdated: Vec<&SelfTestSummary> = index
         .iter()
         .filter(|item| item.rules_version < current)
@@ -1587,7 +1581,7 @@ pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, Sel
 
 pub fn self_test_recheck_outdated() -> Result<RecheckOutdatedResult, SelfTestError> {
     let current = crate::checks::CHECK_RULES_VERSION;
-    let mut index = read_index()?;
+    let mut index = read_hydrated_index()?;
     let snapshot = index.clone();
     let mut updated_ids = Vec::new();
     let mut failed_ids = Vec::new();
@@ -2154,6 +2148,8 @@ mod tests {
         assert_eq!(select_auto_baseline_id(&current, &index), Some("rec-older"));
 
         current.baseline_id = "missing-record-id".into();
+        recompute_checks(&mut current, &index);
+        assert_eq!(current.baseline_id, "missing-record-id");
         assert!(baseline_for(&current, &index).is_none());
     }
 

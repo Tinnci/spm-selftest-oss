@@ -120,7 +120,7 @@ export function RecordSidebar({
   resultFilter: string;
   reviewFilter: string;
   modelFilter?: string;
-  availableModels?: string[];
+  availableModels?: { value: string; label: string }[];
   recordSort: RecordSort;
   searchRef: RefObject<HTMLInputElement | null>;
   setRecordQuery: (value: string) => void;
@@ -188,7 +188,9 @@ export function RecordSidebar({
   if (modelFilter !== "all" && setModelFilter) {
     activeFilters.push({
       key: "model",
-      label: modelFilter,
+      label:
+        availableModels.find((m) => m.value === modelFilter)?.label ??
+        modelFilter,
       clear: () => setModelFilter("all"),
     });
   }
@@ -378,8 +380,8 @@ export function RecordSidebar({
             >
               <option value="all">{t("selftest.allModels")}</option>
               {availableModels.map((model) => (
-                <option key={model} value={model}>
-                  {model}
+                <option key={model.value} value={model.value}>
+                  {model.label}
                 </option>
               ))}
             </select>

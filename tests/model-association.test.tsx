@@ -15,7 +15,10 @@ import {
   sameModel,
   suggestProject,
 } from "../src/selftest/model-identity";
-import { pickSmartBaseline } from "../src/selftest/report";
+import {
+  complianceCandidates,
+  pickSmartBaseline,
+} from "../src/selftest/report";
 import { useRecordBrowser } from "../src/hooks/useRecordBrowser";
 import { setLanguage } from "../src/i18n";
 
@@ -135,13 +138,17 @@ it("remembers, suggests, replaces and removes an explicit device mapping locally
 });
 it("searches by device and filters by project or hardware name", () => {
   const { result } = renderHook(() => useRecordBrowser([a, b]));
-  expect(result.current.availableModels).toEqual(
-    expect.arrayContaining(["Demo Phone", "PROJECT-A", "PROJECT-B"]),
+  expect(result.current.availableModels.map((m) => m.value)).toEqual(
+    expect.arrayContaining([
+      "model:demo phone",
+      "project:project-a",
+      "project:project-b",
+    ]),
   );
-  act(() => result.current.setModelFilter("PROJECT-A"));
+  act(() => result.current.setModelFilter("project:project-a"));
   expect(result.current.filteredRecords).toEqual([a]);
   act(() => {
-    result.current.setModelFilter("Demo Phone");
+    result.current.setModelFilter("model:demo phone");
     result.current.setRecordQuery("demo_a");
   });
   expect(result.current.filteredRecords).toHaveLength(2);
@@ -255,15 +262,113 @@ it("checks hardware conflicts on missing model (#5), matches deep paths (#8), ig
     ]),
   );
   expect(
-    result.current.availableModels.filter((m) => /demo/i.test(m)),
+    result.current.availableModels.filter((m) => /demo/i.test(m.value)),
   ).toHaveLength(1);
-  act(() => result.current.setModelFilter("Demo Phone"));
+  act(() => result.current.setModelFilter("model:demo phone"));
   expect(result.current.filteredRecords).toHaveLength(2);
-  act(() => result.current.setModelFilter("PROJECT-A"));
+  act(() => result.current.setModelFilter("project:project-a"));
   expect(result.current.filteredRecords).toEqual([a]);
-  act(() => result.current.setModelFilter("K10"));
+  act(() => result.current.setModelFilter("project:k10"));
+  expect(result.current.filteredRecords).toEqual([sameNameProject]);
+  act(() => result.current.setModelFilter("model:k10"));
   expect(result.current.filteredRecords.map((r) => r.id).sort()).toEqual([
     "k1",
     "k2",
+    "k3",
   ]);
+});
+
+it("prefers complete evidence over a partial lock and breaks ties consistently", () => {
+  const target = { ...a, id: "target", collected_at: "2026-05-01" };
+  const weakLock = {
+    ...a,
+    id: "partial",
+    locked_baseline: true,
+    soc_model: "",
+    collected_at: "2026-04-01",
+  };
+  const exact = { ...a, id: "z" };
+  for (const rows of [
+    [a, exact, weakLock],
+    [weakLock, exact, a],
+  ])
+    expect(pickSmartBaseline(target, rows)).toBe("z");
+  expect(
+    pickSmartBaseline(target, [a, { ...weakLock, soc_model: a.soc_model }]),
+  ).toBe("partial");
+});
+
+it("prevents ambiguous saved baselines and accepts CDD fallback", () => {
+  const target = { ...a, id: "target", baseline_id: a.id };
+  expect(complianceCandidates({ ...target, model_code: "" }, [a, b])).toEqual(
+    [],
+  );
+  expect(
+    complianceCandidates({ ...target, device: "" }, [
+      a,
+      { ...a, id: "alt", device: "demo_b" },
+    ]),
+  ).toEqual([]);
+  expect(
+    complianceCandidates(
+      {
+        ...target,
+        model: "",
+        device: "(not set)",
+        cdd_props: {
+          "ro.product.model": a.model,
+          "ro.product.device": "demo_a",
+        },
+      },
+      [a],
+    ),
+  ).toEqual([a]);
+});
+
+it("blocks stale device mappings and excludes removed path components", () => {
+  expect(
+    suggestProject({ ...identity, device: "demo_b" }, [a], "", a.model_code),
+  ).toBeNull();
+  expect(
+    suggestProject({}, [a], "root/PROJECT-A.zip/../other.zip", null),
+  ).toBeNull();
+  expect(
+    suggestProject({}, [a], "root/PROJECT-A.zip/other.zip", null),
+  ).toBeNull();
+});
+
+it("does not fall back to history or path when only local mappings reveal multiple chips", () => {
+  const alt = mappingKey("spm.selftest", { ...identity, soc_model: "chip-b" });
+  localStorage.setItem(storage, "PROJECT-A");
+  localStorage.setItem(alt, "PROJECT-B");
+  try {
+    render(
+      <ProjectAssociation
+        identity={{ ...identity, soc_model: "", model_code: "" }}
+        records={[a]}
+        path="root/PROJECT-A/file.zip"
+        value=""
+        onSelect={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText(/请手动确认项目机型/)).toBeTruthy();
+  } finally {
+    localStorage.removeItem(alt);
+  }
+});
+
+it("rejects a conflicting chip even with an incomplete path match", () => {
+  const history = [
+    { ...a, soc_model: "chip-b" },
+    { ...a, id: "legacy", soc_model: "" },
+  ];
+  expect(
+    suggestProject(
+      identity,
+      history,
+      "root/PROJECT-A/release.zip",
+      a.model_code,
+    ),
+  ).toBeNull();
 });

@@ -168,7 +168,10 @@ function targetDevice(target: BaselineTarget): string {
 
 function targetIdentity(target: BaselineTarget): ModelIdentity {
   return {
-    model: target.fields?.model ?? target.model,
+    model:
+      cleanValue(target.fields?.model) ||
+      cleanValue(target.model) ||
+      cleanValue(target.cdd_props?.["ro.product.model"]),
     device: targetDevice(target),
     soc_model: target.fields?.soc_model ?? target.soc_model,
     model_code: target.model_code,
@@ -198,33 +201,51 @@ export function isSameModelRecord(
   return sameModel(targetIdentity(target), candidate);
 }
 
-function rankBaseOsSummary(a: SelfTestSummary, b: SelfTestSummary): number {
-  const lockDiff =
-    Number(Boolean(b.locked_baseline)) - Number(Boolean(a.locked_baseline));
-  if (lockDiff !== 0) return lockDiff;
-  const userDiff =
-    Number(cleanValue(b.build_type).toLowerCase() === "user") -
-    Number(cleanValue(a.build_type).toLowerCase() === "user");
-  if (userDiff !== 0) return userDiff;
-  return b.collected_at.localeCompare(a.collected_at);
+function scoredBaselines(target: BaselineTarget, all: SelfTestSummary[]) {
+  const identity = targetIdentity(target);
+  const eligible = all.filter((record) =>
+    eligibleBaselineCandidate(target, record),
+  );
+  const context = identityContext(identity, eligible);
+  return eligible
+    .map((record) => ({
+      record,
+      rank: gradeRank[matchGrade(identity, record, context)],
+    }))
+    .filter((entry) => entry.rank > 0);
 }
 
-function rankBaseOsCandidate(
-  a: { record: SelfTestSummary; rank: number },
-  b: { record: SelfTestSummary; rank: number },
-): number {
-  const gradeDiff = b.rank - a.rank;
-  if (gradeDiff !== 0) return gradeDiff;
-  return rankBaseOsSummary(a.record, b.record);
+export function complianceCandidates(
+  target: BaselineTarget | null,
+  all: SelfTestSummary[],
+) {
+  return target
+    ? scoredBaselines(target, all).map((entry) => entry.record)
+    : [];
 }
 
-function rankCandidateByGradeAndTime(
-  a: { record: SelfTestSummary; rank: number },
-  b: { record: SelfTestSummary; rank: number },
-): number {
-  const gradeDiff = b.rank - a.rank;
-  if (gradeDiff !== 0) return gradeDiff;
-  return b.record.collected_at.localeCompare(a.record.collected_at);
+type ScoredBaseline = ReturnType<typeof scoredBaselines>[number];
+
+function compareBaseline(a: ScoredBaseline, b: ScoredBaseline, baseOs = false) {
+  const left = a.record,
+    right = b.record;
+  return (
+    b.rank - a.rank ||
+    Number(Boolean(right.locked_baseline)) -
+      Number(Boolean(left.locked_baseline)) ||
+    (baseOs
+      ? Number(cleanValue(right.build_type).toLowerCase() === "user") -
+        Number(cleanValue(left.build_type).toLowerCase() === "user")
+      : 0) ||
+    right.collected_at.localeCompare(left.collected_at) ||
+    (left.id === right.id ? 0 : left.id < right.id ? 1 : -1)
+  );
+}
+
+function fingerprintMatches(scored: ScoredBaseline[], baseOs: string) {
+  return scored
+    .filter((entry) => cleanValue(entry.record.fingerprint) === baseOs)
+    .sort((a, b) => compareBaseline(a, b, true));
 }
 
 export function pickSmartBaselineWithSource(
@@ -232,54 +253,22 @@ export function pickSmartBaselineWithSource(
   all: SelfTestSummary[],
 ): SmartBaselineMatch {
   if (!target || !all.length) return { id: "", source: "none" };
-  const identity = targetIdentity(target);
-  const eligible = all.filter((record) =>
-    eligibleBaselineCandidate(target, record),
-  );
-  if (!eligible.length) return { id: "", source: "none" };
-  const context = identityContext(identity, eligible);
-  const scored = eligible
-    .map((record) => ({
-      record,
-      rank: gradeRank[matchGrade(identity, record, context)],
-    }))
-    .filter((entry) => entry.rank > 0);
-  if (!scored.length) return { id: "", source: "none" };
-
+  const scored = scoredBaselines(target, all);
   const baseOs = targetBaseOs(target);
-  if (baseOs) {
-    const baseOsMatches = scored
-      .filter((entry) => cleanValue(entry.record.fingerprint) === baseOs)
-      .sort(rankBaseOsCandidate);
-    if (baseOsMatches.length > 0) {
-      return { id: baseOsMatches[0].record.id, source: "base_os" };
-    }
-  }
-
-  const targetCollectedAt = cleanValue(target.collected_at);
-  const locked = scored
+  const match = baseOs && fingerprintMatches(scored, baseOs)[0];
+  if (match) return { id: match.record.id, source: "base_os" };
+  const date = cleanValue(target.collected_at);
+  const best = scored
     .filter(
-      (entry) =>
-        entry.record.locked_baseline &&
-        (!targetCollectedAt || entry.record.collected_at <= targetCollectedAt),
+      ({ record }) =>
+        !date ||
+        record.collected_at < date ||
+        (record.locked_baseline && record.collected_at === date),
     )
-    .sort(rankCandidateByGradeAndTime);
-  if (locked.length > 0) {
-    return { id: locked[0].record.id, source: "locked" };
-  }
-
-  const earlier = targetCollectedAt
-    ? scored
-        .filter((entry) => entry.record.collected_at < targetCollectedAt)
-        .sort(rankCandidateByGradeAndTime)
-    : [];
-  if (earlier.length > 0) {
-    return { id: earlier[0].record.id, source: "previous" };
-  }
-
-  if (targetCollectedAt) return { id: "", source: "none" };
-  const latestSameModel = [...scored].sort(rankCandidateByGradeAndTime);
-  return { id: latestSameModel[0].record.id, source: "previous" };
+    .sort(compareBaseline)[0]?.record;
+  return best
+    ? { id: best.id, source: best.locked_baseline ? "locked" : "previous" }
+    : { id: "", source: "none" };
 }
 
 export function pickSmartBaseline(
@@ -297,24 +286,9 @@ export function findBaseOsPromotionCandidate(
   if (!target || !all.length) return null;
   const baseOs = targetBaseOs(target);
   if (!baseOs) return null;
-  const identity = targetIdentity(target);
-  const eligible = all.filter((record) =>
-    eligibleBaselineCandidate(target, record),
-  );
-  if (!eligible.length) return null;
-  const context = identityContext(identity, eligible);
-  const matches = eligible
-    .map((record) => ({
-      record,
-      rank: gradeRank[matchGrade(identity, record, context)],
-    }))
-    .filter(
-      (entry) =>
-        entry.rank > 0 && cleanValue(entry.record.fingerprint) === baseOs,
-    )
-    .sort(rankBaseOsCandidate);
+  const matches = fingerprintMatches(scoredBaselines(target, all), baseOs);
   if (!matches.length) return null;
-  if (matches.some((entry) => entry.record.locked_baseline)) return null;
+  if (matches[0].record.locked_baseline) return null;
   const candidate = matches[0].record;
   if (dismissedIds?.has(candidate.id)) return null;
   return candidate;
@@ -327,22 +301,7 @@ export function collectBaseOsReferencedIds(
   for (const record of all) {
     const baseOs = cleanValue(record.base_os);
     if (!baseOs) continue;
-    const identity = targetIdentity(record);
-    const eligible = all.filter((candidate) =>
-      eligibleBaselineCandidate(record, candidate),
-    );
-    if (!eligible.length) continue;
-    const context = identityContext(identity, eligible);
-    const matches = eligible
-      .map((candidate) => ({
-        record: candidate,
-        rank: gradeRank[matchGrade(identity, candidate, context)],
-      }))
-      .filter(
-        (entry) =>
-          entry.rank > 0 && cleanValue(entry.record.fingerprint) === baseOs,
-      )
-      .sort(rankBaseOsCandidate);
+    const matches = fingerprintMatches(scoredBaselines(record, all), baseOs);
     if (matches.length > 0) {
       referenced.add(matches[0].record.id);
     }

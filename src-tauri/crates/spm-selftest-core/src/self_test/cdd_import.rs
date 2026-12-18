@@ -500,7 +500,7 @@ pub fn self_test_import_cts_device_info(
         artifacts: Artifacts::default(),
     };
 
-    let index = read_index()?;
+    let index = read_hydrated_index()?;
     recompute_checks(&mut record, &index);
     let wanted = name
         .map(|value| sanitize_name(&value))

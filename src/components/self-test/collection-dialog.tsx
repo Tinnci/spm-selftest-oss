@@ -81,6 +81,7 @@ export function CollectionDialog({
     targets,
     targetFile,
     setTargetFile,
+    baselineOptions,
     baselineId,
     setBaselineId,
     cancelPreflight,
@@ -517,7 +518,7 @@ export function CollectionDialog({
                   >
                     <option value="">{t("selftest.pf.auto")}</option>
                     <option value="__none__">{t("selftest.pf.none")}</option>
-                    {records.map((r) => (
+                    {baselineOptions.map((r) => (
                       <option key={r.id} value={r.id}>
                         {formatSelectBaselineOption(r)}
                       </option>

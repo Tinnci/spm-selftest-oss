@@ -106,7 +106,7 @@ import {
   diffMarkdown,
   findBaseOsPromotionCandidate,
   formatPageSizeValue,
-  isSameModelRecord,
+  complianceCandidates,
   pickSmartBaseline,
   recordMarkdown,
 } from "./selftest/report";
@@ -382,16 +382,18 @@ export function SelfTestPage({
     baselineId: string;
     plan: ReviewPlan;
   } | null>(null);
-  const savedBaselineSummary =
-    detail?.baseline_id && detail.baseline_id !== "__none__"
-      ? records.find((record) => record.id === detail.baseline_id)
-      : undefined;
-  const complianceBaselineId =
-    detail?.baseline_id &&
-    detail.baseline_id !== "__none__" &&
-    (!savedBaselineSummary || isSameModelRecord(detail, savedBaselineSummary))
-      ? detail.baseline_id
-      : "";
+  const eligibleBaselines = useMemo(
+    () => complianceCandidates(detail, records),
+    [detail, records],
+  );
+  const savedBaselineSummary = eligibleBaselines.find(
+    (record) => record.id === detail?.baseline_id,
+  );
+  const complianceBaselineId = savedBaselineSummary?.id ?? "";
+  const recheckBaselineId =
+    detail?.baseline_id && detail.baseline_id !== "__auto__"
+      ? complianceBaselineId || "__none__"
+      : null;
   const reviewBaselineId = complianceBaselineId;
   const detailPlan =
     loadedPlan?.record === detail && loadedPlan.baselineId === reviewBaselineId
@@ -435,7 +437,7 @@ export function SelfTestPage({
     quickSetVerdict,
   } = metaEditor;
 
-  const applyDetail = (rec: SelfTestRecord | null) => {
+  const applyDetail = (rec: SelfTestRecord | null, list = records) => {
     if (rec?.rules_version) {
       const checks = rec.checks ?? [];
       const errors = checks.filter((check) => check.level === "error").length;
@@ -469,7 +471,9 @@ export function SelfTestPage({
     setCompareId(
       rec?.baseline_id &&
         rec.baseline_id !== "__none__" &&
-        rec.baseline_id !== rec.id
+        complianceCandidates(rec, list).some(
+          (item) => item.id === rec.baseline_id,
+        )
         ? rec.baseline_id
         : "",
     );
@@ -490,7 +494,7 @@ export function SelfTestPage({
       if (target) {
         const rec = await client.get(target);
         if (seq !== openSeqRef.current) return list;
-        applyDetail(rec);
+        applyDetail(rec, list);
       } else {
         applyDetail(null);
       }
@@ -505,6 +509,7 @@ export function SelfTestPage({
   };
 
   const collection = useSelfTestCollection({
+    records,
     loadingRecords,
     blocked: savingMeta || checking,
     paused: !active || Boolean(flashingBusy),
@@ -1067,7 +1072,7 @@ export function SelfTestPage({
     setChecking(true);
     setError("");
     try {
-      const baseline = detail.baseline_id || null;
+      const baseline = recheckBaselineId;
       const updated = await client.recheck(detail.id, baseline);
       setDetail((current) =>
         current?.id === updated.id
@@ -1096,10 +1101,7 @@ export function SelfTestPage({
     }
     setLoadingRulePreview(true);
     try {
-      const checks = await client.previewRecheck(
-        detail.id,
-        detail.baseline_id || null,
-      );
+      const checks = await client.previewRecheck(detail.id, recheckBaselineId);
       setPreviewChecks({ recordId: detail.id, checks });
     } catch (e) {
       setError(errorText(e));
@@ -1793,7 +1795,7 @@ export function SelfTestPage({
             baselineSummary={baselineSummary ?? null}
             baselineRef={baselineBtnRef}
             baselineHighlighted={headerBaselineTarget?.recordId === detail.id}
-            baselineCandidates={compareCandidates}
+            baselineCandidates={eligibleBaselines}
             updatingBaseline={updatingBaseline}
             onSelectComplianceBaseline={requestSetComplianceBaseline}
             capturedId={capturedId ?? null}

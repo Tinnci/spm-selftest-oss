@@ -1,4 +1,8 @@
-import { modelLabel as identityLabel, sameModel } from "./model-identity";
+import {
+  deviceIdentity,
+  modelLabel as identityLabel,
+  sameModel,
+} from "./model-identity";
 import type { SelfTestRecord, SelfTestSummary } from "@/api/self_test";
 
 export type RecordIdentityInput = Pick<
@@ -23,18 +27,19 @@ export type RecordIdentityInput = Pick<
 export function identityInputFromRecord(
   record: SelfTestRecord,
 ): RecordIdentityInput {
+  const identity = deviceIdentity(record);
   return {
+    device: identity.device,
+    soc_model: identity.soc_model,
     id: record.id,
     name: record.name,
     collected_at: record.collected_at,
     test_type: record.test_type,
-    model: record.fields.model ?? "",
+    model: identity.model ?? "",
     model_code: record.model_code ?? "",
     build: record.fields.build ?? "",
     ota_version: record.ota_version ?? "",
     patch: record.fields.patch ?? "",
-    device: record.fields.device ?? record.cdd_props?.["ro.product.device"],
-    soc_model: record.fields.soc_model,
     build_type:
       record.fields.buildtype && record.fields.buildtype !== "(not set)"
         ? record.fields.buildtype

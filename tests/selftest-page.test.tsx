@@ -445,6 +445,11 @@ describe("SelfTestPage", () => {
       "本次检查的发布目录或 target_files ZIP",
     )) as HTMLInputElement;
     expect(path.value).toBe("D:/release");
+    const baseline = screen.getByLabelText("对比基线") as HTMLSelectElement;
+    expect(baseline.value).toBe("__none__");
+    expect(Array.from(baseline.options, (o) => o.value)).not.toContain(
+      summary.id,
+    );
     expect(screen.getByText("沿用原记录")).toBeTruthy();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(selfTestPreflight).toHaveBeenCalledTimes(2);

@@ -753,7 +753,7 @@ pub fn summary_of(rec: &SelfTestRecord) -> SelfTestSummary {
         evaluation_mode: rec.evaluation_mode.clone(),
         patch_reference: rec.patch_reference.clone(),
         patch_valid_days: rec.patch_valid_days,
-        model: get("model"),
+        model: field_or_cdd(rec, "model", "ro.product.model"),
         build: get("build"),
         android: get("android"),
         gms: get("gms"),

@@ -66,28 +66,20 @@ export function useRecordBrowser(
         if (!hardwareMap.has(hk)) hardwareMap.set(hk, hw);
       }
     }
-    const merged = new Set<string>([
-      ...projectMap.values(),
-      ...hardwareMap.values(),
-    ]);
-    return Array.from(merged).sort((a, b) => a.localeCompare(b));
-  }, [records]);
-
-  const knownProjectKeys = useMemo(() => {
-    const keys = new Set<string>();
-    for (const record of records) {
-      const pk = codeKey(record.model_code);
-      if (pk) keys.add(pk);
-    }
-    return keys;
-  }, [records]);
+    return [
+      ...Array.from(projectMap, ([key, name]) => ({
+        value: "project:" + key,
+        label: t("selftest.modelCode") + " · " + name,
+      })),
+      ...Array.from(hardwareMap, ([key, name]) => ({
+        value: "model:" + key,
+        label: t("selftest.field.model") + " · " + name,
+      })),
+    ].sort((a, b) => a.label.localeCompare(b.label));
+  }, [records, t]);
 
   const filteredRecords = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
-    const filterCodeKey = modelFilter !== "all" ? codeKey(modelFilter) : "";
-    const filterModelKey = modelFilter !== "all" ? modelKey(modelFilter) : "";
-    const filterMatchesProject =
-      Boolean(filterCodeKey) && knownProjectKeys.has(filterCodeKey);
     return records
       .filter((record) => {
         if (typeFilter !== "all" && record.test_type !== typeFilter)
@@ -96,15 +88,12 @@ export function useRecordBrowser(
           return false;
         if (reviewFilter !== "all" && record.review_status !== reviewFilter)
           return false;
-        if (modelFilter !== "all") {
-          const recProject = codeKey(record.model_code);
-          const recModel = modelKey(record.model);
-          const matched = filterMatchesProject
-            ? recProject === filterCodeKey ||
-              (!recProject && recModel === filterModelKey)
-            : recModel === filterModelKey || recProject === filterCodeKey;
-          if (!matched) return false;
-        }
+        if (
+          modelFilter !== "all" &&
+          modelFilter !== "project:" + codeKey(record.model_code) &&
+          modelFilter !== "model:" + modelKey(record.model)
+        )
+          return false;
         if (!q) return true;
         if (modelKey(q) && modelKey(record.model).includes(modelKey(q)))
           return true;
@@ -146,7 +135,6 @@ export function useRecordBrowser(
     resultFilter,
     reviewFilter,
     modelFilter,
-    knownProjectKeys,
     recordSort,
     pinnedSet,
   ]);

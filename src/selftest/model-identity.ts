@@ -32,7 +32,9 @@ export function deviceIdentity(
   record: Pick<SelfTestRecord, "fields" | "model_code" | "cdd_props">,
 ): ModelIdentity {
   return {
-    model: record.fields.model,
+    model:
+      cleanIdentity(record.fields.model) ||
+      cleanIdentity(record.cdd_props?.["ro.product.model"]),
     device:
       cleanIdentity(record.fields.device) ||
       cleanIdentity(record.cdd_props?.["ro.product.device"]),
@@ -63,7 +65,8 @@ export function identityContext(
   const model = modelKey(target.model),
     device = codeKey(target.device),
     chip = codeKey(target.soc_model);
-  const chips = new Set<string>(),
+  const devices = new Set<string>(),
+    chips = new Set<string>(),
     projects = new Map<string, string>();
   for (const row of history) {
     if (
@@ -72,6 +75,7 @@ export function identityContext(
       conflict(device, codeKey(row.device))
     )
       continue;
+    if (codeKey(row.device)) devices.add(codeKey(row.device));
     const otherChip = codeKey(row.soc_model);
     if (otherChip) chips.add(otherChip);
     if (conflict(chip, otherChip)) continue;
@@ -81,7 +85,7 @@ export function identityContext(
   if (chip) chips.add(chip);
   const project = cleanIdentity(target.model_code);
   if (project) projects.set(codeKey(project), project);
-  return { chips, projects };
+  return { devices, chips, projects };
 }
 
 export function matchGrade(
@@ -97,7 +101,8 @@ export function matchGrade(
   const confirmed = Boolean(left && right);
   if (
     context &&
-    ((!knownChip && context.chips.size > 1) ||
+    ((!codeKey(a.device) && context.devices.size > 1) ||
+      (!knownChip && context.chips.size > 1) ||
       (!confirmed && context.projects.size > 1))
   )
     return "ambiguous";
@@ -145,7 +150,7 @@ export function resolveMapping(
   prefix: string,
   identity: ModelIdentity,
   history: ModelIdentity[],
-) {
+): { key: string; writeKey: string; code: string | null; ambiguous?: boolean } {
   const exact = mappingKey(prefix, identity);
   if (!exact) return { key: "", writeKey: "", code: null };
   const fallback = { key: exact, writeKey: exact, code: readMapping(exact) };
@@ -207,13 +212,11 @@ function pathComponents(raw: string) {
   const names: string[] = [];
   for (const part of parts) {
     if (part === "..") names.pop();
-    else if (part !== ".") {
-      names.push(codeKey(part));
-      if (/\.zip$/i.test(part)) {
-        names.push(codeKey(part.replace(/\.zip$/i, "")));
-      }
-    }
+    else if (part !== ".") names.push(codeKey(part));
   }
+  const last = names.at(-1);
+  if (last?.endsWith(".zip") && last === codeKey(parts.at(-1)))
+    names.push(last.slice(0, -4));
   return new Set(names);
 }
 
@@ -227,32 +230,35 @@ export function suggestProject(
   const model = modelKey(identity.model),
     device = codeKey(identity.device),
     chip = codeKey(identity.soc_model);
+  let requireChip = false;
   if (model && device) {
     const matches = records.filter(
       (r) => modelKey(r.model) === model && codeKey(r.device) === device,
     );
     const context = identityContext({ ...identity, model_code: "" }, matches);
     if (!chip && context.chips.size > 1) return null;
+    requireChip = Boolean(chip && context.chips.size > 1);
     const compatible = matches.filter(
       (r) =>
         !hardwareConflict(identity, r) &&
-        (!chip || context.chips.size <= 1 || codeKey(r.soc_model)),
+        (!requireChip || codeKey(r.soc_model)),
     );
     const codes = new Map<string, string>();
     for (const r of compatible) {
       const code = cleanIdentity(r.model_code);
       if (code) codes.set(codeKey(code), code);
     }
+    const saved = cleanIdentity(remembered ?? "");
     if (
-      remembered &&
-      !matches.some(
-        (r) =>
-          codeKey(r.model_code) === codeKey(remembered) &&
-          hardwareConflict(identity, r) &&
-          !codes.has(codeKey(remembered)),
-      )
+      saved &&
+      (codes.has(codeKey(saved)) ||
+        !records.some(
+          (r) =>
+            codeKey(r.model_code) === codeKey(saved) &&
+            hardwareConflict(identity, r),
+        ))
     )
-      return { code: remembered, source: "local" };
+      return { code: saved, source: "local" };
     if (codes.size > 1) return null;
     if (codes.size === 1)
       return { code: [...codes.values()][0], source: "history" };
@@ -261,7 +267,12 @@ export function suggestProject(
   const codes = new Map<string, string>();
   for (const r of records) {
     const code = cleanIdentity(r.model_code);
-    if (!code || !parts.has(codeKey(code)) || hardwareConflict(identity, r))
+    if (
+      !code ||
+      !parts.has(codeKey(code)) ||
+      hardwareConflict(identity, r) ||
+      (requireChip && !codeKey(r.soc_model))
+    )
       continue;
     codes.set(codeKey(code), code);
   }

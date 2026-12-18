@@ -302,11 +302,8 @@ pub fn self_test_preflight_release(
     };
 
     let index = read_hydrated_index()?;
-    if !record.baseline_id.is_empty()
-        && record.baseline_id != "__none__"
-        && !index.iter().any(|item| item.id == record.baseline_id)
-    {
-        return Err(SelfTestError::new("record_not_found"));
+    if !matches!(record.baseline_id.trim(), "" | "__none__" | "__auto__") {
+        super::diff::checked_baseline(&record, record.baseline_id.trim(), &index)?;
     }
     recompute_checks(&mut record, &index);
     let wanted = name

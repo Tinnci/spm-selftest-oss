@@ -5,9 +5,12 @@ import type {
   SelfTestCollectProgress,
   SelfTestCollectStep,
   SelfTestRecord,
+  SelfTestSummary,
   TestType,
 } from "@/api/self_test";
 import { listenForPreflightDrop } from "@/selftest/preflight-drop";
+import { cleanIdentity, codeKey } from "@/selftest/model-identity";
+import { complianceCandidates } from "@/selftest/report";
 import { localDate } from "@/selftest/date";
 import { errorText } from "@/selftest/errors";
 import { useSelfTestHost } from "@/selftest/host-context";
@@ -32,12 +35,14 @@ const STEP_PREVIOUS: Partial<Record<SelfTestCollectStep, SelfTestCollectStep>> =
   };
 
 export function useSelfTestCollection({
+  records,
   loadingRecords,
   blocked,
   paused = false,
   onCaptured,
   onDeviceConnected,
 }: {
+  records: SelfTestSummary[];
   loadingRecords: boolean;
   blocked: boolean;
   paused?: boolean;
@@ -74,7 +79,7 @@ export function useSelfTestCollection({
   }, [client, transport, open, offline, supportsDirectory]);
   const [targetFile, setTargetFile] = useState("");
   const [targets, setTargets] = useState<string[]>([]);
-  const [baselineId, setBaselineId] = useState("");
+  const [requestedBaseline, setBaselineId] = useState("");
   const [dragging, setDragging] = useState(false);
   const [picking, setPicking] = useState(false);
   const [collecting, setCollecting] = useState(false);
@@ -86,6 +91,22 @@ export function useSelfTestCollection({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState(emptyDraft);
+  const project = codeKey(draft.modelCode);
+  const baselineOptions = offline
+    ? records.filter(
+        (r) =>
+          r.is_preflight &&
+          (cleanIdentity(r.build) || cleanIdentity(r.fingerprint)) &&
+          (!project ||
+            !codeKey(r.model_code) ||
+            codeKey(r.model_code) === project),
+      )
+    : [];
+  const baselineId =
+    requestedBaseline &&
+    !baselineOptions.some((r) => r.id === requestedBaseline)
+      ? "__none__"
+      : requestedBaseline;
   const closeCollection = () => {
     setDraft(emptyDraft);
     setPath(null);
@@ -317,7 +338,13 @@ export function useSelfTestCollection({
         if (previous) setTargetFile(previous);
       }
       setBaselineId(
-        record.baseline_id === "__auto__" ? "" : record.baseline_id,
+        !record.baseline_id || record.baseline_id === "__auto__"
+          ? ""
+          : complianceCandidates(record, records).some(
+                (r) => r.id === record.baseline_id,
+              )
+            ? record.baseline_id
+            : "__none__",
       );
       setOffline(true);
       setOpen(true);
@@ -360,6 +387,7 @@ export function useSelfTestCollection({
       setTargetFile(value);
       setError("");
     },
+    baselineOptions,
     baselineId,
     setBaselineId,
     cancelPreflight: () =>

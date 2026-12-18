@@ -299,8 +299,11 @@ describe("UX polish helpers and components", () => {
             typeFilter="IR"
             resultFilter="all"
             reviewFilter="all"
-            modelFilter="Demo"
-            availableModels={["Demo", "Other"]}
+            modelFilter="model:demo"
+            availableModels={[
+              { label: "Demo", value: "model:demo" },
+              { label: "Other", value: "model:other" },
+            ]}
             recordSort="severity"
             searchRef={createRef<HTMLInputElement>()}
             setRecordQuery={setRecordQuery}
