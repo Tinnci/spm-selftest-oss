@@ -8,6 +8,8 @@ export type FirmwareDownloadPhase =
   | "allocating"
   | "downloading"
   | "verifying"
+  | "finalizing"
+  | "dlp_encrypting"
   | "saving_cache"
   | "cache_hit"
   | "inspecting";

@@ -336,6 +336,7 @@ def download(source, target, low_io=False, staging_dir=None):
                 raise StageError("verify", str(error), getattr(error, "winerror", None)) from error
             if saved_size != total or disk_digest != expected:
                 raise StageError("verify", "The saved file differs from the SMB data stream.")
+            emit("progress", phase="finalizing", bytes=written, total=total)
             try:
                 os.rename(part, target)
             except OSError as error:

@@ -148,6 +148,12 @@ describe("translation catalogs", () => {
       formatDownloadPhase({ bytes: 100, total: 100, phase: "verifying" }),
     ).toBe("Verifying the local copy…");
     expect(
+      formatDownloadPhase({ bytes: 100, total: 100, phase: "finalizing" }),
+    ).toBe("Finalizing downloaded file…");
+    expect(
+      formatDownloadPhase({ bytes: 0, total: 0, phase: "dlp_encrypting" }),
+    ).toContain("DLP/TSD");
+    expect(
       formatDownloadPhase({ bytes: 100, total: 100, phase: "saving_cache" }),
     ).toBe("Saving to firmware cache…");
     expect(

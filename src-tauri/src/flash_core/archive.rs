@@ -3,8 +3,35 @@ use std::path::{Path, PathBuf};
 
 const MAX_ZIP_ENTRIES: usize = 512;
 const MAX_ZIP_TOTAL_BYTES: u64 = 32 * 1024 * 1024 * 1024;
+pub const TSD_HEADER_MAGIC: &[u8] = b"%TSD-Header-###%";
+
+pub fn has_tsd_encryption_header(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut header = [0_u8; 16];
+    matches!(file.read_exact(&mut header), Ok(()) if header == TSD_HEADER_MAGIC)
+}
+
+pub fn has_tsd_sidecar(target: &Path) -> bool {
+    let mut os = target.as_os_str().to_os_string();
+    os.push(".tsdebak");
+    PathBuf::from(os).exists()
+}
+
+pub fn ensure_not_dlp_encrypted(path: &Path) -> Result<(), String> {
+    if has_tsd_encryption_header(path) || has_tsd_sidecar(path) {
+        return Err(
+            "Firmware package is encrypted by endpoint DLP/TSD (%TSD-Header-###%). Use a plaintext release source or export plaintext via the authorized DLP workflow."
+                .into(),
+        );
+    }
+    Ok(())
+}
 
 pub fn zip_uncompressed_total_bytes(path: &Path) -> Result<u64, String> {
+    ensure_not_dlp_encrypted(path)?;
     let file = File::open(path).map_err(|error| error.to_string())?;
     let mut archive =
         zip::ZipArchive::new(std::io::BufReader::new(file)).map_err(|error| error.to_string())?;
@@ -62,6 +89,7 @@ where
         mpsc,
     };
 
+    ensure_not_dlp_encrypted(archive_path)?;
     let file = File::open(archive_path).map_err(|error| error.to_string())?;
     let mut archive = zip::ZipArchive::new(BufReader::with_capacity(2 * 1024 * 1024, file))
         .map_err(|error| error.to_string())?;
@@ -312,6 +340,37 @@ mod tests {
         }
         let total = super::zip_uncompressed_total_bytes(&archive_path).unwrap();
         assert_eq!(total, (64 + 128) * 1024);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn detects_and_rejects_tsd_encrypted_header_and_sidecar() {
+        let base = std::env::temp_dir().join(format!("spm-tsd-guard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+
+        let encrypted = base.join("encrypted.zip");
+        let mut payload = super::TSD_HEADER_MAGIC.to_vec();
+        payload.extend_from_slice(&[0_u8; 64]);
+        fs::write(&encrypted, &payload).unwrap();
+        assert!(super::has_tsd_encryption_header(&encrypted));
+        let err = super::zip_uncompressed_total_bytes(&encrypted).unwrap_err();
+        assert!(err.contains("DLP/TSD"), "unexpected error: {err}");
+
+        let plain = base.join("plain.zip");
+        fs::write(&plain, b"PK\x03\x04plain").unwrap();
+        assert!(!super::has_tsd_encryption_header(&plain));
+        assert!(super::ensure_not_dlp_encrypted(&plain).is_ok());
+
+        let sidecar = base.join("plain.zip.tsdebak");
+        fs::write(&sidecar, b"PK\x03\x04bak").unwrap();
+        assert!(super::has_tsd_sidecar(&plain));
+        let sidecar_err = super::ensure_not_dlp_encrypted(&plain).unwrap_err();
+        assert!(
+            sidecar_err.contains("DLP/TSD"),
+            "unexpected error: {sidecar_err}"
+        );
+
         let _ = fs::remove_dir_all(&base);
     }
 }

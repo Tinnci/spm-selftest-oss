@@ -674,15 +674,62 @@ pub async fn download_firmware(
             let (root, partial_guard) = cache::prepare_partial_dir(&key, stat.bytes)?;
             let target = cache::payload_dir(&root, partial_guard.path()).join(name);
             let dl_started = Instant::now();
-            let result = match copy(python, source, target, progress.clone()).await {
+            let result = match copy(python, source, target.clone(), progress.clone()).await {
                 Ok(result) => result,
-                Err(err) if err == DOWNLOAD_CANCELLED => return Ok(None),
-                Err(err) => return Err(err),
+                Err(err) if err == DOWNLOAD_CANCELLED => {
+                    cache::log_event(CacheLogEvent {
+                        timestamp: cache::now_iso(),
+                        event: "download_cancelled".into(),
+                        key: Some(key.clone()),
+                        source_path: Some(source_str.clone()),
+                        bytes: Some(stat.bytes),
+                        duration_ms: Some(dl_started.elapsed().as_millis() as u64),
+                        sha256: None,
+                        detail: Some(
+                            if spm_selftest::flash_core::archive::has_tsd_sidecar(&target)
+                                || spm_selftest::flash_core::archive::has_tsd_encryption_header(
+                                    &target,
+                                )
+                            {
+                                "cancelled_during_dlp_encryption".into()
+                            } else {
+                                "cancelled".into()
+                            },
+                        ),
+                    });
+                    return Ok(None);
+                }
+                Err(err) => {
+                    cache::log_event(CacheLogEvent {
+                        timestamp: cache::now_iso(),
+                        event: "download_failed".into(),
+                        key: Some(key.clone()),
+                        source_path: Some(source_str.clone()),
+                        bytes: Some(stat.bytes),
+                        duration_ms: Some(dl_started.elapsed().as_millis() as u64),
+                        sha256: None,
+                        detail: Some(err.clone()),
+                    });
+                    return Err(err);
+                }
             };
             if download_cancel_state().is_cancelled() {
                 return Ok(None);
             }
             let dl_ms = dl_started.elapsed().as_millis() as u64;
+            if let Err(err) = verify_landed_payload(&target, result.bytes) {
+                cache::log_event(CacheLogEvent {
+                    timestamp: cache::now_iso(),
+                    event: "dlp_detected".into(),
+                    key: Some(key.clone()),
+                    source_path: Some(source_str.clone()),
+                    bytes: fs::metadata(&target).ok().map(|m| m.len()),
+                    duration_ms: Some(dl_ms),
+                    sha256: Some(result.sha256.clone()),
+                    detail: Some(err.clone()),
+                });
+                return Err(err);
+            }
             let _ = progress.send(DownloadProgress {
                 bytes: result.bytes,
                 total: result.bytes,
@@ -849,6 +896,7 @@ async fn run_python_helper_stream<F>(
     spawn_error_label: &str,
     stdout_error_label: &str,
     staging_cleanup_dir: Option<&Path>,
+    mut on_dlp_stall: Option<(&Path, Box<dyn FnMut() + Send>)>,
     mut on_line: F,
 ) -> Result<(), String>
 where
@@ -881,6 +929,7 @@ where
         .map_err(|error| format!("{spawn_error_label}: {error}"))?;
     let output = child.stdout.take().ok_or(stdout_error_label)?;
     let mut lines = BufReader::new(output).lines();
+    let mut dlp_notified = false;
     loop {
         let next = tokio::select! {
             biased;
@@ -891,6 +940,19 @@ where
                     let _ = fs::remove_dir_all(dir);
                 }
                 return Err(DOWNLOAD_CANCELLED.into());
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(15)), if !dlp_notified && on_dlp_stall.is_some() => {
+                if let Some((watch_target, notify)) = on_dlp_stall.as_mut() {
+                    if spm_selftest::flash_core::archive::has_tsd_sidecar(watch_target)
+                        || spm_selftest::flash_core::archive::has_tsd_encryption_header(
+                            watch_target,
+                        )
+                    {
+                        dlp_notified = true;
+                        notify();
+                    }
+                }
+                continue;
             }
             line = lines.next_line() => line.map_err(|error| error.to_string())?,
         };
@@ -934,6 +996,7 @@ async fn stat_remote(python: PathBuf, source: PathBuf) -> Result<RemoteStat, Str
         &args,
         "Could not start the firmware stat helper",
         "Downloader stat output is unavailable.",
+        None,
         None,
         |line| {
             match serde_json::from_str::<StatEvent>(line).map_err(|error| error.to_string())? {
@@ -997,12 +1060,25 @@ async fn copy(
     let mut last_emit: Option<Instant> = None;
     let mut last_phase: Option<Option<String>> = None;
 
+    let dlp_progress = progress.clone();
     let run_result = run_python_helper_stream(
         python,
         &args,
         "Could not start the firmware downloader",
         "Downloader output is unavailable.",
         Some(&staging_dir),
+        Some((
+            target.as_path(),
+            Box::new(move || {
+                let _ = dlp_progress.send(DownloadProgress {
+                    bytes: 0,
+                    total: 0,
+                    phase: Some("dlp_encrypting".into()),
+                    bytes_per_sec: None,
+                    eta_seconds: None,
+                });
+            }),
+        )),
         |line| {
             match serde_json::from_str::<Event>(line).map_err(|error| error.to_string())? {
                 Event::Progress(update) => {
@@ -1036,6 +1112,20 @@ async fn copy(
     }
     Err(failure
         .unwrap_or_else(|| "Firmware downloader exited before verifying the local file.".into()))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn verify_landed_payload(target: &Path, expected_bytes: u64) -> Result<(), String> {
+    spm_selftest::flash_core::archive::ensure_not_dlp_encrypted(target)?;
+    let actual_bytes = std::fs::metadata(target)
+        .map_err(|error| format!("Could not stat landed firmware file: {error}"))?
+        .len();
+    if actual_bytes != expected_bytes {
+        return Err(format!(
+            "Downloaded firmware size changed after landing ({expected_bytes} -> {actual_bytes} bytes). Endpoint encryption or security software may have modified the file."
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1259,4 +1349,37 @@ fn download_cancel_state_toggles_and_notifies() {
     rt.block_on(state.wait_cancelled());
     state.reset();
     assert!(!state.is_cancelled());
+}
+
+#[test]
+fn verify_landed_payload_rejects_tsd_header_sidecar_and_size_drift() {
+    let base = std::env::temp_dir().join(format!("spm-landed-guard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let clean = base.join("clean.zip");
+    std::fs::write(&clean, b"PK\x03\x04clean-payload").unwrap();
+    assert!(verify_landed_payload(&clean, 17).is_ok());
+
+    // Size changed after landing (e.g., +6898 bytes header added).
+    let drift_err = verify_landed_payload(&clean, 10).unwrap_err();
+    assert!(
+        drift_err.contains("size changed after landing"),
+        "unexpected: {drift_err}"
+    );
+
+    // TSD encryption header present.
+    let tsd = base.join("tsd.zip");
+    let mut bytes = spm_selftest::flash_core::archive::TSD_HEADER_MAGIC.to_vec();
+    bytes.extend_from_slice(b"ciphertext");
+    std::fs::write(&tsd, &bytes).unwrap();
+    let tsd_err = verify_landed_payload(&tsd, bytes.len() as u64).unwrap_err();
+    assert!(tsd_err.contains("DLP/TSD"), "unexpected: {tsd_err}");
+
+    // Sidecar .tsdebak present next to plaintext file.
+    std::fs::write(base.join("clean.zip.tsdebak"), b"PK\x03\x04").unwrap();
+    let sidecar_err = verify_landed_payload(&clean, 17).unwrap_err();
+    assert!(sidecar_err.contains("DLP/TSD"), "unexpected: {sidecar_err}");
+
+    let _ = std::fs::remove_dir_all(&base);
 }

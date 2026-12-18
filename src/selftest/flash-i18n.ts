@@ -376,6 +376,10 @@ export function formatDownloadPhase(
       });
     case "verifying":
       return t("flash.verifyingDownloaded");
+    case "finalizing":
+      return t("flash.phase.finalizing");
+    case "dlp_encrypting":
+      return t("flash.phase.dlpEncrypting");
     case "saving_cache":
       return t("flash.phase.savingCache");
     case "cache_hit":

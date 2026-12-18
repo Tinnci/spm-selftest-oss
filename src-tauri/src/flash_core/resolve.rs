@@ -865,6 +865,7 @@ pub fn detect_boot_layout_from_names<S: AsRef<str>>(names: &[S]) -> Vec<String> 
 type InspectedPackageEntries = (Vec<FirmwareCandidate>, Vec<FastbootImage>, Vec<String>);
 
 fn inspect_zip_entries(archive_path: &Path) -> Result<InspectedPackageEntries, String> {
+    super::archive::ensure_not_dlp_encrypted(archive_path)?;
     let file = File::open(archive_path).map_err(|error| error.to_string())?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
     let mut candidates = Vec::new();
