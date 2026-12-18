@@ -34,6 +34,14 @@ flowchart LR
 
 ---
 
+## Device identity and project codes
+
+Device model and device code come from Android properties. Project code is optional. In record details, save a project code and choose **Remember** to associate it locally with that model, device code and chip. You can replace or remove this mapping without editing other records. The mapping stays in this app profile. Codes saved on individual records travel with reports and backups.
+
+When capturing a device or editing a record, review the suggested project and select **Use** to apply it. Suggestions use a remembered association or an unambiguous device history. A known project code matching a complete folder name near the selected path can also be suggested. A similar filename or a shared serial number alone cannot establish identity.
+
+Automatic baselines require a matching device model and compatible source. Conflicting device codes, chips or project codes exclude a candidate. Spaces and underscores in model names are treated alike. Selecting a different release clears the inherited project code, OTA version and baseline.
+
 ## Offline release preflight
 
 Open **New collection → Offline preflight** and choose a release directory or a single target files ZIP. You can also paste a quoted Windows or UNC path. Directory checks cover the user package, target files and symbols. Unisoc directories additionally require an OTA package, vmlinux and a debug vendor boot image. ZIP readability checks use the central directory. They do not decompress every payload.

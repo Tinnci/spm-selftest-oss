@@ -64,7 +64,7 @@ it("prioritizes invalid files and copies only the problems in severity order", (
   expect(screen.getByText("1 项警告")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "复制问题清单" }));
   const text = onCopy.mock.calls[0][0];
-  expect(text).toContain("D:/release");
+  expect(text).not.toContain("D:/release");
   expect(text).toContain("symbols.zip");
   expect(text.indexOf("[错误]")).toBeLessThan(text.indexOf("[警告]"));
   expect(text).not.toContain("哈希不同");
@@ -130,4 +130,30 @@ it("filters files independently from checks, locates the missing item and keeps 
   expect(copy.mock.calls[0][0]).toContain("文件名含 symbols");
   fireEvent.click(screen.getByRole("button", { name: "全部 2" }));
   expect(screen.getByText("刷机包")).toBeTruthy();
+});
+
+it("omits network locations from both the heading and diagnostic values", () => {
+  const onCopy = vi.fn();
+  const source = String.raw`\\server.example.invalid\share\Demo`;
+  render(
+    <PreflightPanel
+      evidence={{
+        ...evidence,
+        source_path: source,
+        checks: [
+          {
+            level: "error",
+            code: "preflight_archive_corrupt",
+            params: { file: "test.zip", detail: source },
+          },
+        ],
+      }}
+      onCopy={onCopy}
+      onRepeat={vi.fn()}
+      repeatDisabled={false}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "复制问题清单" }));
+  expect(onCopy.mock.calls[0][0]).not.toContain("server.example.invalid");
+  expect(onCopy.mock.calls[0][0]).toContain("test.zip");
 });

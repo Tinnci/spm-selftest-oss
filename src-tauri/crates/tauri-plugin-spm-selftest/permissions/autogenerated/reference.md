@@ -11,6 +11,7 @@ Default permissions for SPM Self-Test plugin commands
 - `allow-self-test-preflight`
 - `allow-self-test-pick-release`
 - `allow-self-test-release-directory`
+- `allow-self-test-validate-release-source`
 - `allow-self-test-set-release-directory`
 - `allow-self-test-cancel-preflight`
 - `allow-self-test-launcher-layout`
@@ -821,6 +822,32 @@ Enables the self_test_update_meta command without any pre-configured scope.
 <td>
 
 Denies the self_test_update_meta command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-validate-release-source`
+
+</td>
+<td>
+
+Enables the self_test_validate_release_source command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-validate-release-source`
+
+</td>
+<td>
+
+Denies the self_test_validate_release_source command without any pre-configured scope.
 
 </td>
 </tr>

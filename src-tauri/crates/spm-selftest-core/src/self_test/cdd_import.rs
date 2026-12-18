@@ -546,9 +546,9 @@ mod tests {
 
         let prop_json = r#"{
           "ro_property": [
-            {"name": "ro.product.model", "value": "Nova_2_Neo"},
-            {"name": "ro.product.brand", "value": "AIPLUS"},
-            {"name": "ro.product.device", "value": "Nova_2_Neo"},
+            {"name": "ro.product.model", "value": "Demo_2_Max"},
+            {"name": "ro.product.brand", "value": "DEMO"},
+            {"name": "ro.product.device", "value": "Demo_2_Max"},
             {"name": "ro.build.type", "value": "user"},
             {"name": "ro.build.tags", "value": "release-keys"},
             {"name": "ro.build.version.release", "value": "16"},
@@ -558,7 +558,7 @@ mod tests {
             {"name": "ro.sf.lcd_density", "value": "320"},
             {"name": "ro.build.version.security_patch", "value": "2026-10-05"},
             {"name": "ro.com.google.gmsversion", "value": "16_202603"},
-            {"name": "ro.build.fingerprint", "value": "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys"}
+            {"name": "ro.build.fingerprint", "value": "DEMO/Demo_2_Max/Demo_2_Max:16/BP2A.250605.031.A3/253:user/release-keys"}
           ]
         }"#;
         let feat_json = r#"{"feature": [{"name": "android.hardware.camera"}, {"name": "android.hardware.wifi"}]}"#;
@@ -598,7 +598,7 @@ mod tests {
         smr.test_type = "SMR".into();
         smr.fields.insert(
             "baseos".into(),
-            "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys".into(),
+            "DEMO/Demo_2_Max/Demo_2_Max:16/BP2A.250605.031.A3/253:user/release-keys".into(),
         );
         smr.cdd_props
             .insert("ro.board.api_level".into(), "33".into());
@@ -638,9 +638,9 @@ mod tests {
         writer
             .write_all(
                 br#"{
-                  "build_model": "GigaX_Y32",
-                  "build_brand": "GDL",
-                  "build_fingerprint": "GDL/Y32/Y32:16/BP2A/1:user/release-keys",
+                  "build_model": "DemoX_Q01",
+                  "build_brand": "EXM",
+                  "build_fingerprint": "EXM/Q01/Q01:16/BP2A/1:user/release-keys",
                   "build_version_sdk": "36",
                   "build_version_security_patch": "2026-10-05"
                 }"#,
@@ -658,7 +658,7 @@ mod tests {
 
         assert_eq!(
             imported.fields.get("model").map(String::as_str),
-            Some("GigaX_Y32")
+            Some("DemoX_Q01")
         );
         assert_eq!(
             imported
@@ -689,11 +689,11 @@ mod tests {
             info_dir.join("PropertyDeviceInfo.deviceinfo.json"),
             r#"{
               "ro_property": [
-                {"name": "ro.product.model", "value": "GigaX_Y32"},
+                {"name": "ro.product.model", "value": "DemoX_Q01"},
                 {"name": "ro.build.type", "value": "user"},
                 {"name": "ro.build.tags", "value": "release-keys"},
-                {"name": "ro.build.fingerprint", "value": "GDL/Y32/Y32:16/BP2A/1:user/release-keys"},
-                {"name": "ro.com.google.clientidbase", "value": "android-gdl"},
+                {"name": "ro.build.fingerprint", "value": "EXM/Q01/Q01:16/BP2A/1:user/release-keys"},
+                {"name": "ro.com.google.clientidbase", "value": "android-exm"},
                 {"name": "ro.config.low_ram", "value": "false"},
                 {"name": "ro.build.version.preview_sdk", "value": "0"}
               ]
@@ -800,7 +800,7 @@ mod tests {
         smr.test_type = "SMR".to_owned();
         smr.fields.insert(
             "baseos".to_owned(),
-            "GDL/Y32/Y32:16/BP2A/1:user/release-keys".to_owned(),
+            "EXM/Q01/Q01:16/BP2A/1:user/release-keys".to_owned(),
         );
         smr.cdd_props.insert(
             "ro.com.google.clientidbase".to_owned(),

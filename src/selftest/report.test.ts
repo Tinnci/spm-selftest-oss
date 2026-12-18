@@ -160,8 +160,8 @@ describe("pickSmartBaseline", () => {
       id: "v06",
       collected_at: "2026-11-25T08:00:00Z",
       model_code: "DEMO-A1",
-      model: "GigaX Y32",
-      fingerprint: "GigaX/Y32/Y32:16/V06:user/release-keys",
+      model: "DemoX Q01",
+      fingerprint: "DemoX/Q01/Q01:16/V06:user/release-keys",
       build_type: "user",
       locked_baseline: false,
     };
@@ -170,8 +170,8 @@ describe("pickSmartBaseline", () => {
       id: "v07-locked",
       collected_at: "2026-12-01T08:00:00Z",
       model_code: "DEMO-A1",
-      model: "GigaX Y32",
-      fingerprint: "GigaX/Y32/Y32:16/V07:user/release-keys",
+      model: "DemoX Q01",
+      fingerprint: "DemoX/Q01/Q01:16/V07:user/release-keys",
       locked_baseline: true,
     };
     const current: SelfTestSummary = {
@@ -179,8 +179,8 @@ describe("pickSmartBaseline", () => {
       id: "v08-smr",
       collected_at: "2026-12-16T08:00:00Z",
       model_code: "DEMO-A1",
-      model: "GigaX Y32",
-      base_os: "GigaX/Y32/Y32:16/V06:user/release-keys",
+      model: "DemoX Q01",
+      base_os: "DemoX/Q01/Q01:16/V06:user/release-keys",
     };
     expect(
       pickSmartBaselineWithSource(current, [current, newerLocked, baseV06]),
@@ -210,14 +210,14 @@ describe("pickSmartBaseline", () => {
       ...summaries[0],
       id: "v06",
       model_code: "DEMO-A1",
-      fingerprint: "GigaX/Y32/Y32:16/V06:user/release-keys",
+      fingerprint: "DemoX/Q01/Q01:16/V06:user/release-keys",
       locked_baseline: false,
     };
     const v08: SelfTestSummary = {
       ...summaries[1],
       id: "v08",
       model_code: "DEMO-A1",
-      base_os: "GigaX/Y32/Y32:16/V06:user/release-keys",
+      base_os: "DemoX/Q01/Q01:16/V06:user/release-keys",
     };
     expect(findBaseOsPromotionCandidate(v08, [v08, v06])?.id).toBe("v06");
     expect(
@@ -240,14 +240,15 @@ describe("recordMarkdown", () => {
       fields: { ...record.fields, gms: "a|b" },
     });
     expect(markdown).toContain("# Demo Phone A1 · V14");
-    expect(markdown).toContain("机型");
+    expect(markdown).toContain("| 设备型号 |");
+    expect(markdown).toContain("Project code/OTA: DEMO-A1");
     expect(markdown).toContain("a\\|b");
   });
 
   it("renders English labels after a language switch", async () => {
     await setLanguage("en");
     const markdown = recordMarkdown(record);
-    expect(markdown).toContain("| Model |");
+    expect(markdown).toContain("| Device model |");
     expect(markdown).toContain("- Verdict: Pass");
   });
 });

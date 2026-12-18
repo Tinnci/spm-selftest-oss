@@ -29,7 +29,7 @@ pub fn render_markdown_report(rec: &SelfTestRecord, zh: bool) -> String {
             "# 设备自测报告",
             "采集时间",
             "设备序列号",
-            "关联机型 / OTA",
+            "项目机型 / OTA",
             "结论状态",
             "备注",
             "## GMS 与基线信息",
@@ -43,7 +43,7 @@ pub fn render_markdown_report(rec: &SelfTestRecord, zh: bool) -> String {
             "# Device self-test report",
             "Collected",
             "Serial",
-            "Model / OTA",
+            "Project code / OTA",
             "Verdict",
             "Note",
             "## GMS & build",
@@ -475,7 +475,7 @@ fn build_xlsx_workbook(
         ("@test_type", label("送测类型", "Test type"), &rec.test_type),
         (
             "@model_code",
-            label("关联机型", "Model code"),
+            label("项目机型", "Project code"),
             &rec.model_code,
         ),
         (
@@ -540,6 +540,13 @@ fn build_xlsx_workbook(
             .collect(),
     };
     rows.retain(|[_, value]| !value.trim().is_empty());
+    for [field, _] in &mut rows {
+        *field = match *field {
+            "model" => label("设备型号", "Device model"),
+            "device" => label("设备代号", "Device code"),
+            _ => *field,
+        };
+    }
     add_xlsx_sheet(
         &mut workbook,
         sheet_name(0, "GMS 与基线", "GMS & Baseline"),

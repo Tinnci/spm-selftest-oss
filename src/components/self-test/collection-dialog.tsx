@@ -35,6 +35,7 @@ import { TEST_TYPES } from "@/selftest/constants";
 import { formatElapsedDuration } from "@/selftest/flash-i18n";
 import { DeviceBar } from "./device-bar";
 import { formatSelectBaselineOption } from "@/selftest/record-identity";
+import { ProjectAssociation } from "./project-association";
 import { Field } from "./field";
 
 const OFFLINE_STEPS: SelfTestCollectStep[] = ["scan", "metadata", "verify"];
@@ -595,6 +596,19 @@ export function CollectionDialog({
                 )}
               </button>
             )}
+            {open && (
+              <ProjectAssociation
+                key={offline ? "offline" : serial}
+                records={records}
+                identity={offline ? {} : (selectedDevice ?? {})}
+                path={offline ? path : ""}
+                value={draft.modelCode}
+                onSelect={(code) => {
+                  setDraft({ ...draft, modelCode: code });
+                  setMore(true);
+                }}
+              />
+            )}
             <div
               id="preflight-details"
               className={
@@ -617,7 +631,7 @@ export function CollectionDialog({
               >
                 <Input
                   value={draft.modelCode}
-                  placeholder={t("selftest.modelCode")}
+                  placeholder={t("selftest.project.placeholder")}
                   aria-label={t("selftest.modelCode")}
                   onChange={(e) =>
                     setDraft({ ...draft, modelCode: e.target.value })

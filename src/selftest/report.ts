@@ -1,3 +1,4 @@
+import { sameModel } from "./model-identity";
 import { t } from "../i18n";
 import type {
   BackupArchiveSummary,
@@ -123,6 +124,7 @@ type BaselineTarget = {
   model_code?: string;
   model?: string;
   device?: string;
+  soc_model?: string;
   base_os?: string;
   fingerprint?: string;
   fields?: Record<string, string>;
@@ -172,21 +174,15 @@ export function isSameModelRecord(
       Boolean(target.is_preflight || target.preflight)
   )
     return false;
-  const targetCode = cleanValue(target.model_code);
-  const candidateCode = cleanValue(candidate.model_code);
-  if (targetCode && candidateCode) {
-    return targetCode.toLowerCase() === candidateCode.toLowerCase();
-  }
-  const targetModel = cleanValue(target.fields?.model ?? target.model);
-  const candidateModel = cleanValue(candidate.model);
-  if (!targetModel || !candidateModel) return false;
-  if (targetModel.toLowerCase() !== candidateModel.toLowerCase()) return false;
-  const tDev = targetDevice(target);
-  const cDev = cleanValue(candidate.device);
-  if (tDev && cDev) {
-    return tDev.toLowerCase() === cDev.toLowerCase();
-  }
-  return true;
+  return sameModel(
+    {
+      model: target.fields?.model ?? target.model,
+      device: targetDevice(target),
+      soc_model: target.fields?.soc_model ?? target.soc_model,
+      model_code: target.model_code,
+    },
+    candidate,
+  );
 }
 
 function rankBaseOsCandidate(a: SelfTestSummary, b: SelfTestSummary): number {
@@ -204,7 +200,7 @@ export function pickSmartBaselineWithSource(
   target: BaselineTarget | null,
   all: SelfTestSummary[],
 ): SmartBaselineMatch {
-  if (!target || all.length < 2) return { id: "", source: "none" };
+  if (!target || !all.length) return { id: "", source: "none" };
   const sameModel = all.filter((record) => isSameModelRecord(target, record));
   if (!sameModel.length) return { id: "", source: "none" };
 
@@ -239,6 +235,7 @@ export function pickSmartBaselineWithSource(
     return { id: earlier[0].id, source: "previous" };
   }
 
+  if (targetCollectedAt) return { id: "", source: "none" };
   const latestSameModel = [...sameModel].sort((a, b) =>
     b.collected_at.localeCompare(a.collected_at),
   );
@@ -257,7 +254,7 @@ export function findBaseOsPromotionCandidate(
   all: SelfTestSummary[],
   dismissedIds?: ReadonlySet<string>,
 ): SelfTestSummary | null {
-  if (!target || all.length < 2) return null;
+  if (!target || !all.length) return null;
   const baseOs = targetBaseOs(target);
   if (!baseOs) return null;
   const matches = all
@@ -300,7 +297,7 @@ export function recordMarkdown(record: SelfTestRecord): string {
   const meta = [
     `- Serial: \`${record.serial}\``,
     `- Collected: ${record.collected_at}`,
-    `- Model/OTA: ${record.model_code || "-"} / ${record.ota_version || "-"}`,
+    `- Project code/OTA: ${record.model_code || "-"} / ${record.ota_version || "-"}`,
     `- Verdict: ${t(`selftest.verdict.${record.verdict}`)}`,
     ...(record.note ? [`- Note: ${record.note}`] : []),
   ];

@@ -12,6 +12,7 @@ export const SELF_TEST_COMMANDS = [
   "self_test_preflight",
   "self_test_pick_release",
   "self_test_release_directory",
+  "self_test_validate_release_source",
   "self_test_set_release_directory",
   "self_test_cancel_preflight",
   "self_test_list",
@@ -503,6 +504,9 @@ export function createSelfTestClient(transport: SelfTestTransport) {
     releaseDirectory() {
       return invoke<string | null>("self_test_release_directory", {});
     },
+    validateReleaseSource(path: string) {
+      return invoke<void>("self_test_validate_release_source", { path });
+    },
     setReleaseDirectory(path: string | null) {
       return invoke<string | null>("self_test_set_release_directory", { path });
     },
@@ -720,6 +724,9 @@ export function selfTestPickRelease(directory: boolean) {
 }
 export function selfTestReleaseDirectory() {
   return defaultClient.releaseDirectory();
+}
+export function selfTestValidateReleaseSource(path: string) {
+  return defaultClient.validateReleaseSource(path);
 }
 export function selfTestSetReleaseDirectory(path: string | null) {
   return defaultClient.setReleaseDirectory(path);

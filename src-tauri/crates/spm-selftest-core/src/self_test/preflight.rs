@@ -45,6 +45,27 @@ pub struct PreflightInput {
     pub baseline_id: Option<String>,
 }
 
+pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
+    let metadata = fs::metadata(root).map_err(|err| {
+        SelfTestError::new(if err.kind() == std::io::ErrorKind::NotFound {
+            "path_not_found"
+        } else {
+            "io_failed"
+        })
+    })?;
+    if metadata.is_dir() {
+        return Ok(true);
+    }
+    if metadata.is_file()
+        && root
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        return Ok(false);
+    }
+    Err(SelfTestError::new("invalid_release_source"))
+}
+
 pub fn self_test_preflight_release(
     input: PreflightInput,
     progress: impl Fn(u8) -> Result<(), SelfTestError>,
@@ -70,16 +91,10 @@ pub fn self_test_preflight_release(
         ));
     }
     let root = PathBuf::from(&normalized);
-    if !root.exists() {
-        return Err(SelfTestError::with_message(
-            "path_not_found",
-            format!("Path does not exist: {normalized}"),
-        ));
-    }
-
+    let directory = validate_release_source(&root)?;
     let mut deliverables = Vec::new();
     let mut preflight_checks = Vec::new();
-    let (source_kind, target_files_path, dir_files) = if root.is_file() {
+    let (source_kind, target_files_path, dir_files) = if !directory {
         let size = fs::metadata(&root).map(|m| m.len()).unwrap_or(0);
         let file_name = root
             .file_name()
@@ -114,7 +129,7 @@ pub fn self_test_preflight_release(
             Some(root.clone()),
             Vec::new(),
         )
-    } else if root.is_dir() {
+    } else {
         let mut files = collect_release_dir_files(&root, &progress)?;
         let candidates: Vec<_> = files
             .iter()
@@ -143,11 +158,6 @@ pub fn self_test_preflight_release(
         };
         files.retain(|p| classify_file_role(p) != Some("target_files") || Some(p) == tf.as_ref());
         ("directory".to_owned(), tf, files)
-    } else {
-        return Err(SelfTestError::with_message(
-            "invalid_path",
-            format!("Unsupported path type: {normalized}"),
-        ));
     };
 
     let mut prop_map = BTreeMap::new();
@@ -1018,6 +1028,29 @@ mod tests {
     }
 
     #[test]
+    fn regular_non_zip_files_cannot_be_preflighted() {
+        let root = std::env::temp_dir().join(format!("release-check-{}.v1", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        assert!(validate_release_source(&root).unwrap());
+        let file = root.join("demo.txt");
+        write_zip(&file, &[("payload", b"demo")]);
+        let err = self_test_preflight_release(
+            PreflightInput {
+                path: file.to_string_lossy().into_owned(),
+                ..Default::default()
+            },
+            |_| Ok(()),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_release_source");
+        let zip = root.join("demo.ZIP");
+        fs::rename(file, &zip).unwrap();
+        assert!(!validate_release_source(&zip).unwrap());
+        fs::remove_file(zip).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn only_complete_user_tokens_match() {
         for name in [
             "demo-userdebug.zip",
@@ -1074,14 +1107,14 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
 
-        let fp = "LAVA/LZX421/LZX421:15/AP3A.240905.015.A2/161:user/release-keys";
+        let fp = "DEMO/ABC101/ABC101:15/AP3A.240905.015.A2/161:user/release-keys";
         write_zip(
-            &dir.join("LZX421-target_files-20261215.zip"),
+            &dir.join("ABC101-target_files-20261215.zip"),
             &[
                 (
                     "SYSTEM/build.prop",
                     format!(
-                        "ro.build.display.id=LZX421_V12\n\
+                        "ro.build.display.id=ABC101_V12\n\
                          ro.build.type=user\n\
                          ro.build.tags=release-keys\n\
                          ro.build.version.release=15\n\
@@ -1090,7 +1123,7 @@ mod tests {
                          ro.build.fingerprint={fp}\n\
                          ro.build.date.utc=1797300000\n\
                          ro.com.google.gmsversion=15_202611\n\
-                         ro.product.model=LAVA LZX421\n"
+                         ro.product.model=DEMO ABC101\n"
                     )
                     .as_bytes(),
                 ),
@@ -1114,19 +1147,19 @@ mod tests {
             ],
         );
         write_zip(
-            &dir.join("LZX421_20261215_user.zip"),
+            &dir.join("ABC101_20261215_user.zip"),
             &[("readme.txt", b"ok")],
         );
         write_zip(
-            &dir.join("LZX421_20261215_symbols.zip"),
+            &dir.join("ABC101_20261215_symbols.zip"),
             &[("sym.txt", b"ok")],
         );
         write_zip(&dir.join("vmlinux_20261215.zip"), &[("vmlinux", b"ok")]);
         write_zip(
-            &dir.join("LZX421-ota-20261215.zip"),
+            &dir.join("ABC101-ota-20261215.zip"),
             &[(
                 "META-INF/com/android/metadata",
-                b"post-build=LAVA/LZX421/LZX421:15/AP3A.240905.015.A2/999:user/release-keys\npost-timestamp=1797300000\n",
+                b"post-build=DEMO/ABC101/ABC101:15/AP3A.240905.015.A2/999:user/release-keys\npost-timestamp=1797300000\n",
             )],
         );
         fs::write(dir.join("vendor_boot.img"), b"same-image-bytes").unwrap();

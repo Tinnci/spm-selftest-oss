@@ -1,3 +1,4 @@
+import { deviceIdentity } from "@/selftest/model-identity";
 import { Fragment, type ReactNode, type RefObject } from "react";
 import {
   AlertTriangle,
@@ -131,10 +132,7 @@ export function RecordDetailHeader({
   extraActions?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const detailModelRef = {
-    model: detail.fields.model ?? "",
-    model_code: detail.model_code ?? "",
-  };
+  const detailModelRef = deviceIdentity(detail);
   const baselineIdentity = baselineSummary
     ? parseRecordIdentity(baselineSummary)
     : null;

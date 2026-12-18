@@ -1228,7 +1228,7 @@ mod migration_tests {
     #[test]
     fn strip_leading_model_prefix_deduplicates_build_ids() {
         assert_eq!(
-            strip_leading_model_prefix("LAVA_LZX421_SW_V_V04_HW_V1.0_20250912", "LAVA LZX421"),
+            strip_leading_model_prefix("DEMO_ABC101_SW_V_V04_HW_V1.0_20250912", "DEMO ABC101"),
             "SW_V_V04_HW_V1.0_20250912"
         );
         assert_eq!(

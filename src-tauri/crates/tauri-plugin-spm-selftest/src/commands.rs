@@ -663,6 +663,9 @@ fn save_release_directory(
     if let Some(raw) = path {
         let value = release_directory_value(raw)
             .ok_or_else(|| SelfTestError::new("invalid_release_directory"))?;
+        if !std::path::Path::new(&value).is_dir() {
+            return Err(SelfTestError::new("release_directory_unavailable"));
+        }
         self_test::write_atomic(&file, value.as_bytes())?;
         Ok(Some(value))
     } else {
@@ -680,10 +683,23 @@ pub fn self_test_release_directory() -> Option<String> {
 }
 
 #[tauri::command]
-pub fn self_test_set_release_directory(
+pub async fn self_test_validate_release_source(path: String) -> Result<(), SelfTestError> {
+    tokio::task::spawn_blocking(move || {
+        self_test::validate_release_source(std::path::Path::new(&path)).map(|_| ())
+    })
+    .await
+    .map_err(|_| SelfTestError::new("io_failed"))?
+}
+
+#[tauri::command]
+pub async fn self_test_set_release_directory(
     path: Option<String>,
 ) -> Result<Option<String>, SelfTestError> {
-    save_release_directory(&self_test::data_dir()?, path.as_deref())
+    tokio::task::spawn_blocking(move || {
+        save_release_directory(&self_test::data_dir()?, path.as_deref())
+    })
+    .await
+    .map_err(|_| SelfTestError::new("io_failed"))?
 }
 
 #[tauri::command]
@@ -804,6 +820,8 @@ mod release_directory_tests {
         std::fs::create_dir_all(&root).unwrap();
         assert_eq!(read_release_directory(&root), None);
         let path = root.join("Demo Release").to_string_lossy().into_owned();
+        assert!(save_release_directory(&root, Some(&path)).is_err());
+        std::fs::create_dir(&path).unwrap();
         let quoted = format!("\u{feff} \"{path}\" \r\n");
         assert_eq!(
             save_release_directory(&root, Some(&quoted)).unwrap(),
@@ -817,6 +835,9 @@ mod release_directory_tests {
         ] {
             assert!(save_release_directory(&root, Some(invalid)).is_err());
         }
+        let file = root.join("regular.txt");
+        std::fs::write(&file, b"demo").unwrap();
+        assert!(save_release_directory(&root, Some(&file.to_string_lossy())).is_err());
         assert_eq!(read_release_directory(&root), Some(path));
         save_release_directory(&root, None).unwrap();
         assert_eq!(read_release_directory(&root), None);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AdbDevice,
@@ -12,6 +12,14 @@ import { localDate } from "@/selftest/date";
 import { errorText } from "@/selftest/errors";
 import { useSelfTestHost } from "@/selftest/host-context";
 import { useAdbEnv } from "./useAdbEnv";
+
+const emptyDraft = {
+  name: "",
+  testType: "SMR" as TestType,
+  modelCode: "",
+  otaVersion: "",
+  note: "",
+};
 
 const STEP_PREVIOUS: Partial<Record<SelfTestCollectStep, SelfTestCollectStep>> =
   {
@@ -42,7 +50,6 @@ export function useSelfTestCollection({
   const [pathOverride, setPath] = useState<string | null>(null);
   const [defaultDirectory, setDefaultDirectory] = useState<string | null>(null);
   const [supportsDirectory, setSupportsDirectory] = useState(false);
-  const removedDefault = useRef(false);
   const [originalPath, setOriginalPath] = useState<string | null>(null);
   const path = pathOverride ?? defaultDirectory ?? "";
   useEffect(() => {
@@ -78,33 +85,12 @@ export function useSelfTestCollection({
   >({});
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState({
-    name: "",
-    testType: "SMR" as TestType,
-    modelCode: "",
-    otaVersion: "",
-    note: "",
-  });
-  const previousDraft = useRef<{
-    draft: typeof draft;
-    path: string | null;
-    targets: string[];
-    targetFile: string;
-  } | null>(null);
+  const [draft, setDraft] = useState(emptyDraft);
   const closeCollection = () => {
-    if (previousDraft.current) {
-      setDraft(previousDraft.current.draft);
-      setPath(previousDraft.current.path);
-      setTargets(previousDraft.current.targets);
-      setTargetFile(previousDraft.current.targetFile);
-      previousDraft.current = null;
-    }
-    if (defaultDirectory || removedDefault.current) {
-      removedDefault.current = false;
-      setPath(null);
-      setTargets([]);
-      setTargetFile("");
-    }
+    setDraft(emptyDraft);
+    setPath(null);
+    setTargets([]);
+    setTargetFile("");
     setOriginalPath(null);
     setSupportsDirectory(false);
     setDefaultDirectory(null);
@@ -117,6 +103,15 @@ export function useSelfTestCollection({
     onError: setError,
     onDeviceConnected,
   });
+  useEffect(() => {
+    if (!offline) {
+      setDraft((current) =>
+        current.modelCode || current.otaVersion
+          ? { ...current, modelCode: "", otaVersion: "" }
+          : current,
+      );
+    }
+  }, [adb.serial, offline]);
   const ready = offline
     ? Boolean(
         path.trim().replace(/^["'\s]+|["'\s]+$/g, "") &&
@@ -182,12 +177,25 @@ export function useSelfTestCollection({
     };
   }, [listenForProgress, transport]);
 
-  const changePath = useCallback((value: string) => {
-    setPath(value);
-    setTargets([]);
-    setTargetFile("");
-    setError("");
+  const clearAssociation = useCallback(() => {
+    setDraft((current) => ({ ...current, modelCode: "", otaVersion: "" }));
+    setBaselineId("");
+    setOriginalPath(null);
   }, []);
+  const changePath = useCallback(
+    (value: string) => {
+      if (value === path) {
+        setError("");
+        return;
+      }
+      if (path.trim()) clearAssociation();
+      setPath(value);
+      setTargets([]);
+      setTargetFile("");
+      setError("");
+    },
+    [path, clearAssociation],
+  );
   useEffect(() => {
     if (!open || !offline) return;
     const unlisten = listenForPreflightDrop((payload) => {
@@ -197,13 +205,19 @@ export function useSelfTestCollection({
         setError(errorText({ code: "preflight_single_path" }));
         return;
       }
-      changePath(payload.paths[0]);
+      const dropped = payload.paths[0];
+      setPicking(true);
+      void client
+        .validateReleaseSource(dropped)
+        .then(() => changePath(dropped))
+        .catch((e) => setError(errorText(e)))
+        .finally(() => setPicking(false));
     });
     return () => {
       unlisten();
       setDragging(false);
     };
-  }, [open, offline, collecting, picking, changePath]);
+  }, [open, offline, collecting, picking, changePath, client]);
 
   const pick = async (directory: boolean) => {
     setPicking(true);
@@ -247,12 +261,12 @@ export function useSelfTestCollection({
             serial: adb.serial,
             patchReference: localDate(),
           });
-      setDraft((current) => ({ ...current, name: "", note: "" }));
       await onCaptured(record, open);
       closeCollection();
     } catch (error) {
       const failure = error as { code?: string; message?: string };
       if (failure?.code === "invalid_target_file") {
+        clearAssociation();
         setTargets([]);
         setTargetFile("");
       }
@@ -284,12 +298,10 @@ export function useSelfTestCollection({
     dragging,
     repeatPreflight: (record: SelfTestRecord) => {
       if (!record.preflight || collecting || picking || blocked || open) return;
-      previousDraft.current = {
-        draft,
-        path: pathOverride,
-        targets,
-        targetFile,
-      };
+      setPath(record.preflight.source_path);
+      setTargetFile("");
+      setTargets([]);
+      setError("");
       setDraft({
         name: "",
         note: "",
@@ -298,7 +310,6 @@ export function useSelfTestCollection({
         testType: record.test_type,
       });
       setOriginalPath(record.preflight.source_path);
-      changePath(record.preflight.source_path);
       if (record.preflight.source_kind === "directory") {
         const previous = record.preflight.deliverables.find(
           (item) => item.role === "target_files",
@@ -312,6 +323,12 @@ export function useSelfTestCollection({
       setOpen(true);
     },
     switchMode: (value: boolean) => {
+      if (value === offline) return;
+      setDraft(emptyDraft);
+      setBaselineId("");
+      setOriginalPath(null);
+      setTargetFile("");
+      setTargets([]);
       setOffline(value);
       setError("");
     },
@@ -325,7 +342,6 @@ export function useSelfTestCollection({
       setError("");
       try {
         const saved = await client.setReleaseDirectory(value);
-        removedDefault.current = saved === null;
         setDefaultDirectory(saved);
         setPath(saved ?? path);
       } catch (e) {
@@ -340,6 +356,7 @@ export function useSelfTestCollection({
     targets,
     targetFile,
     setTargetFile: (value: string) => {
+      if (targetFile && targetFile !== value) clearAssociation();
       setTargetFile(value);
       setError("");
     },

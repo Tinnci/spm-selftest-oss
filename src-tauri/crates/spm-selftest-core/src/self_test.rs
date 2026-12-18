@@ -1773,6 +1773,11 @@ mod tests {
             (strings, sheet)
         };
         let mut rec = sample_record();
+        rec.fields.insert("device".into(), "demo_a".into());
+        let (columns, _) = export(&rec, true, XlsxOptions::default());
+        for field in ["设备型号", "设备代号", "项目机型", "DEMO-A1", "demo_a"] {
+            assert!(columns.contains(field), "{field}");
+        }
         rec.tags = vec![" ".into(), "　".into()];
         rec.model_code.clear();
         rec.ota_version.clear();
@@ -1783,7 +1788,7 @@ mod tests {
         rec.fields.insert("whitespace".into(), " ".into());
         let (strings, _) = export(&rec, true, XlsxOptions::default());
         for absent in [
-            "关联机型",
+            "项目机型",
             "OTA 版本",
             "备注",
             "标签",
@@ -1836,7 +1841,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(!strings.contains("Model code") && !strings.contains("missing"));
+        assert!(!strings.contains("Project code") && !strings.contains("missing"));
         assert!(strings.find("QA review").unwrap() < strings.find("QA, V1").unwrap());
         assert!(strings.contains("Pending"));
         assert!(sheet.contains("ref=\"A1:B4\""));
@@ -2128,6 +2133,38 @@ mod tests {
     }
 
     #[test]
+    fn baseline_rejects_conflicting_hardware_and_project_codes() {
+        let mut rec = sample_record();
+        rec.fields.insert("model".into(), "Demo Phone".into());
+        rec.fields.insert("device".into(), "demo_a".into());
+        rec.fields.insert("soc_model".into(), "chip-a".into());
+        let mut old = summary_of(&rec);
+        old.id = "previous".into();
+        old.collected_at = "2000-01-01".into();
+        old.model = "demo_phone".into();
+        let matches = |item| select_auto_baseline_id(&rec, &[item]).is_some();
+        assert!(matches(old.clone()));
+        assert!(!matches(SelfTestSummary {
+            device: "demo_b".into(),
+            ..old.clone()
+        }));
+        assert!(!matches(SelfTestSummary {
+            soc_model: "chip-b".into(),
+            ..old.clone()
+        }));
+        assert!(!matches(SelfTestSummary {
+            model: "Demo Plus".into(),
+            ..old.clone()
+        }));
+        assert!(!matches(SelfTestSummary {
+            model_code: "OTHER".into(),
+            ..old.clone()
+        }));
+        old.model_code.clear();
+        assert!(matches(old));
+    }
+
+    #[test]
     fn auto_baseline_prioritizes_base_os_fingerprint_and_never_falls_back_to_other_models() {
         let mut base_v06_debug = sample_record();
         base_v06_debug.id = "rec-v06-debug".into();
@@ -2135,7 +2172,7 @@ mod tests {
         base_v06_debug.collected_at = "2026-11-25T10:00:00Z".into();
         base_v06_debug.fields.insert(
             "fingerprint".into(),
-            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+            "DemoX/Q01/Q01:16/V06:user/release-keys".into(),
         );
         base_v06_debug
             .fields
@@ -2147,7 +2184,7 @@ mod tests {
         base_v06_user.collected_at = "2026-11-24T10:00:00Z".into();
         base_v06_user.fields.insert(
             "fingerprint".into(),
-            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+            "DemoX/Q01/Q01:16/V06:user/release-keys".into(),
         );
         base_v06_user
             .fields
@@ -2160,7 +2197,7 @@ mod tests {
         newer_locked.locked_baseline = true;
         newer_locked.fields.insert(
             "fingerprint".into(),
-            "GigaX/Y32/Y32:16/V07:user/release-keys".into(),
+            "DemoX/Q01/Q01:16/V07:user/release-keys".into(),
         );
 
         let mut other_model = sample_record();
@@ -2173,7 +2210,7 @@ mod tests {
             .insert("model".into(), "Other Phone".into());
         other_model.fields.insert(
             "fingerprint".into(),
-            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+            "DemoX/Q01/Q01:16/V06:user/release-keys".into(),
         );
 
         let mut current = sample_record();
@@ -2182,7 +2219,7 @@ mod tests {
         current.collected_at = "2026-12-16T10:00:00Z".into();
         current.fields.insert(
             "base_os".into(),
-            "GigaX/Y32/Y32:16/V06:user/release-keys".into(),
+            "DemoX/Q01/Q01:16/V06:user/release-keys".into(),
         );
 
         let index = vec![

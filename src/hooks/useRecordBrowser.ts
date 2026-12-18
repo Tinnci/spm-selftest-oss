@@ -1,3 +1,4 @@
+import { modelLabel, modelKey } from "@/selftest/model-identity";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SelfTestSummary } from "@/api/self_test";
@@ -48,8 +49,9 @@ export function useRecordBrowser(
   const availableModels = useMemo(() => {
     const models = new Set<string>();
     for (const record of records) {
-      const trimmed = record.model.trim();
-      if (trimmed) models.add(trimmed);
+      for (const value of [modelLabel(record), record.model.trim()]) {
+        if (value && value !== "(not set)") models.add(value);
+      }
     }
     return Array.from(models).sort((a, b) => a.localeCompare(b));
   }, [records]);
@@ -64,10 +66,16 @@ export function useRecordBrowser(
           return false;
         if (reviewFilter !== "all" && record.review_status !== reviewFilter)
           return false;
-        if (modelFilter !== "all" && record.model.trim() !== modelFilter)
+        if (
+          modelFilter !== "all" &&
+          record.model.trim() !== modelFilter &&
+          modelLabel(record) !== modelFilter
+        )
           return false;
         if (!q) return true;
-        return `${record.name} ${record.model} ${record.model_code} ${record.ota_version} ${record.build} ${record.serial} ${record.note} ${record.gms} ${record.patch} ${record.test_type} ${record.tags.join(" ")}`
+        if (modelKey(q) && modelKey(record.model).includes(modelKey(q)))
+          return true;
+        return `${record.name} ${record.device ?? ""} ${record.soc_model ?? ""} ${record.model} ${record.model_code} ${record.ota_version} ${record.build} ${record.serial} ${record.note} ${record.gms} ${record.patch} ${record.test_type} ${record.tags.join(" ")}`
           .toLowerCase()
           .includes(q);
       })
@@ -85,7 +93,9 @@ export function useRecordBrowser(
           return right.collected_at.localeCompare(left.collected_at);
         }
         if (recordSort === "model") {
-          const modelDiff = left.model.localeCompare(right.model);
+          const modelDiff =
+            modelLabel(left).localeCompare(modelLabel(right)) ||
+            left.model.localeCompare(right.model);
           if (modelDiff !== 0) return modelDiff;
           return right.collected_at.localeCompare(left.collected_at);
         }

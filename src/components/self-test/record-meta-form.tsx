@@ -4,6 +4,7 @@ import { ChevronDown, Lock, Unlock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
   SelfTestRecord,
+  SelfTestSummary,
   SelfTestVerdict,
   TestType,
 } from "@/api/self_test";
@@ -19,10 +20,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { TEST_TYPES } from "@/selftest/constants";
+import { ProjectAssociation } from "./project-association";
+import { deviceIdentity } from "@/selftest/model-identity";
 import { Field } from "./field";
 
 export function RecordMetaForm({
   detail,
+  records = [],
   nameInputRef,
   testTypeSelectRef,
   testTypeHighlighted = false,
@@ -52,6 +56,7 @@ export function RecordMetaForm({
   onRequestUnlock,
 }: {
   detail: SelfTestRecord;
+  records?: SelfTestSummary[];
   nameInputRef: RefObject<HTMLInputElement | null>;
   testTypeSelectRef?: RefObject<HTMLSelectElement | null>;
   testTypeHighlighted?: boolean;
@@ -238,6 +243,15 @@ export function RecordMetaForm({
                 </Field>
               )}
             </div>
+            <ProjectAssociation
+              key={detail.id}
+              records={records.filter((item) => item.id !== detail.id)}
+              identity={deviceIdentity(detail)}
+              path={detail.preflight?.source_path}
+              value={editModelCode}
+              onSelect={setEditModelCode}
+              manage
+            />
             <div className="selftest-meta-row">
               <Field
                 className="selftest-field-short"
@@ -246,7 +260,7 @@ export function RecordMetaForm({
                 <Input
                   aria-label={t("selftest.modelCode")}
                   value={editModelCode}
-                  placeholder={t("selftest.modelCode")}
+                  placeholder={t("selftest.project.placeholder")}
                   onChange={(e) => setEditModelCode(e.target.value)}
                 />
               </Field>

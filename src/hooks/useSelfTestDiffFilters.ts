@@ -1,3 +1,4 @@
+import { isSameModelRecord } from "@/selftest/report";
 import { useMemo } from "react";
 import type {
   SelfTestDiff,
@@ -23,12 +24,11 @@ export function useSelfTestDiffFilters({
   diffFilter: string;
 }) {
   const compareCandidates = useMemo(() => {
-    const model = detail?.model_code || detail?.fields.model || "";
     return records
       .filter((record) => record.id !== detail?.id)
       .sort((left, right) => {
-        const leftSame = (left.model_code || left.model) === model ? 0 : 1;
-        const rightSame = (right.model_code || right.model) === model ? 0 : 1;
+        const leftSame = detail && isSameModelRecord(detail, left) ? 0 : 1;
+        const rightSame = detail && isSameModelRecord(detail, right) ? 0 : 1;
         if (leftSame !== rightSame) return leftSame - rightSame;
         return right.collected_at.localeCompare(left.collected_at);
       });

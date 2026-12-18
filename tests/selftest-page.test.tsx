@@ -23,6 +23,7 @@ const selfTestEnv = vi.fn();
 const selfTestRun = vi.fn();
 const selfTestPreflight = vi.fn();
 const releaseDirectory = vi.fn();
+const validateReleaseSource = vi.fn();
 const setReleaseDirectory = vi.fn();
 const selfTestUpdateMeta = vi.fn();
 const selfTestDelete = vi.fn();
@@ -52,6 +53,7 @@ vi.mock("../src/api/self_test", () => ({
   selfTestGet: (...args: unknown[]) => selfTestGet(...args),
   selfTestPreflight: (...args: unknown[]) => selfTestPreflight(...args),
   selfTestReleaseDirectory: () => releaseDirectory(),
+  selfTestValidateReleaseSource: (path: string) => validateReleaseSource(path),
   selfTestSetReleaseDirectory: (path: string | null) =>
     setReleaseDirectory(path),
   selfTestRun: (...args: unknown[]) => selfTestRun(...args),
@@ -193,6 +195,7 @@ beforeEach(async () => {
   await setLanguage("zh-CN");
   vi.clearAllMocks();
   releaseDirectory.mockResolvedValue(null);
+  validateReleaseSource.mockResolvedValue(undefined);
   setReleaseDirectory.mockImplementation(async (path: string | null) => path);
   selfTestEnv.mockResolvedValue({
     adb_found: true,
@@ -352,6 +355,7 @@ describe("SelfTestPage", () => {
     const saved = {
       ...detail,
       id: "offline-rec",
+      baseline_id: summary.id,
       name: "Release A",
       serial: "offline:demo",
       preflight: {
@@ -451,6 +455,31 @@ describe("SelfTestPage", () => {
     expect(screen.getByText(/仅校验所选 ZIP/)).toBeTruthy();
     expect(screen.queryByText(/沿用上次目标包/)).toBeNull();
     expect(screen.queryByText(/检查目录根层/)).toBeNull();
+    selfTestPreflight.mockRejectedValueOnce({ code: "read_dir_failed" });
+    await user.click(screen.getByRole("button", { name: "开始预检" }));
+    expect(selfTestPreflight).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        modelCode: "",
+        otaVersion: "",
+        baselineId: undefined,
+        targetFile: undefined,
+      }),
+    );
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    await user.click(within(panel).getByRole("button", { name: "再次预检" }));
+    await user.click(
+      await screen.findByRole("button", { name: "实机 ADB 采集" }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect((dialog.getByLabelText("项目机型") as HTMLInputElement).value).toBe(
+      "",
+    );
+    expect((dialog.getByLabelText("OTA 版本") as HTMLInputElement).value).toBe(
+      "",
+    );
+    expect((dialog.getByLabelText("送测类型") as HTMLSelectElement).value).toBe(
+      "SMR",
+    );
   });
 
   it("loads a local default without scanning, supports changing it and keeps ZIPs temporary", async () => {
@@ -595,7 +624,15 @@ describe("SelfTestPage", () => {
     });
     expect(path.value).toBe("");
     expect(screen.getByRole("alert").textContent).toContain("一次只能");
-    act(() => {
+    validateReleaseSource.mockRejectedValueOnce({
+      code: "invalid_release_source",
+    });
+    await act(async () => {
+      expect(drop("D:/notes.txt")).toBe(true);
+    });
+    expect(path.value).toBe("");
+    expect(screen.getByRole("alert").textContent).toContain("target_files ZIP");
+    await act(async () => {
       expect(drop("D:/demo")).toBe(true);
     });
     expect(path.value).toBe("D:/demo");
@@ -1293,6 +1330,7 @@ describe("SelfTestPage", () => {
     const baseSummary = {
       ...summary,
       id: "base-overlay",
+      collected_at: summary.collected_at.replace("T10:", "T09:"),
       name: "BASE_OVERLAY",
       build: "BASE-OVL-001",
     };

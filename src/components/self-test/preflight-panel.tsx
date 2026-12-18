@@ -10,9 +10,21 @@ import {
   RotateCw,
   XCircle,
 } from "lucide-react";
-import type { PreflightEvidence } from "@/api/self_test";
+import type { PreflightEvidence, SelfTestCheck } from "@/api/self_test";
 import { Button } from "@/components/ui/button";
 import { checkText } from "@/selftest/checks";
+
+function clipboardCheck(check: SelfTestCheck) {
+  return checkText({
+    ...check,
+    params: Object.fromEntries(
+      Object.entries(check.params).map(([key, value]) => [
+        key,
+        /[\\/]/.test(value) ? "…" : value,
+      ]),
+    ),
+  });
+}
 
 function size(bytes: number) {
   const unit = Math.min(3, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
@@ -66,9 +78,11 @@ export function PreflightPanel({
     onCopy(
       [
         scope,
-        p.source_path,
         ...issueRows.map(({ check, hint }) =>
-          [`[${t("selftest.pf." + check.level)}] ${checkText(check)}`, hint]
+          [
+            `[${t("selftest.pf." + check.level)}] ${clipboardCheck(check)}`,
+            hint,
+          ]
             .filter(Boolean)
             .join(" · "),
         ),

@@ -8,6 +8,7 @@ permissions = [
   "allow-self-test-preflight",
   "allow-self-test-pick-release",
   "allow-self-test-release-directory",
+  "allow-self-test-validate-release-source",
   "allow-self-test-set-release-directory",
   "allow-self-test-cancel-preflight",
   "allow-self-test-launcher-layout",

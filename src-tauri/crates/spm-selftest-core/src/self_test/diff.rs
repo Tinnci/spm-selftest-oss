@@ -8,6 +8,14 @@ fn non_empty_value(value: Option<&str>) -> Option<&str> {
         .filter(|v| !v.is_empty() && *v != "(not set)")
 }
 
+fn model_key(raw: &str) -> String {
+    raw.split([' ', '_'])
+        .filter(|v| !v.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn same_model_record(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
     if item.id == record.id || item.is_preflight != record.preflight.is_some() {
         return false;
@@ -21,15 +29,24 @@ fn same_model_record(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
     }
     let rec_code = non_empty_value(Some(&record.model_code));
     let item_code = non_empty_value(Some(&item.model_code));
-    if let (Some(a), Some(b)) = (rec_code, item_code) {
-        return a.eq_ignore_ascii_case(b);
+    if let (Some(a), Some(b)) = (rec_code, item_code)
+        && !a.eq_ignore_ascii_case(b)
+    {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (
+        non_empty_value(record.fields.get("soc_model").map(String::as_str)),
+        non_empty_value(Some(&item.soc_model)),
+    ) && !a.eq_ignore_ascii_case(b)
+    {
+        return false;
     }
     let rec_model = non_empty_value(record.fields.get("model").map(String::as_str));
     let item_model = non_empty_value(Some(&item.model));
     let Some((rm, im)) = rec_model.zip(item_model) else {
         return false;
     };
-    if !rm.eq_ignore_ascii_case(im) {
+    if model_key(rm).is_empty() || model_key(rm) != model_key(im) {
         return false;
     }
     let rec_device = non_empty_value(

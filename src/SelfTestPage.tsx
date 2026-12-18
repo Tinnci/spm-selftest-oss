@@ -598,6 +598,7 @@ export function SelfTestPage({
 
   useEffect(() => {
     if (!captureRequest) return;
+    collection.switchMode(false);
     collection.adb.setSerial(captureRequest.serial);
     if (captureRequest.note) {
       collection.setDraft((current) => ({
@@ -1796,6 +1797,7 @@ export function SelfTestPage({
           />
 
           <RecordMetaForm
+            records={records}
             detail={detail}
             nameInputRef={nameInputRef}
             testTypeSelectRef={testTypeSelectRef}

@@ -1555,7 +1555,7 @@ mod tests {
         let mut base = record("IR");
         base.fields.insert(
             "fingerprint".into(),
-            "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys".into(),
+            "DEMO/Demo_2_Max/Demo_2_Max:16/BP2A.250605.031.A3/253:user/release-keys".into(),
         );
         base.cdd_props
             .insert("ro.vendor.api_level".into(), "33".into());
@@ -1567,7 +1567,7 @@ mod tests {
         let mut clean_smr = record("SMR");
         clean_smr.fields.insert(
             "baseos".into(),
-            "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keys".into(),
+            "DEMO/Demo_2_Max/Demo_2_Max:16/BP2A.250605.031.A3/253:user/release-keys".into(),
         );
         clean_smr.cdd_props = base.cdd_props.clone();
         clean_smr.features = base.features.clone();
@@ -1581,7 +1581,7 @@ mod tests {
         let mut bad_smr = clean_smr.clone();
         bad_smr.fields.insert(
             "baseos".into(),
-            "AIPLUS/Nova_2_Neo/Nova_2_Neo:16/BP2A.250605.031.A3/253:user/release-keyss".into(),
+            "DEMO/Demo_2_Max/Demo_2_Max:16/BP2A.250605.031.A3/253:user/release-keyss".into(),
         );
         bad_smr
             .cdd_props
