@@ -159,7 +159,7 @@ describe("pickSmartBaseline", () => {
       ...summaries[0],
       id: "v06",
       collected_at: "2026-11-25T08:00:00Z",
-      model_code: "E6765GDL",
+      model_code: "DEMO-A1",
       model: "GigaX Y32",
       fingerprint: "GigaX/Y32/Y32:16/V06:user/release-keys",
       build_type: "user",
@@ -169,7 +169,7 @@ describe("pickSmartBaseline", () => {
       ...summaries[0],
       id: "v07-locked",
       collected_at: "2026-12-01T08:00:00Z",
-      model_code: "E6765GDL",
+      model_code: "DEMO-A1",
       model: "GigaX Y32",
       fingerprint: "GigaX/Y32/Y32:16/V07:user/release-keys",
       locked_baseline: true,
@@ -178,7 +178,7 @@ describe("pickSmartBaseline", () => {
       ...summaries[1],
       id: "v08-smr",
       collected_at: "2026-12-16T08:00:00Z",
-      model_code: "E6765GDL",
+      model_code: "DEMO-A1",
       model: "GigaX Y32",
       base_os: "GigaX/Y32/Y32:16/V06:user/release-keys",
     };
@@ -209,14 +209,14 @@ describe("pickSmartBaseline", () => {
     const v06: SelfTestSummary = {
       ...summaries[0],
       id: "v06",
-      model_code: "E6765GDL",
+      model_code: "DEMO-A1",
       fingerprint: "GigaX/Y32/Y32:16/V06:user/release-keys",
       locked_baseline: false,
     };
     const v08: SelfTestSummary = {
       ...summaries[1],
       id: "v08",
-      model_code: "E6765GDL",
+      model_code: "DEMO-A1",
       base_os: "GigaX/Y32/Y32:16/V06:user/release-keys",
     };
     expect(findBaseOsPromotionCandidate(v08, [v08, v06])?.id).toBe("v06");

@@ -1527,7 +1527,9 @@ export function SelfTestPage({
                 panelId: "selftest-panel-preflight",
                 dot: detail.preflight.checks.some((c) => c.level === "error")
                   ? "error"
-                  : undefined,
+                  : detail.preflight.checks.some((c) => c.level === "warn")
+                    ? "warn"
+                    : undefined,
               } satisfies ScrollableTabItem<DetailTab>,
             ]
           : []),
@@ -1840,7 +1842,18 @@ export function SelfTestPage({
           />
 
           {detailTab === "preflight" && detail.preflight ? (
-            <PreflightPanel evidence={detail.preflight} />
+            <PreflightPanel
+              key={detail.id}
+              evidence={detail.preflight}
+              onCopy={(value) => void copyWithToast(value)}
+              onRepeat={() => collection.repeatPreflight(detail)}
+              repeatDisabled={
+                collection.collecting ||
+                collection.picking ||
+                collection.blocked ||
+                metaDirty
+              }
+            />
           ) : null}
           {detailTab === "gms" ? (
             <>

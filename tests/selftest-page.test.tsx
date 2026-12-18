@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,8 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextMenuProvider } from "../src/components/context-menu";
+import { offerPreflightDrop } from "../src/selftest/preflight-drop";
+import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { SelfTestPage } from "../src/SelfTestPage";
 import { setLanguage } from "../src/i18n";
 import { DEFAULT_RECORD_TAGS, DEFAULT_XLSX } from "../src/preferences";
@@ -19,6 +22,8 @@ const selfTestGet = vi.fn();
 const selfTestEnv = vi.fn();
 const selfTestRun = vi.fn();
 const selfTestPreflight = vi.fn();
+const releaseDirectory = vi.fn();
+const setReleaseDirectory = vi.fn();
 const selfTestUpdateMeta = vi.fn();
 const selfTestDelete = vi.fn();
 const selfTestDiff = vi.fn();
@@ -46,6 +51,9 @@ vi.mock("../src/api/self_test", () => ({
   selfTestList: (...args: unknown[]) => selfTestList(...args),
   selfTestGet: (...args: unknown[]) => selfTestGet(...args),
   selfTestPreflight: (...args: unknown[]) => selfTestPreflight(...args),
+  selfTestReleaseDirectory: () => releaseDirectory(),
+  selfTestSetReleaseDirectory: (path: string | null) =>
+    setReleaseDirectory(path),
   selfTestRun: (...args: unknown[]) => selfTestRun(...args),
   selfTestUpdateMeta: (...args: unknown[]) => selfTestUpdateMeta(...args),
   selfTestDelete: (...args: unknown[]) => selfTestDelete(...args),
@@ -184,6 +192,8 @@ afterEach(cleanup);
 beforeEach(async () => {
   await setLanguage("zh-CN");
   vi.clearAllMocks();
+  releaseDirectory.mockResolvedValue(null);
+  setReleaseDirectory.mockImplementation(async (path: string | null) => path);
   selfTestEnv.mockResolvedValue({
     adb_found: true,
     adb_path: "/usr/bin/adb",
@@ -351,6 +361,13 @@ describe("SelfTestPage", () => {
         metadata_ready: true,
         deliverables: [
           {
+            role: "target_files",
+            file_name: "b-target_files.zip",
+            status: "ok",
+            size_bytes: 2048,
+            detail: "",
+          },
+          {
             role: "symbols",
             file_name: "",
             status: "missing",
@@ -388,14 +405,22 @@ describe("SelfTestPage", () => {
     await screen.findByRole("heading", { name: summary.name });
     await user.click(screen.getByRole("button", { name: "新建采集" }));
     await user.click(await screen.findByRole("button", { name: "离线预检" }));
-    fireEvent.change(screen.getByLabelText("发布目录或 target_files ZIP"), {
-      target: { value: "D:/release" },
-    });
-    await user.click(screen.getByRole("button", { name: "开始预检" }));
-    await user.selectOptions(
-      await screen.findByLabelText("Target files"),
-      "b-target_files.zip",
+    fireEvent.change(
+      screen.getByLabelText("本次检查的发布目录或 target_files ZIP"),
+      {
+        target: { value: "D:/release" },
+      },
     );
+    await user.click(screen.getByRole("button", { name: "开始预检" }));
+    const target = await screen.findByRole("radio", {
+      name: "b-target_files.zip",
+    });
+    expect(
+      screen
+        .getByRole("button", { name: "请先选择目标包" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+    await user.click(target);
     await user.click(screen.getByRole("button", { name: "开始预检" }));
     expect(selfTestPreflight).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -406,8 +431,214 @@ describe("SelfTestPage", () => {
     );
     const panel = await screen.findByRole("tabpanel", { name: /交付物/ });
     expect(within(panel).getByText("缺少符号包")).toBeTruthy();
+    expect(within(panel).getByText("1 项错误")).toBeTruthy();
+    expect(within(panel).getByText("文件可读 1 / 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: "D:/release" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: /DRM/ })).toBeNull();
+    releaseDirectory.mockResolvedValue("D:/pinned");
+    await user.click(within(panel).getByRole("button", { name: "再次预检" }));
+    const path = (await screen.findByLabelText(
+      "本次检查的发布目录或 target_files ZIP",
+    )) as HTMLInputElement;
+    expect(path.value).toBe("D:/release");
+    expect(screen.getByText("沿用原记录")).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    expect(selfTestPreflight).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("沿用上次目标包 b-target_files.zip")).toBeTruthy();
+    fireEvent.change(path, {
+      target: { value: '"D:/release/test-target_files.ZIP"' },
+    });
+    expect(screen.getByText(/仅校验所选 ZIP/)).toBeTruthy();
+    expect(screen.queryByText(/沿用上次目标包/)).toBeNull();
+    expect(screen.queryByText(/检查目录根层/)).toBeNull();
+  });
+
+  it("loads a local default without scanning, supports changing it and keeps ZIPs temporary", async () => {
+    const folder = "\\\\server.example.invalid\\share\\Demo";
+    releaseDirectory.mockResolvedValue(folder);
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "发布预检" }));
+    const input = (await screen.findByDisplayValue(folder)) as HTMLInputElement;
+    expect(selfTestPreflight).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "清空路径" }));
+    expect(input.value).toBe("");
+    expect(setReleaseDirectory).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "D:/demo.zip" } });
+    expect(screen.queryByRole("button", { name: "记住此目录" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "本次改用 Demo" }));
+    expect(input.value).toBe(folder);
+    fireEvent.change(input, { target: { value: "D:/other/Demo" } });
+    expect(
+      screen.getByRole("button", { name: "本次改用已存目录" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "以后填入当前目录" }),
+    ).toBeTruthy();
+    fireEvent.change(input, { target: { value: "D:/releases" } });
+    expect(
+      screen.getByText("下次新建预检时，本机会自动填入 Demo。"),
+    ).toBeTruthy();
+    expect(screen.getByText(/自动填入 Demo/).textContent).not.toContain(
+      "server.example.invalid",
+    );
+    await user.click(screen.getByRole("button", { name: "以后填入 releases" }));
+    expect(setReleaseDirectory).toHaveBeenLastCalledWith("D:/releases");
+    await user.click(
+      await screen.findByRole("button", { name: "停止自动填入" }),
+    );
+    expect(setReleaseDirectory).toHaveBeenLastCalledWith(null);
+    expect(input.value).toBe("D:/releases");
+    expect(selfTestPreflight).not.toHaveBeenCalled();
+  });
+
+  it("pins a first directory, discards temporary changes and forgets an unpinned path on close", async () => {
+    let saved: string | null = null;
+    releaseDirectory.mockImplementation(async () => saved);
+    setReleaseDirectory.mockImplementation(
+      async (value: string | null) => (saved = value),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    const click = async (name: string) =>
+      user.click(await screen.findByRole("button", { name }));
+    await click("发布预检");
+    const input = await screen.findByLabelText(
+      "本次检查的发布目录或 target_files ZIP",
+    );
+    fireEvent.change(input, { target: { value: "relative" } });
+    expect(screen.queryByRole("button", { name: "记住此目录" })).toBeNull();
+    fireEvent.change(input, { target: { value: "D:/first" } });
+    await click("记住此目录");
+    expect(
+      await screen.findByText("下次新建预检时，本机会自动填入 first。"),
+    ).toBeTruthy();
+    fireEvent.change(input, { target: { value: "D:/second" } });
+    await click("取消");
+    await click("发布预检");
+    expect(await screen.findByDisplayValue("D:/first")).toBeTruthy();
+    await click("停止自动填入");
+    await click("取消");
+    await click("发布预检");
+    expect(
+      (
+        (await screen.findByLabelText(
+          "本次检查的发布目录或 target_files ZIP",
+        )) as HTMLInputElement
+      ).value,
+    ).toBe("");
+    expect(setReleaseDirectory).toHaveBeenCalledTimes(2);
+    expect(selfTestPreflight).not.toHaveBeenCalled();
+  });
+
+  it("keeps the previous default available if a replacement fails", async () => {
+    releaseDirectory.mockResolvedValue("D:/old");
+    setReleaseDirectory.mockRejectedValueOnce({
+      code: "invalid_release_directory",
+    });
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "发布预检" }));
+    const input = await screen.findByDisplayValue("D:/old");
+    fireEvent.change(input, { target: { value: "D:/new" } });
+    await user.click(screen.getByRole("button", { name: "以后填入 new" }));
+    expect(await screen.findByText(/请填写绝对目录路径/)).toBeTruthy();
+    expect(screen.getByDisplayValue("D:/new")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "本次改用 old" }));
+    expect(screen.getByDisplayValue("D:/old")).toBeTruthy();
+    expect(document.activeElement).toBe(input);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the typed path when the device preference is read late", async () => {
+    let finish!: (value: string) => void;
+    releaseDirectory.mockReturnValueOnce(
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "发布预检" }));
+    const input = (await screen.findByLabelText(
+      "本次检查的发布目录或 target_files ZIP",
+    )) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "D:/manual" } });
+    await act(async () => finish("D:/pinned"));
+    expect(input.value).toBe("D:/manual");
+    expect(
+      screen.getByRole("button", { name: "本次改用 pinned" }),
+    ).toBeTruthy();
+  });
+
+  it("accepts drops only in release mode, leaves optional fields collapsed and runs on Enter", async () => {
+    selfTestPreflight.mockRejectedValueOnce({ code: "read_dir_failed" });
+    renderPage();
+    const user = userEvent.setup();
+    const drop = (...paths: string[]) =>
+      offerPreflightDrop({
+        type: "drop",
+        paths,
+        position: new PhysicalPosition(4, 6),
+      });
+    expect(drop("D:/other")).toBe(false);
+    await user.click(await screen.findByRole("button", { name: "发布预检" }));
+    const path = (await screen.findByLabelText(
+      "本次检查的发布目录或 target_files ZIP",
+    )) as HTMLInputElement;
+    const details = screen.getByRole("button", { name: /记录信息（选填）/ });
+    expect(details.getAttribute("aria-expanded")).toBe("false");
+    await user.click(details);
+    expect(screen.getByRole("textbox", { name: "记录名称" })).toBeTruthy();
+    act(() => {
+      expect(drop("D:/a", "D:/b")).toBe(true);
+    });
+    expect(path.value).toBe("");
+    expect(screen.getByRole("alert").textContent).toContain("一次只能");
+    act(() => {
+      expect(drop("D:/demo")).toBe(true);
+    });
+    expect(path.value).toBe("D:/demo");
+    expect(selfTestPreflight).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "清空路径" }));
+    expect(path.value).toBe("");
+    expect(document.activeElement).toBe(path);
+    await user.paste("D:/release");
+    await user.keyboard("{Enter}");
+    expect(selfTestPreflight).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/无法读取发布目录/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "实机 ADB 采集" }));
+    expect(drop("D:/other")).toBe(false);
+  });
+  it("rescans the directory after the selected ZIP disappears", async () => {
+    selfTestPreflight
+      .mockRejectedValueOnce({
+        code: "multiple_target_files",
+        message: JSON.stringify(["first.zip", "next.zip"]),
+      })
+      .mockRejectedValueOnce({ code: "invalid_target_file" })
+      .mockRejectedValueOnce({ code: "read_dir_failed" });
+    renderPage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "新建采集" }));
+    await user.click(await screen.findByRole("button", { name: "离线预检" }));
+    fireEvent.change(
+      screen.getByLabelText("本次检查的发布目录或 target_files ZIP"),
+      {
+        target: { value: "D:/release" },
+      },
+    );
+    const run = () => screen.getByRole("button", { name: "开始预检" });
+    await user.click(run());
+    await user.click(await screen.findByRole("radio", { name: "next.zip" }));
+    await user.click(run());
+    expect(await screen.findByText(/所选 ZIP 已不存在/)).toBeTruthy();
+    expect(screen.queryByRole("radio")).toBeNull();
+    await user.click(run());
+    expect(selfTestPreflight).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: "D:/release", targetFile: undefined }),
+    );
+    expect(await screen.findByText(/无法读取发布目录/)).toBeTruthy();
   });
 
   it("enables collection only for a ready device", async () => {

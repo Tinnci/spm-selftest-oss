@@ -2131,7 +2131,7 @@ mod tests {
     fn auto_baseline_prioritizes_base_os_fingerprint_and_never_falls_back_to_other_models() {
         let mut base_v06_debug = sample_record();
         base_v06_debug.id = "rec-v06-debug".into();
-        base_v06_debug.model_code = "E6765GDL".into();
+        base_v06_debug.model_code = "DEMO-A1".into();
         base_v06_debug.collected_at = "2026-11-25T10:00:00Z".into();
         base_v06_debug.fields.insert(
             "fingerprint".into(),
@@ -2143,7 +2143,7 @@ mod tests {
 
         let mut base_v06_user = sample_record();
         base_v06_user.id = "rec-v06-user".into();
-        base_v06_user.model_code = "E6765GDL".into();
+        base_v06_user.model_code = "DEMO-A1".into();
         base_v06_user.collected_at = "2026-11-24T10:00:00Z".into();
         base_v06_user.fields.insert(
             "fingerprint".into(),
@@ -2155,7 +2155,7 @@ mod tests {
 
         let mut newer_locked = sample_record();
         newer_locked.id = "rec-v07-locked".into();
-        newer_locked.model_code = "E6765GDL".into();
+        newer_locked.model_code = "DEMO-A1".into();
         newer_locked.collected_at = "2026-12-01T10:00:00Z".into();
         newer_locked.locked_baseline = true;
         newer_locked.fields.insert(
@@ -2165,7 +2165,7 @@ mod tests {
 
         let mut other_model = sample_record();
         other_model.id = "rec-other-model".into();
-        other_model.model_code = "E6751SM".into();
+        other_model.model_code = "DEMO-B2".into();
         other_model.collected_at = "2026-12-02T10:00:00Z".into();
         other_model.locked_baseline = true;
         other_model
@@ -2178,7 +2178,7 @@ mod tests {
 
         let mut current = sample_record();
         current.id = "rec-v08-smr".into();
-        current.model_code = "E6765GDL".into();
+        current.model_code = "DEMO-A1".into();
         current.collected_at = "2026-12-16T10:00:00Z".into();
         current.fields.insert(
             "base_os".into(),

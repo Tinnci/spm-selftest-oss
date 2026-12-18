@@ -10,6 +10,8 @@ Default permissions for SPM Self-Test plugin commands
 - `allow-self-test-run`
 - `allow-self-test-preflight`
 - `allow-self-test-pick-release`
+- `allow-self-test-release-directory`
+- `allow-self-test-set-release-directory`
 - `allow-self-test-cancel-preflight`
 - `allow-self-test-launcher-layout`
 - `allow-self-test-overlay-lookup`
@@ -540,6 +542,32 @@ Denies the self_test_recheck_outdated command without any pre-configured scope.
 <tr>
 <td>
 
+`spm-selftest:allow-self-test-release-directory`
+
+</td>
+<td>
+
+Enables the self_test_release_directory command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-release-directory`
+
+</td>
+<td>
+
+Denies the self_test_release_directory command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `spm-selftest:allow-self-test-rename`
 
 </td>
@@ -715,6 +743,32 @@ Enables the self_test_set_compliance_baseline command without any pre-configured
 <td>
 
 Denies the self_test_set_compliance_baseline command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-set-release-directory`
+
+</td>
+<td>
+
+Enables the self_test_set_release_directory command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-set-release-directory`
+
+</td>
+<td>
+
+Denies the self_test_set_release_directory command without any pre-configured scope.
 
 </td>
 </tr>

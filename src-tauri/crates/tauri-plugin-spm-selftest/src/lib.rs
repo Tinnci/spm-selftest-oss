@@ -100,6 +100,8 @@ impl Builder {
                 commands::self_test_run,
                 commands::self_test_preflight,
                 commands::self_test_pick_release,
+                commands::self_test_release_directory,
+                commands::self_test_set_release_directory,
                 commands::self_test_cancel_preflight,
                 commands::self_test_launcher_layout,
                 commands::self_test_overlay_lookup,

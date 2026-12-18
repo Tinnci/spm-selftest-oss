@@ -34,6 +34,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { AdbSetup, notifyToolScan } from "./components/tool-setup";
+import { offerPreflightDrop } from "./selftest/preflight-drop";
 import { SelfTestPlugin } from "./SelfTestPage";
 import { SettingsDialog } from "./SettingsDialog";
 import { DirectFlashDialog } from "./components/direct-flash-dialog";
@@ -316,6 +317,15 @@ function AppShell() {
     void import("@tauri-apps/api/webview")
       .then(({ getCurrentWebview }) =>
         getCurrentWebview().onDragDropEvent((event) => {
+          if (!active) return;
+          if (
+            !settings &&
+            view === "selftest" &&
+            offerPreflightDrop(event.payload)
+          ) {
+            setDropKind(null);
+            return;
+          }
           if (event.payload.type === "enter") {
             const paths = event.payload.paths;
             if (settings || paths.some(isToolDrop)) {

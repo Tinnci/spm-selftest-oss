@@ -633,16 +633,78 @@ async fn export_file_inner<R: Runtime>(
     Ok(Some(path.display().to_string()))
 }
 
+const RELEASE_DIRECTORY_FILE: &str = "release-directory.txt";
+
+fn release_directory_value(raw: &str) -> Option<String> {
+    let value = raw
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .trim_matches(['"', '\''])
+        .trim();
+    if !std::path::Path::new(value).is_absolute()
+        || value.contains(['\r', '\n', '\0'])
+        || value.to_ascii_lowercase().ends_with(".zip")
+    {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+fn read_release_directory(root: &std::path::Path) -> Option<String> {
+    let raw = std::fs::read_to_string(root.join(RELEASE_DIRECTORY_FILE)).ok()?;
+    release_directory_value(&raw)
+}
+
+fn save_release_directory(
+    root: &std::path::Path,
+    path: Option<&str>,
+) -> Result<Option<String>, SelfTestError> {
+    let file = root.join(RELEASE_DIRECTORY_FILE);
+    if let Some(raw) = path {
+        let value = release_directory_value(raw)
+            .ok_or_else(|| SelfTestError::new("invalid_release_directory"))?;
+        self_test::write_atomic(&file, value.as_bytes())?;
+        Ok(Some(value))
+    } else {
+        match std::fs::remove_file(&file) {
+            Ok(()) => Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(SelfTestError::new("io_failed")),
+        }
+    }
+}
+
+#[tauri::command]
+pub fn self_test_release_directory() -> Option<String> {
+    read_release_directory(&self_test::data_dir().ok()?)
+}
+
+#[tauri::command]
+pub fn self_test_set_release_directory(
+    path: Option<String>,
+) -> Result<Option<String>, SelfTestError> {
+    save_release_directory(&self_test::data_dir()?, path.as_deref())
+}
+
 #[tauri::command]
 pub async fn self_test_pick_release<R: Runtime>(
     app: AppHandle<R>,
     directory: bool,
 ) -> Option<String> {
+    let configure = |dialog: tauri_plugin_dialog::FileDialogBuilder<R>| {
+        if let Some(folder) = self_test_release_directory() {
+            dialog.set_directory(folder)
+        } else {
+            dialog
+        }
+    };
     let path = if directory {
-        crate::dialog_util::pick_folder(&app, |dialog| dialog).await
+        crate::dialog_util::pick_folder(&app, configure).await
     } else {
-        crate::dialog_util::pick_file(&app, |dialog| dialog.add_filter("Target files", &["zip"]))
-            .await
+        crate::dialog_util::pick_file(&app, |dialog| {
+            configure(dialog).add_filter("Target files", &["zip"])
+        })
+        .await
     };
     path.map(|p| p.to_string_lossy().into_owned())
 }
@@ -726,4 +788,45 @@ pub async fn self_test_preflight<R: Runtime>(
     })
     .await
     .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
+}
+
+#[cfg(test)]
+mod release_directory_tests {
+    use super::*;
+
+    #[test]
+    fn local_setting_is_optional_persistent_and_clearable() {
+        let root = std::env::temp_dir().join(format!(
+            "spm-release-setting-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(read_release_directory(&root), None);
+        let path = root.join("Demo Release").to_string_lossy().into_owned();
+        let quoted = format!("\u{feff} \"{path}\" \r\n");
+        assert_eq!(
+            save_release_directory(&root, Some(&quoted)).unwrap(),
+            Some(path.clone())
+        );
+        for invalid in [
+            "",
+            "relative",
+            &format!("{path}.ZIP"),
+            &format!("{path}\nsecond"),
+        ] {
+            assert!(save_release_directory(&root, Some(invalid)).is_err());
+        }
+        assert_eq!(read_release_directory(&root), Some(path));
+        save_release_directory(&root, None).unwrap();
+        assert_eq!(read_release_directory(&root), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unc_preference_requires_no_network_probe() {
+        let example = r"\\server.example.invalid\share\Demo";
+        assert_eq!(release_directory_value(example).as_deref(), Some(example));
+    }
 }

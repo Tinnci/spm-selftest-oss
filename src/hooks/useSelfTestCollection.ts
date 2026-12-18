@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AdbDevice,
@@ -7,6 +7,7 @@ import type {
   SelfTestRecord,
   TestType,
 } from "@/api/self_test";
+import { listenForPreflightDrop } from "@/selftest/preflight-drop";
 import { localDate } from "@/selftest/date";
 import { errorText } from "@/selftest/errors";
 import { useSelfTestHost } from "@/selftest/host-context";
@@ -38,10 +39,36 @@ export function useSelfTestCollection({
   const { client, transport } = useSelfTestHost();
   const [open, setOpen] = useState(false);
   const [offline, setOffline] = useState(false);
-  const [path, setPath] = useState("");
+  const [pathOverride, setPath] = useState<string | null>(null);
+  const [defaultDirectory, setDefaultDirectory] = useState<string | null>(null);
+  const [supportsDirectory, setSupportsDirectory] = useState(false);
+  const removedDefault = useRef(false);
+  const [originalPath, setOriginalPath] = useState<string | null>(null);
+  const path = pathOverride ?? defaultDirectory ?? "";
+  useEffect(() => {
+    if (!open || !offline || supportsDirectory || !transport.isDesktop())
+      return;
+    let active = true;
+    const load = async () => {
+      try {
+        const value = await client.releaseDirectory();
+        if (active) {
+          setDefaultDirectory(value ?? null);
+          setSupportsDirectory(true);
+        }
+      } catch {
+        if (active) setSupportsDirectory(false);
+      }
+    };
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [client, transport, open, offline, supportsDirectory]);
   const [targetFile, setTargetFile] = useState("");
   const [targets, setTargets] = useState<string[]>([]);
   const [baselineId, setBaselineId] = useState("");
+  const [dragging, setDragging] = useState(false);
   const [picking, setPicking] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [collectProgress, setCollectProgress] =
@@ -58,13 +85,43 @@ export function useSelfTestCollection({
     otaVersion: "",
     note: "",
   });
+  const previousDraft = useRef<{
+    draft: typeof draft;
+    path: string | null;
+    targets: string[];
+    targetFile: string;
+  } | null>(null);
+  const closeCollection = () => {
+    if (previousDraft.current) {
+      setDraft(previousDraft.current.draft);
+      setPath(previousDraft.current.path);
+      setTargets(previousDraft.current.targets);
+      setTargetFile(previousDraft.current.targetFile);
+      previousDraft.current = null;
+    }
+    if (defaultDirectory || removedDefault.current) {
+      removedDefault.current = false;
+      setPath(null);
+      setTargets([]);
+      setTargetFile("");
+    }
+    setOriginalPath(null);
+    setSupportsDirectory(false);
+    setDefaultDirectory(null);
+    setOpen(false);
+    setOffline(false);
+    setBaselineId("");
+  };
   const adb = useAdbEnv({
     busy: collecting || loadingRecords || paused,
     onError: setError,
     onDeviceConnected,
   });
   const ready = offline
-    ? Boolean(path.trim() && (!targets.length || targetFile))
+    ? Boolean(
+        path.trim().replace(/^["'\s]+|["'\s]+$/g, "") &&
+        (!targets.length || targetFile),
+      )
     : adb.env?.devices.some(
         (device) => device.serial === adb.serial && device.state === "device",
       );
@@ -125,12 +182,29 @@ export function useSelfTestCollection({
     };
   }, [listenForProgress, transport]);
 
-  const changePath = (value: string) => {
+  const changePath = useCallback((value: string) => {
     setPath(value);
     setTargets([]);
     setTargetFile("");
     setError("");
-  };
+  }, []);
+  useEffect(() => {
+    if (!open || !offline) return;
+    const unlisten = listenForPreflightDrop((payload) => {
+      setDragging(payload.type === "enter" && !collecting && !picking);
+      if (payload.type !== "drop" || collecting || picking) return;
+      if (payload.paths.length !== 1) {
+        setError(errorText({ code: "preflight_single_path" }));
+        return;
+      }
+      changePath(payload.paths[0]);
+    });
+    return () => {
+      unlisten();
+      setDragging(false);
+    };
+  }, [open, offline, collecting, picking, changePath]);
+
   const pick = async (directory: boolean) => {
     setPicking(true);
     try {
@@ -175,17 +249,25 @@ export function useSelfTestCollection({
           });
       setDraft((current) => ({ ...current, name: "", note: "" }));
       await onCaptured(record, open);
-      setOpen(false);
-      setOffline(false);
-      setBaselineId("");
+      closeCollection();
     } catch (error) {
       const failure = error as { code?: string; message?: string };
+      if (failure?.code === "invalid_target_file") {
+        setTargets([]);
+        setTargetFile("");
+      }
       if (failure?.code === "multiple_target_files") {
         try {
           const files: unknown = JSON.parse(failure.message ?? "[]");
           if (Array.isArray(files)) {
-            setTargets(files.filter((x) => typeof x === "string"));
-            setTargetFile("");
+            const names = files.filter(
+              (x): x is string => typeof x === "string" && x.length > 0,
+            );
+            if (names.length) {
+              setTargets(names);
+              setTargetFile("");
+              return;
+            }
           }
         } catch {}
       }
@@ -199,11 +281,59 @@ export function useSelfTestCollection({
   return {
     adb,
     offline,
+    dragging,
+    repeatPreflight: (record: SelfTestRecord) => {
+      if (!record.preflight || collecting || picking || blocked || open) return;
+      previousDraft.current = {
+        draft,
+        path: pathOverride,
+        targets,
+        targetFile,
+      };
+      setDraft({
+        name: "",
+        note: "",
+        modelCode: record.model_code,
+        otaVersion: record.ota_version,
+        testType: record.test_type,
+      });
+      setOriginalPath(record.preflight.source_path);
+      changePath(record.preflight.source_path);
+      if (record.preflight.source_kind === "directory") {
+        const previous = record.preflight.deliverables.find(
+          (item) => item.role === "target_files",
+        )?.file_name;
+        if (previous) setTargetFile(previous);
+      }
+      setBaselineId(
+        record.baseline_id === "__auto__" ? "" : record.baseline_id,
+      );
+      setOffline(true);
+      setOpen(true);
+    },
     switchMode: (value: boolean) => {
       setOffline(value);
       setError("");
     },
     path,
+    usingOriginalPath: path === originalPath,
+    defaultDirectory,
+    supportsDirectory,
+    saveDirectory: async (value: string | null) => {
+      if (picking || collecting) return;
+      setPicking(true);
+      setError("");
+      try {
+        const saved = await client.setReleaseDirectory(value);
+        removedDefault.current = saved === null;
+        setDefaultDirectory(saved);
+        setPath(saved ?? path);
+      } catch (e) {
+        setError(errorText(e));
+      } finally {
+        setPicking(false);
+      }
+    },
     changePath,
     pick,
     picking,
@@ -230,12 +360,9 @@ export function useSelfTestCollection({
     open,
     onOpenChange: (next: boolean) => {
       if (!collecting && !picking) {
-        setOpen(next);
         setError("");
-        if (!next) {
-          setOffline(false);
-          setBaselineId("");
-        }
+        if (next) setOpen(true);
+        else closeCollection();
       }
     },
     run,

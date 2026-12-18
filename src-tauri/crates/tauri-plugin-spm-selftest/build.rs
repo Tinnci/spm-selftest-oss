@@ -5,6 +5,8 @@ const COMMANDS: &[&str] = &[
     "self_test_run",
     "self_test_preflight",
     "self_test_pick_release",
+    "self_test_release_directory",
+    "self_test_set_release_directory",
     "self_test_cancel_preflight",
     "self_test_launcher_layout",
     "self_test_overlay_lookup",

@@ -1,5 +1,15 @@
-import { useRef } from "react";
-import { Check, Circle, Play, Plus } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  Circle,
+  ChevronDown,
+  FolderCheck,
+  X,
+  Play,
+  Plus,
+  FileArchive,
+  FolderOpen,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
   SelfTestCollectStep,
@@ -37,6 +47,10 @@ const COLLECT_STEPS: SelfTestCollectStep[] = [
   "evaluate_save",
 ];
 
+function folderName(path: string) {
+  return path.split(/[\\/]/).filter(Boolean).at(-1) ?? "/";
+}
+
 export function CollectionDialog({
   collection,
   records = [],
@@ -49,11 +63,17 @@ export function CollectionDialog({
   const { t } = useTranslation();
   const title = useRef<HTMLHeadingElement>(null);
   const device = useRef<HTMLSelectElement>(null);
+  const releasePath = useRef<HTMLInputElement>(null);
   const {
     adb,
     offline,
+    dragging,
     switchMode,
     path,
+    usingOriginalPath,
+    defaultDirectory,
+    supportsDirectory,
+    saveDirectory,
     changePath,
     pick,
     picking,
@@ -90,6 +110,45 @@ export function CollectionDialog({
     restartAdb,
     waitDevice,
   } = adb;
+  const [more, setMore] = useState(false);
+  const firstTarget = useRef<HTMLInputElement>(null);
+  const waitingForTarget = offline && targets.length > 0 && !targetFile;
+  const hasDetails = [
+    draft.name,
+    draft.modelCode,
+    draft.otaVersion,
+    draft.note,
+  ].some((value) => value.trim());
+  useEffect(() => {
+    if (!open) setMore(false);
+    else if (offline && !collecting && !picking) {
+      if (targets.length) firstTarget.current?.focus();
+      else releasePath.current?.focus();
+    }
+  }, [open, offline, targets.length, collecting, picking]);
+  const location = path
+    .trim()
+    .replace(/^["']+|["']+$/g, "")
+    .trim();
+  const isDefault = Boolean(defaultDirectory && location === defaultDirectory);
+  const zipPath = /\.zip$/i.test(location);
+  const PathIcon = zipPath ? FileArchive : FolderOpen;
+  const canPin =
+    supportsDirectory &&
+    !zipPath &&
+    (isDefault || /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/.test(location));
+  const savedFolder = folderName(defaultDirectory ?? "");
+  const currentFolder = folderName(location);
+  const distinctFolders = savedFolder !== currentFolder;
+  const restoreLabel =
+    distinctFolders && savedFolder.length <= 10
+      ? t("selftest.pf.restoreNamed", { folder: savedFolder })
+      : t("selftest.pf.restoreDefault");
+  const replaceLabel =
+    distinctFolders && currentFolder.length <= 10
+      ? t("selftest.pf.replaceNamed", { folder: currentFolder })
+      : t("selftest.pf.replace");
+  const showPreference = Boolean(defaultDirectory || canPin);
   const deviceHint = (() => {
     if (!env?.adb_found) return "";
     if (!env.devices.length) return t("selftest.connectDevice");
@@ -172,6 +231,18 @@ export function CollectionDialog({
             {headerBadge.label}
           </Badge>
         ) : null}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={collecting || blocked || picking}
+          onClick={() => {
+            switchMode(true);
+            onOpenChange(true);
+          }}
+        >
+          <FolderCheck aria-hidden="true" />
+          {t("selftest.pf.entry")}
+        </Button>
         <DialogTrigger
           render={
             <Button
@@ -193,7 +264,11 @@ export function CollectionDialog({
         className="selftest-collect-dialog"
         showCloseButton={false}
         initialFocus={(type) =>
-          type === "keyboard" ? device.current : title.current
+          offline
+            ? releasePath.current
+            : type === "keyboard"
+              ? device.current
+              : title.current
         }
         finalFocus={finalFocus}
       >
@@ -203,12 +278,14 @@ export function CollectionDialog({
             tabIndex={-1}
             className="workspace-dialog-title"
           >
-            {t("selftest.newCollect")}
+            {t(offline ? "selftest.pf.title" : "selftest.newCollect")}
           </DialogTitle>
         </DialogHeader>
         <div className="selftest-collect-body">
           <fieldset
-            className="selftest-collect-fields"
+            className={
+              offline && collecting ? "hidden" : "selftest-collect-fields"
+            }
             disabled={collecting || picking}
           >
             <div className="flex gap-1 rounded-lg border bg-muted/40 p-1">
@@ -226,21 +303,76 @@ export function CollectionDialog({
               ))}
             </div>
             {offline ? (
-              <div className="grid gap-2">
-                <Field label={t("selftest.pf.path")}>
+              <div
+                className={`grid min-w-0 gap-2 rounded-lg border border-dashed p-3 ${dragging ? "border-primary bg-primary/10 ring-2 ring-primary/30" : "bg-muted/20"}`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    className="selftest-field-label"
+                    htmlFor="preflight-path"
+                  >
+                    {t("selftest.pf.path")}
+                  </label>
+                  {usingOriginalPath && (
+                    <Badge variant="secondary">
+                      {t("selftest.pf.original")}
+                    </Badge>
+                  )}
+                </div>
+                <div className="relative min-w-0">
+                  <PathIcon
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                  />
                   <Input
-                    aria-label={t("selftest.pf.path")}
+                    id="preflight-path"
+                    ref={releasePath}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        !event.nativeEvent.isComposing &&
+                        !event.ctrlKey &&
+                        !event.metaKey
+                      ) {
+                        event.preventDefault();
+                        if (waitingForTarget) firstTarget.current?.focus();
+                        else void run();
+                      }
+                    }}
+                    spellCheck={false}
+                    className="bg-background px-8 font-mono text-xs"
+                    aria-describedby={
+                      showPreference
+                        ? "preflight-scope preflight-preference"
+                        : "preflight-scope"
+                    }
                     value={path}
                     onChange={(e) => changePath(e.target.value)}
                     placeholder={t("selftest.pf.placeholder")}
                   />
-                </Field>
-                <div className="flex flex-wrap gap-2">
+                  {path && (
+                    <Button
+                      className="absolute right-1 top-1/2 -translate-y-1/2"
+                      aria-label={t("selftest.pf.clear")}
+                      title={t("selftest.pf.clear")}
+                      size="icon-xs"
+                      variant="ghost"
+                      onClick={() => {
+                        changePath("");
+                        releasePath.current?.focus();
+                      }}
+                    >
+                      <X aria-hidden="true" />
+                    </Button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1 sm:gap-2 max-sm:[&>button]:px-1.5">
                   <Button
                     size="sm"
                     variant="outline"
                     onClick={() => void pick(true)}
                   >
+                    <FolderOpen aria-hidden="true" />
                     {t("selftest.pf.folder")}
                   </Button>
                   <Button
@@ -248,24 +380,114 @@ export function CollectionDialog({
                     variant="outline"
                     onClick={() => void pick(false)}
                   >
+                    <FileArchive aria-hidden="true" />
                     {t("selftest.pf.file")}
                   </Button>
                 </div>
-                {targets.length > 0 ? (
-                  <Field label="Target files">
-                    <select
-                      className="cal-model-select"
-                      aria-label="Target files"
-                      value={targetFile}
-                      onChange={(e) => setTargetFile(e.target.value)}
+                <p
+                  id="preflight-scope"
+                  className="text-xs leading-5 text-muted-foreground"
+                  aria-live="polite"
+                >
+                  {t(
+                    dragging
+                      ? "selftest.pf.dropHere"
+                      : zipPath
+                        ? "selftest.pf.single"
+                        : !location
+                          ? "selftest.pf.chooseScope"
+                          : "selftest.pf.directoryHint",
+                  )}
+                </p>
+                {showPreference && (
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 border-t pt-2">
+                    <p
+                      id="preflight-preference"
+                      role="status"
+                      className="min-w-0 flex-[1_1_13rem] text-xs leading-5 [overflow-wrap:anywhere]"
                     >
-                      <option value="">—</option>
-                      {targets.map((name) => (
-                        <option key={name}>{name}</option>
+                      {defaultDirectory
+                        ? t("selftest.pf.saved", { folder: savedFolder })
+                        : t("selftest.pf.pinHint")}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {defaultDirectory && !isDefault && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            changePath(defaultDirectory);
+                            releasePath.current?.focus();
+                          }}
+                        >
+                          {restoreLabel}
+                        </Button>
+                      )}
+                      {canPin && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-primary"
+                          onClick={() =>
+                            void saveDirectory(isDefault ? null : path)
+                          }
+                        >
+                          {isDefault
+                            ? t("selftest.pf.unpin")
+                            : defaultDirectory
+                              ? replaceLabel
+                              : t("selftest.pf.pin")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {targets.length > 0 ? (
+                  <fieldset className="min-w-0">
+                    <legend className="mb-1 font-medium text-sm">
+                      {t("selftest.pf.chooseTarget", { total: targets.length })}
+                    </legend>
+                    <div className="grid max-h-44 gap-1 overflow-y-auto p-1">
+                      {targets.map((name, i) => (
+                        <label
+                          key={name}
+                          className="flex cursor-pointer items-center gap-2 rounded-md border bg-background px-2 py-2 font-mono text-xs hover:border-primary/50 has-checked:border-primary has-checked:bg-primary/10 focus-within:ring-2 focus-within:ring-ring"
+                        >
+                          <input
+                            type="radio"
+                            name="preflight-target"
+                            ref={i === 0 ? firstTarget : undefined}
+                            value={name}
+                            checked={targetFile === name}
+                            onChange={() => setTargetFile(name)}
+                            className="shrink-0 accent-primary"
+                          />
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            {name}
+                          </span>
+                        </label>
                       ))}
-                    </select>
-                  </Field>
+                    </div>
+                  </fieldset>
+                ) : targetFile ? (
+                  <div className="flex items-center gap-2 rounded-md border bg-background p-2 text-xs">
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                      {t("selftest.pf.reuse", { file: targetFile })}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => setTargetFile("")}
+                    >
+                      {t("selftest.pf.rescan")}
+                    </Button>
+                  </div>
                 ) : null}
+                {error && (
+                  <p role="alert" className="cal-region-error">
+                    {error}
+                  </p>
+                )}
               </div>
             ) : (
               <DeviceBar
@@ -350,7 +572,37 @@ export function CollectionDialog({
                 </select>
               </Field>
             </div>
-            <div className="selftest-collector selftest-collector-secondary">
+            {offline && (
+              <button
+                type="button"
+                className="flex items-center gap-2 rounded-md px-2 py-2 text-left text-sm"
+                aria-expanded={more}
+                aria-controls="preflight-details"
+                onClick={() => setMore(!more)}
+              >
+                <ChevronDown
+                  size={15}
+                  className={more ? "rotate-180" : ""}
+                  aria-hidden="true"
+                />
+                {t("selftest.pf.details")}
+                {hasDetails && !more && (
+                  <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">
+                    {[draft.modelCode, draft.otaVersion, draft.name, draft.note]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                )}
+              </button>
+            )}
+            <div
+              id="preflight-details"
+              className={
+                offline && !more
+                  ? "hidden"
+                  : "selftest-collector selftest-collector-secondary"
+              }
+            >
               <Field className="selftest-field-name" label={t("selftest.name")}>
                 <Input
                   value={draft.name}
@@ -427,6 +679,14 @@ export function CollectionDialog({
               <AdbEnableGuide mode="enable" collapsible />
             ) : null}
           </fieldset>
+          {offline && collecting && (
+            <p
+              className="truncate font-mono text-xs text-muted-foreground"
+              title={path}
+            >
+              {targetFile || path}
+            </p>
+          )}
           {collecting ? (
             <div
               className="selftest-collect-progress grid gap-2 rounded-lg border bg-muted/25 p-3"
@@ -512,7 +772,7 @@ export function CollectionDialog({
             </div>
           ) : null}
 
-          {error ? (
+          {error && !offline ? (
             <p role="alert" className="cal-region-error">
               {error}
             </p>
@@ -538,9 +798,13 @@ export function CollectionDialog({
             {collecting ? <Spinner /> : <Play aria-hidden="true" />}
             {t(
               collecting
-                ? "selftest.running"
+                ? offline
+                  ? "selftest.pf.running"
+                  : "selftest.running"
                 : offline
-                  ? "selftest.pf.run"
+                  ? waitingForTarget
+                    ? "selftest.pf.selectFirst"
+                    : "selftest.pf.run"
                   : "selftest.run",
             )}
           </Button>

@@ -651,7 +651,7 @@ mod tests {
         let imported = self_test_import_cts_device_info(
             zip_path.to_string_lossy().into_owned(),
             None,
-            Some("E6765GDL".into()),
+            Some("DEMO-A1".into()),
             None,
         )
         .unwrap();
@@ -734,7 +734,7 @@ mod tests {
         let imported = self_test_import_cts_device_info(
             cts_dir.to_string_lossy().into_owned(),
             None,
-            Some("E6765GDL".into()),
+            Some("DEMO-A1".into()),
             None,
         )
         .unwrap();

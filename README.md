@@ -100,6 +100,10 @@ Records and flash history are stored independently from Maon:
 | **Linux** | `$XDG_DATA_HOME/SPM-SelfTest` or `~/.local/share/SPM-SelfTest` |
 
 - Override the storage directory for isolated runs or CI with `SPM_SELFTEST_HOME`.
+- In **Check release**, choose a folder and select **Remember folder**. The app stores the absolute path in `release-directory.txt` under this data directory and reads it at runtime. Windows accepts UNC paths such as `\\server.example.invalid\share\Demo`. On Linux, select the mounted folder.
+- A new check opens with the saved folder. Picking a different folder or ZIP affects the current check. Select **Use saved folder now** to switch back or **Save current folder instead** to save the new folder. **Stop autofill** keeps the current input and clears the preference for future checks.
+- **Run again** starts with the original record’s path and target selection.
+- Backup archives exclude the preference file. Saved preflight records, exported reports and copied issue lists may contain source paths. Review them before sharing.
 - Layout: `index.json`, `records/<id>.json`, content-addressed `blobs/`, `reviews/`, and `flash-history.json`.
 - On first launch when the directory is empty, existing records from Maon (`Tinnci/self-tests`) are imported once automatically.
 
