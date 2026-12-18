@@ -1373,6 +1373,12 @@ pub fn self_test_update_meta(
     }
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
+    } else if !rec.baseline_id.trim().is_empty()
+        && rec.baseline_id.trim() != "__none__"
+        && let Ok(base) = load_record_for_analysis(rec.baseline_id.trim())
+        && diff::records_conflict(&rec, &base)
+    {
+        rec.baseline_id.clear();
     }
     if let Some(mode) = evaluation_mode {
         rec.evaluation_mode = normalize_evaluation_mode(&mode);
@@ -1445,6 +1451,12 @@ pub fn self_test_set_compliance_baseline(
                 ));
             }
             let mut target_rec = record_with_checks(load_record_raw(target)?);
+            if diff::records_conflict(&rec, &target_rec) {
+                return Err(SelfTestError::with_message(
+                    "invalid_baseline",
+                    "Baseline record conflicts with this record's model, project, or hardware.",
+                ));
+            }
             if !target_rec.locked_baseline {
                 target_rec.locked_baseline = true;
                 save_record_internal(&target_rec)?;
@@ -1467,6 +1479,12 @@ pub fn self_test_recheck(
     guard_unlocked(&rec)?;
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
+    } else if !rec.baseline_id.trim().is_empty()
+        && rec.baseline_id.trim() != "__none__"
+        && let Ok(base) = load_record_for_analysis(rec.baseline_id.trim())
+        && diff::records_conflict(&rec, &base)
+    {
+        rec.baseline_id.clear();
     }
     let mut index = read_index()?;
     recompute_checks(&mut rec, &index);
@@ -1483,6 +1501,12 @@ pub fn self_test_preview_recheck(
     normalize_record(&mut rec);
     if let Some(baseline) = baseline_id {
         rec.baseline_id = baseline.trim().to_owned();
+    } else if !rec.baseline_id.trim().is_empty()
+        && rec.baseline_id.trim() != "__none__"
+        && let Ok(base) = load_record_for_analysis(rec.baseline_id.trim())
+        && diff::records_conflict(&rec, &base)
+    {
+        rec.baseline_id.clear();
     }
     let index = read_index()?;
     recompute_checks(&mut rec, &index);

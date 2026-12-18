@@ -147,8 +147,8 @@ export function resolveMapping(
   history: ModelIdentity[],
 ) {
   const exact = mappingKey(prefix, identity);
-  if (!exact) return { key: "", code: null };
-  const fallback = { key: exact, code: readMapping(exact) };
+  if (!exact) return { key: "", writeKey: "", code: null };
+  const fallback = { key: exact, writeKey: exact, code: readMapping(exact) };
   const chip = codeKey(identity.soc_model);
   const { chips } = identityContext(identity, history);
   const variants = new Map<string, string>();
@@ -178,10 +178,12 @@ export function resolveMapping(
     return fallback;
   }
   if (chips.size > 1)
-    return chip ? fallback : { key: exact, code: null, ambiguous: true };
+    return chip
+      ? { ...fallback, writeKey: exact }
+      : { key: "", writeKey: "", code: null, ambiguous: true };
   const variant =
     variants.get(chip) || variants.get([...chips][0]) || variants.get("");
-  if (!variant) return fallback;
+  if (!variant) return { ...fallback, writeKey: exact };
   const code = readMapping(variant);
   if (
     !chip &&
@@ -189,8 +191,8 @@ export function resolveMapping(
       (k) => codeKey(readMapping(k) ?? "") !== codeKey(code ?? ""),
     )
   )
-    return { key: exact, code: null, ambiguous: true };
-  return { key: variant, code };
+    return { key: "", writeKey: "", code: null, ambiguous: true };
+  return { key: variant, writeKey: chip ? exact : variant, code };
 }
 
 function pathComponents(raw: string) {
@@ -205,7 +207,12 @@ function pathComponents(raw: string) {
   const names: string[] = [];
   for (const part of parts) {
     if (part === "..") names.pop();
-    else if (part !== ".") names.push(codeKey(part));
+    else if (part !== ".") {
+      names.push(codeKey(part));
+      if (/\.zip$/i.test(part)) {
+        names.push(codeKey(part.replace(/\.zip$/i, "")));
+      }
+    }
   }
   return new Set(names);
 }
@@ -238,7 +245,6 @@ export function suggestProject(
     }
     if (
       remembered &&
-      (!codes.size || codes.has(codeKey(remembered))) &&
       !matches.some(
         (r) =>
           codeKey(r.model_code) === codeKey(remembered) &&

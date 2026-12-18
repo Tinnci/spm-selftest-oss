@@ -226,12 +226,34 @@ it("checks hardware conflicts on missing model (#5), matches deep paths (#8), ig
   expect(
     suggestProject({}, [a], "D:/PROJECT-A/OTA/V12/release.zip", null)?.code,
   ).toBe("PROJECT-A");
+  expect(suggestProject({}, [a], "D:/releases/PROJECT-A.zip", null)?.code).toBe(
+    "PROJECT-A",
+  );
+  expect(
+    suggestProject(
+      { model: "Demo Phone", device: "demo_a", soc_model: "chip-a" },
+      [a],
+      "",
+      "NEW-CODE",
+    ),
+  ).toEqual({ code: "NEW-CODE", source: "local" });
   expect(
     suggestProject({}, [a], "\\\\PROJECT-A\\share\\other\\release.zip", null),
   ).toBeNull();
 
   const variant = { ...a, id: "v", model: "demo_phone", model_code: "" };
-  const { result } = renderHook(() => useRecordBrowser([a, variant]));
+  const sameNameUnlabelled = { ...a, id: "k1", model: "K10", model_code: "" };
+  const sameNameProject = { ...a, id: "k2", model: "K10", model_code: "K10" };
+  const sameNameOther = { ...a, id: "k3", model: "K10", model_code: "OTHER" };
+  const { result } = renderHook(() =>
+    useRecordBrowser([
+      a,
+      variant,
+      sameNameUnlabelled,
+      sameNameProject,
+      sameNameOther,
+    ]),
+  );
   expect(
     result.current.availableModels.filter((m) => /demo/i.test(m)),
   ).toHaveLength(1);
@@ -239,4 +261,9 @@ it("checks hardware conflicts on missing model (#5), matches deep paths (#8), ig
   expect(result.current.filteredRecords).toHaveLength(2);
   act(() => result.current.setModelFilter("PROJECT-A"));
   expect(result.current.filteredRecords).toEqual([a]);
+  act(() => result.current.setModelFilter("K10"));
+  expect(result.current.filteredRecords.map((r) => r.id).sort()).toEqual([
+    "k1",
+    "k2",
+  ]);
 });

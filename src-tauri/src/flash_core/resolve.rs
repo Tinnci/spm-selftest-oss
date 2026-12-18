@@ -716,6 +716,7 @@ fn inspect_single_file(
     path: &Path,
     desktop_dir: Option<&Path>,
 ) -> Result<SingleFileDetails, String> {
+    crate::flash_core::archive::ensure_not_dlp_encrypted(path)?;
     let file_name = path
         .file_name()
         .and_then(|value| value.to_str())

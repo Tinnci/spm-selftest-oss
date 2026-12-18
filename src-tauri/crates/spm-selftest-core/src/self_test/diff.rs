@@ -77,6 +77,22 @@ struct IdentityContext {
     projects: BTreeSet<String>,
 }
 
+fn eligible_summary_candidate(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
+    if item.id == record.id || item.is_preflight != record.preflight.is_some() {
+        return false;
+    }
+    if record.preflight.as_ref().is_some_and(|p| !p.metadata_ready) {
+        return false;
+    }
+    if item.is_preflight
+        && non_empty_value(Some(&item.build)).is_none()
+        && non_empty_value(Some(&item.fingerprint)).is_none()
+    {
+        return false;
+    }
+    true
+}
+
 fn build_identity_context(record: &SelfTestRecord, index: &[SelfTestSummary]) -> IdentityContext {
     let rec_model = record_model_key(record);
     let rec_device = record_device_key(record);
@@ -86,7 +102,7 @@ fn build_identity_context(record: &SelfTestRecord, index: &[SelfTestSummary]) ->
 
     if let Some(rm) = rec_model.as_deref() {
         for item in index {
-            if item.id == record.id || item.is_preflight != record.preflight.is_some() {
+            if !eligible_summary_candidate(record, item) {
                 continue;
             }
             if summary_model_key(item).as_deref() != Some(rm) {
@@ -122,14 +138,7 @@ fn match_grade(
     item: &SelfTestSummary,
     context: Option<&IdentityContext>,
 ) -> MatchGrade {
-    if item.id == record.id || item.is_preflight != record.preflight.is_some() {
-        return MatchGrade::Conflict;
-    }
-    if item.is_preflight
-        && (record.preflight.as_ref().is_some_and(|p| !p.metadata_ready)
-            || (non_empty_value(Some(&item.build)).is_none()
-                && non_empty_value(Some(&item.fingerprint)).is_none()))
-    {
+    if !eligible_summary_candidate(record, item) {
         return MatchGrade::Conflict;
     }
     let rec_model = record_model_key(record);
@@ -173,23 +182,42 @@ fn match_grade(
     }
 }
 
-fn records_conflict(record: &SelfTestRecord, baseline: &SelfTestRecord) -> bool {
+pub(super) fn records_conflict(record: &SelfTestRecord, baseline: &SelfTestRecord) -> bool {
     if baseline.id == record.id || baseline.preflight.is_some() != record.preflight.is_some() {
         return true;
     }
-    opt_conflict(
-        record_model_key(record).as_deref(),
-        record_model_key(baseline).as_deref(),
-    ) || opt_conflict(
-        record_device_key(record).as_deref(),
-        record_device_key(baseline).as_deref(),
-    ) || opt_conflict(
-        record_soc_key(record).as_deref(),
-        record_soc_key(baseline).as_deref(),
-    ) || opt_conflict(
-        code_key(Some(&record.model_code)).as_deref(),
-        code_key(Some(&baseline.model_code)).as_deref(),
-    )
+    if record.preflight.as_ref().is_some_and(|p| !p.metadata_ready)
+        || baseline
+            .preflight
+            .as_ref()
+            .is_some_and(|p| !p.metadata_ready)
+    {
+        return true;
+    }
+    if baseline.preflight.is_some()
+        && non_empty_value(baseline.fields.get("build").map(String::as_str)).is_none()
+        && non_empty_value(baseline.fields.get("fingerprint").map(String::as_str)).is_none()
+    {
+        return true;
+    }
+    let rec_model = record_model_key(record);
+    let base_model = record_model_key(baseline);
+    if rec_model.is_none() || base_model.is_none() {
+        return true;
+    }
+    opt_conflict(rec_model.as_deref(), base_model.as_deref())
+        || opt_conflict(
+            record_device_key(record).as_deref(),
+            record_device_key(baseline).as_deref(),
+        )
+        || opt_conflict(
+            record_soc_key(record).as_deref(),
+            record_soc_key(baseline).as_deref(),
+        )
+        || opt_conflict(
+            code_key(Some(&record.model_code)).as_deref(),
+            code_key(Some(&baseline.model_code)).as_deref(),
+        )
 }
 
 pub fn select_auto_baseline_id<'a>(
@@ -263,9 +291,8 @@ pub fn baseline_for(record: &SelfTestRecord, index: &[SelfTestSummary]) -> Optio
     }
     if !explicit.is_empty()
         && let Ok(base) = load_record_for_analysis(explicit)
-        && !records_conflict(record, &base)
     {
-        return Some(base);
+        return (!records_conflict(record, &base)).then_some(base);
     }
     let candidate_id = select_auto_baseline_id(record, index)?;
     load_record_for_analysis(candidate_id).ok()
@@ -280,10 +307,8 @@ pub fn baseline_for_review(
         if id == "__none__" {
             return None;
         }
-        if let Ok(base) = load_record_for_analysis(id)
-            && !records_conflict(record, &base)
-        {
-            return Some(base);
+        if let Ok(base) = load_record_for_analysis(id) {
+            return (!records_conflict(record, &base)).then_some(base);
         }
         return baseline_for(record, index);
     }

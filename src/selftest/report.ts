@@ -297,16 +297,25 @@ export function findBaseOsPromotionCandidate(
   if (!target || !all.length) return null;
   const baseOs = targetBaseOs(target);
   if (!baseOs) return null;
-  const matches = all
+  const identity = targetIdentity(target);
+  const eligible = all.filter((record) =>
+    eligibleBaselineCandidate(target, record),
+  );
+  if (!eligible.length) return null;
+  const context = identityContext(identity, eligible);
+  const matches = eligible
+    .map((record) => ({
+      record,
+      rank: gradeRank[matchGrade(identity, record, context)],
+    }))
     .filter(
-      (record) =>
-        isSameModelRecord(target, record) &&
-        cleanValue(record.fingerprint) === baseOs,
+      (entry) =>
+        entry.rank > 0 && cleanValue(entry.record.fingerprint) === baseOs,
     )
-    .sort(rankBaseOsSummary);
+    .sort(rankBaseOsCandidate);
   if (!matches.length) return null;
-  if (matches.some((record) => record.locked_baseline)) return null;
-  const candidate = matches[0];
+  if (matches.some((entry) => entry.record.locked_baseline)) return null;
+  const candidate = matches[0].record;
   if (dismissedIds?.has(candidate.id)) return null;
   return candidate;
 }
@@ -318,15 +327,24 @@ export function collectBaseOsReferencedIds(
   for (const record of all) {
     const baseOs = cleanValue(record.base_os);
     if (!baseOs) continue;
-    const matches = all
+    const identity = targetIdentity(record);
+    const eligible = all.filter((candidate) =>
+      eligibleBaselineCandidate(record, candidate),
+    );
+    if (!eligible.length) continue;
+    const context = identityContext(identity, eligible);
+    const matches = eligible
+      .map((candidate) => ({
+        record: candidate,
+        rank: gradeRank[matchGrade(identity, candidate, context)],
+      }))
       .filter(
-        (candidate) =>
-          isSameModelRecord(record, candidate) &&
-          cleanValue(candidate.fingerprint) === baseOs,
+        (entry) =>
+          entry.rank > 0 && cleanValue(entry.record.fingerprint) === baseOs,
       )
-      .sort(rankBaseOsSummary);
+      .sort(rankBaseOsCandidate);
     if (matches.length > 0) {
-      referenced.add(matches[0].id);
+      referenced.add(matches[0].record.id);
     }
   }
   return referenced;

@@ -100,7 +100,8 @@ export function useRecordBrowser(
           const recProject = codeKey(record.model_code);
           const recModel = modelKey(record.model);
           const matched = filterMatchesProject
-            ? recProject === filterCodeKey
+            ? recProject === filterCodeKey ||
+              (!recProject && recModel === filterModelKey)
             : recModel === filterModelKey || recProject === filterCodeKey;
           if (!matched) return false;
         }

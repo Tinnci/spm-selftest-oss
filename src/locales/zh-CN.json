@@ -1191,7 +1191,7 @@
   "flash.verifyingDownloaded": "正在校验本机副本…",
   "flash.phase.checkingSource": "正在检查远程源文件…",
   "flash.phase.finalizing": "正在写入缓存文件…",
-  "flash.phase.dlpEncrypting": "检测到终端加密（TDP/TSD）正在处理该固件包，耗时可能较长，可取消并改用明文发布源…",
+  "flash.phase.dlpEncrypting": "检测到终端加密（DLP/TSD）正在处理该固件包，耗时可能较长，可取消并改用明文发布源…",
   "flash.phase.savingCache": "正在写入固件缓存…",
   "flash.phase.cacheHit": "正在复用已缓存固件…",
   "flash.phase.inspecting": "正在解析本机固件…",

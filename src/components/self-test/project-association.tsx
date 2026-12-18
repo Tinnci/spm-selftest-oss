@@ -27,9 +27,10 @@ export function ProjectAssociation(props: AssociationProps) {
   );
   return (
     <AssociationControls
-      key={`${resolved.key}:${resolved.code ?? ""}`}
+      key={`${resolved.key}:${resolved.writeKey}:${resolved.code ?? ""}`}
       {...props}
       storageKey={resolved.key}
+      writeKey={resolved.writeKey}
       initialSaved={resolved.code}
     />
   );
@@ -43,8 +44,13 @@ function AssociationControls({
   onSelect,
   manage = false,
   storageKey,
+  writeKey,
   initialSaved,
-}: AssociationProps & { storageKey: string; initialSaved: string | null }) {
+}: AssociationProps & {
+  storageKey: string;
+  writeKey: string;
+  initialSaved: string | null;
+}) {
   const { t } = useTranslation();
   const [saved, setSaved] = useState<string | null>(initialSaved);
   const [failed, setFailed] = useState(false);
@@ -54,14 +60,23 @@ function AssociationControls({
     : null;
   const canRemember =
     manage &&
-    storageKey &&
+    writeKey &&
     project &&
     project !== saved &&
     project === value.trim();
   const update = (code: string | null) => {
     try {
-      if (code) localStorage.setItem(storageKey, code);
-      else localStorage.removeItem(storageKey);
+      if (code) {
+        if (storageKey && storageKey !== writeKey) {
+          localStorage.removeItem(storageKey);
+        }
+        localStorage.setItem(writeKey, code);
+      } else {
+        if (storageKey) localStorage.removeItem(storageKey);
+        if (writeKey && writeKey !== storageKey) {
+          localStorage.removeItem(writeKey);
+        }
+      }
       setSaved(code);
       setFailed(false);
     } catch {

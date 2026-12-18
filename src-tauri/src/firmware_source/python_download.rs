@@ -783,8 +783,14 @@ pub async fn download_firmware(
         if target.exists() {
             return Err("A file with this name already exists in the download folder.".into());
         }
-        match copy(python, source, target, progress).await {
-            Ok(result) => Ok(Some(result)),
+        match copy(python, source, target.clone(), progress).await {
+            Ok(result) => {
+                if let Err(err) = verify_landed_payload(&target, result.bytes) {
+                    let _ = fs::remove_file(&target);
+                    return Err(err);
+                }
+                Ok(Some(result))
+            }
             Err(err) if err == DOWNLOAD_CANCELLED => Ok(None),
             Err(err) => Err(err),
         }
@@ -890,13 +896,16 @@ struct RemoteStat {
 }
 
 #[cfg(windows)]
+type DlpStallWatch<'a> = (&'a Path, Box<dyn FnMut() + Send>);
+
+#[cfg(windows)]
 async fn run_python_helper_stream<F>(
     python: PathBuf,
     extra_args: &[std::ffi::OsString],
     spawn_error_label: &str,
     stdout_error_label: &str,
     staging_cleanup_dir: Option<&Path>,
-    mut on_dlp_stall: Option<(&Path, Box<dyn FnMut() + Send>)>,
+    mut on_dlp_stall: Option<DlpStallWatch<'_>>,
     mut on_line: F,
 ) -> Result<(), String>
 where
@@ -942,15 +951,14 @@ where
                 return Err(DOWNLOAD_CANCELLED.into());
             }
             _ = tokio::time::sleep(std::time::Duration::from_secs(15)), if !dlp_notified && on_dlp_stall.is_some() => {
-                if let Some((watch_target, notify)) = on_dlp_stall.as_mut() {
-                    if spm_selftest::flash_core::archive::has_tsd_sidecar(watch_target)
+                if let Some((watch_target, notify)) = on_dlp_stall.as_mut()
+                    && (spm_selftest::flash_core::archive::has_tsd_sidecar(watch_target)
                         || spm_selftest::flash_core::archive::has_tsd_encryption_header(
                             watch_target,
-                        )
-                    {
-                        dlp_notified = true;
-                        notify();
-                    }
+                        ))
+                {
+                    dlp_notified = true;
+                    notify();
                 }
                 continue;
             }
