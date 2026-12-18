@@ -869,8 +869,75 @@ pub fn upgrade_summaries(items: &mut [SelfTestSummary]) -> bool {
     dirty
 }
 
+fn read_index_unlocked(root: &Path) -> Result<Vec<SelfTestSummary>, SelfTestError> {
+    let idx = root.join("index.json");
+    if idx.exists() {
+        let bytes = std::fs::read(&idx).map_err(|_| SelfTestError::new("io_failed"))?;
+        let mut items = serde_json::from_slice::<Vec<SelfTestSummary>>(&bytes)
+            .map_err(|_| SelfTestError::new("io_failed"))?;
+        for item in &mut items {
+            normalize_summary(item);
+        }
+        let dirty = upgrade_summaries(&mut items);
+        items.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+        if dirty {
+            let json = serde_json::to_vec(&items).map_err(|_| SelfTestError::new("io_failed"))?;
+            write_atomic(&idx, &json)?;
+        }
+        return Ok(items);
+    }
+
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if path.file_name().and_then(|s| s.to_str()) == Some("index.json") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Ok(rec) = serde_json::from_slice::<SelfTestRecord>(&bytes)
+            {
+                let _ = save_record_unlocked(&rec);
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    let records_root = root.join("records");
+    let blobs_root = root.join("blobs");
+    let mut items = Vec::new();
+    if records_root.is_dir()
+        && let Ok(entries) = std::fs::read_dir(&records_root)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&path)
+                && let Ok(stored) = serde_json::from_slice::<StoredSelfTestRecord>(&bytes)
+            {
+                let mut rec = stored.into_record(&blobs_root);
+                normalize_record(&mut rec);
+                items.push(summary_of(&rec));
+            }
+        }
+    }
+    for item in &mut items {
+        normalize_summary(item);
+    }
+    upgrade_summaries(&mut items);
+    items.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+    let json = serde_json::to_vec(&items).map_err(|_| SelfTestError::new("io_failed"))?;
+    write_atomic(&idx, &json)?;
+    Ok(items)
+}
+
 pub fn read_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
-    let idx = index_path()?;
+    let root = data_dir()?;
+    let idx = root.join("index.json");
     if idx.exists() {
         let bytes = std::fs::read(&idx).map_err(|_| SelfTestError::new("io_failed"))?;
         let mut items = serde_json::from_slice::<Vec<SelfTestSummary>>(&bytes)
@@ -885,34 +952,22 @@ pub fn read_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
         }
         return Ok(items);
     }
+    with_index_lock(&root, || read_index_unlocked(&root))
+}
 
+pub fn mutate_index<F>(mutate: F) -> Result<Vec<SelfTestSummary>, SelfTestError>
+where
+    F: FnOnce(&mut Vec<SelfTestSummary>),
+{
     let root = data_dir()?;
-    let mut items = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&root) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            if path.file_name().and_then(|s| s.to_str()) == Some("index.json") {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(&path)
-                && let Ok(rec) = serde_json::from_slice::<SelfTestRecord>(&bytes)
-            {
-                items.push(summary_of(&rec));
-                let _ = save_record_internal(&rec);
-                let _ = std::fs::remove_file(&path);
-            }
-        }
-    }
-    for item in &mut items {
-        normalize_summary(item);
-    }
-    upgrade_summaries(&mut items);
-    items.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
-    write_index(&items)?;
-    Ok(items)
+    with_index_lock(&root, || {
+        let mut items = read_index_unlocked(&root)?;
+        mutate(&mut items);
+        items.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+        let json = serde_json::to_vec(&items).map_err(|_| SelfTestError::new("io_failed"))?;
+        write_atomic(&root.join("index.json"), &json)?;
+        Ok(items)
+    })
 }
 
 pub fn write_index(items: &[SelfTestSummary]) -> Result<(), SelfTestError> {
@@ -922,7 +977,7 @@ pub fn write_index(items: &[SelfTestSummary]) -> Result<(), SelfTestError> {
     with_index_lock(&root, || write_atomic(&idx, &json))
 }
 
-pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
+fn save_record_unlocked(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
     let packages_hash = Some(write_blob(&rec.packages)?);
     let features_hash = Some(write_blob(&rec.features)?);
     let hardware_hash = match &rec.hardware {
@@ -968,6 +1023,11 @@ pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
     let path = records_dir()?.join(format!("{}.json", rec.id));
     let json = serde_json::to_vec(&stored).map_err(|_| SelfTestError::new("io_failed"))?;
     write_atomic(&path, &json)
+}
+
+pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
+    let root = data_dir()?;
+    with_index_lock(&root, || save_record_unlocked(rec))
 }
 
 #[cfg(test)]

@@ -364,6 +364,8 @@ function AppShell() {
                   );
                 })
                 .catch(() => {
+                  if (flashingBusy) return;
+                  setDirectFlashAutoStart(false);
                   setDirectFlashPath(first);
                   setDirectFlashSeq((n) => n + 1);
                 });
@@ -371,6 +373,8 @@ function AppShell() {
             }
             const firmwarePath = paths.find(isFirmwareDrop);
             if (firmwarePath) {
+              if (flashingBusy) return;
+              setDirectFlashAutoStart(false);
               setDirectFlashPath(firmwarePath);
               setDirectFlashSeq((n) => n + 1);
               setView("flash");
@@ -383,6 +387,8 @@ function AppShell() {
                   () => undefined,
                 );
                 if (route && route.action !== "local") {
+                  if (flashingBusy) return;
+                  setDirectFlashAutoStart(false);
                   setDirectFlashPath(zipPath);
                   setDirectFlashSeq((n) => n + 1);
                   setView("flash");
@@ -390,6 +396,8 @@ function AppShell() {
                 }
                 try {
                   await resolveFirmwareVersion(zipPath);
+                  if (flashingBusy) return;
+                  setDirectFlashAutoStart(false);
                   setDirectFlashPath(zipPath);
                   setDirectFlashSeq((n) => n + 1);
                   setView("flash");
@@ -415,6 +423,7 @@ function AppShell() {
     handleToolDrop,
     view,
     directFlashMissingTool,
+    flashingBusy,
     settings,
     toast,
   ]);
@@ -463,6 +472,7 @@ function AppShell() {
           aria-label={t("app.name")}
           onClick={() => {
             setSettings(false);
+            setDirectFlashAutoStart(false);
             setView("selftest");
           }}
         >
@@ -528,11 +538,12 @@ function AppShell() {
                   size="icon-sm"
                   aria-label={t("nav.guide")}
                   aria-pressed={view === "guide"}
-                  onClick={() =>
+                  onClick={() => {
+                    setDirectFlashAutoStart(false);
                     setView((current) =>
                       current === "guide" ? "selftest" : "guide",
-                    )
-                  }
+                    );
+                  }}
                 >
                   <BookOpen aria-hidden="true" />
                 </Button>
@@ -681,6 +692,7 @@ function AppShell() {
               });
             }}
             onCaptureDevice={(serial, note) => {
+              setDirectFlashAutoStart(false);
               setDirectFlashPath(undefined);
               setView("selftest");
               setPendingCapture({ serial, note, id: Date.now() });

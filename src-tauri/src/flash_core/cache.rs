@@ -584,6 +584,47 @@ pub fn save_index_to(root: &Path, entries: &[CacheEntry]) -> Result<(), String> 
     self_test::write_atomic(&path, &json).map_err(|error| error.message.unwrap_or(error.code))
 }
 
+fn partial_owner_pid(name: &str) -> Option<u32> {
+    let rest = name.split_once(".partial-")?.1;
+    let pid_str = rest.split('-').next()?;
+    pid_str.parse::<u32>().ok()
+}
+
+fn is_other_process_alive(pid: u32) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(windows)]
+    {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut core::ffi::c_void, code: *mut u32) -> i32;
+            fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+        }
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code = 0_u32;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 pub fn sweep_stale_entries_in(root: &Path) -> usize {
     let dir = entries_dir(root);
     let Ok(items) = fs::read_dir(&dir) else {
@@ -602,6 +643,9 @@ pub fn sweep_stale_entries_in(root: &Path) -> usize {
             continue;
         }
         let name = item.file_name().to_string_lossy().into_owned();
+        if partial_owner_pid(&name).is_some_and(is_other_process_alive) {
+            continue;
+        }
         if (name.contains(".partial") || !path.join(".ready").is_file())
             && fs::remove_dir_all(&path).is_ok()
         {

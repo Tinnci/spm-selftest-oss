@@ -500,7 +500,7 @@ pub fn self_test_import_cts_device_info(
         artifacts: Artifacts::default(),
     };
 
-    let mut index = read_index()?;
+    let index = read_index()?;
     recompute_checks(&mut record, &index);
     let wanted = name
         .map(|value| sanitize_name(&value))
@@ -508,10 +508,11 @@ pub fn self_test_import_cts_device_info(
         .unwrap_or_else(|| format!("CTS_{}", default_name(&record)));
     record.name = unique_name(&index, &wanted, &record.id);
     save_record_internal(&record)?;
-    index.retain(|item| item.id != record.id);
-    index.push(summary_of(&record));
-    index.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
-    write_index(&index)?;
+    let summary = summary_of(&record);
+    let _ = super::storage::mutate_index(|items| {
+        items.retain(|item| item.id != summary.id);
+        items.push(summary);
+    })?;
     Ok(record)
 }
 

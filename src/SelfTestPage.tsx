@@ -282,6 +282,10 @@ export function SelfTestPage({
   const renameTimerRef = useRef<number | undefined>(undefined);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SelfTestRecord | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
+  const detailIdRef = useRef<string | null>(null);
+  detailIdRef.current = detail?.id ?? null;
   const [requestedTab, setDetailTab] = useState<DetailTab>(() =>
     VALID_TABS.has(lastDetailTab as DetailTab)
       ? (lastDetailTab as DetailTab)
@@ -472,13 +476,20 @@ export function SelfTestPage({
   };
 
   const refreshList = async (selectId?: string): Promise<SelfTestSummary[]> => {
+    const seq = ++openSeqRef.current;
     try {
       const list = await client.list();
       setRecords(list);
-      const target = selectId ?? selectedId ?? list[0]?.id ?? null;
+      if (seq !== openSeqRef.current) return list;
+      const wanted = selectId ?? selectedIdRef.current;
+      const target =
+        wanted && list.some((item) => item.id === wanted)
+          ? wanted
+          : (list[0]?.id ?? null);
       setSelectedId(target);
       if (target) {
         const rec = await client.get(target);
+        if (seq !== openSeqRef.current) return list;
         applyDetail(rec);
       } else {
         applyDetail(null);
@@ -486,7 +497,7 @@ export function SelfTestPage({
       setError("");
       return list;
     } catch (e) {
-      if (isDesktop()) setError(errorText(e));
+      if (seq === openSeqRef.current && isDesktop()) setError(errorText(e));
       return [];
     } finally {
       setLoadingRecords(false);
@@ -826,11 +837,12 @@ export function SelfTestPage({
 
   const handleSetEvaluationMode = async (mode: "current" | "build_date") => {
     if (!detail || switchingEvalMode) return;
+    const targetId = detail.id;
     setSwitchingEvalMode(true);
     setError("");
     try {
       const updated = await client.updateMeta({
-        id: detail.id,
+        id: targetId,
         note: detail.note,
         name: detail.name,
         testType: detail.test_type,
@@ -842,8 +854,12 @@ export function SelfTestPage({
         patchValidDays: detail.patch_valid_days,
         evaluationMode: mode,
       });
-      applyDetail(updated);
-      await refreshList(updated.id);
+      if (detailIdRef.current === targetId) {
+        applyDetail(updated);
+      }
+      await refreshList(
+        detailIdRef.current === targetId ? updated.id : undefined,
+      );
       toast.success(
         t(
           mode === "build_date"
@@ -901,12 +917,17 @@ export function SelfTestPage({
 
   const applyComplianceBaseline = async (baselineId: string | null) => {
     if (!detail || updatingBaseline) return;
+    const targetId = detail.id;
     setUpdatingBaseline(true);
     setError("");
     try {
-      const updated = await client.setComplianceBaseline(detail.id, baselineId);
-      applyDetail(updated);
-      await refreshList(updated.id);
+      const updated = await client.setComplianceBaseline(targetId, baselineId);
+      if (detailIdRef.current === targetId) {
+        applyDetail(updated);
+      }
+      await refreshList(
+        detailIdRef.current === targetId ? updated.id : undefined,
+      );
       toast.success(t("selftest.baseline.updatedToast"));
     } catch (e) {
       setError(errorText(e));
@@ -930,36 +951,52 @@ export function SelfTestPage({
   const handleDelete = async () => {
     if (!pendingDelete || deleting) return;
     const targetIds = pendingDelete.ids;
-    const deletedSet = new Set(targetIds);
+    const deletedSet = new Set<string>();
     setDeleting(true);
     setError("");
+    let failedError: unknown = null;
     try {
       for (const id of targetIds) {
         await client.delete(id);
-      }
-      const remaining = records.filter((r) => !deletedSet.has(r.id));
-      const nextId =
-        selectedId && deletedSet.has(selectedId)
-          ? (remaining[0]?.id ?? null)
-          : selectedId;
-      if (compareId && deletedSet.has(compareId)) setCompareId("");
-      setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
-      const nextPinned = pinnedIds.filter((id) => !deletedSet.has(id));
-      if (nextPinned.length !== pinnedIds.length) {
-        setLocalPinnedIds(nextPinned);
-        onPreferencesChange?.({ pinnedIds: nextPinned });
-      }
-      setSelectedId(nextId);
-      setPendingDelete(null);
-      await refreshList(nextId ?? undefined);
-      if (targetIds.length > 1) {
-        toast.success(
-          t("selftest.bulkDeletedToast", { count: targetIds.length }),
-        );
+        deletedSet.add(id);
       }
     } catch (e) {
-      setError(errorText(e));
+      failedError = e;
     } finally {
+      if (deletedSet.size > 0) {
+        const remaining = records.filter((r) => !deletedSet.has(r.id));
+        const nextId =
+          selectedId && deletedSet.has(selectedId)
+            ? (remaining[0]?.id ?? null)
+            : selectedId;
+        if (compareId && deletedSet.has(compareId)) setCompareId("");
+        setSelectedIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+        const nextPinned = pinnedIds.filter((id) => !deletedSet.has(id));
+        if (nextPinned.length !== pinnedIds.length) {
+          setLocalPinnedIds(nextPinned);
+          onPreferencesChange?.({ pinnedIds: nextPinned });
+        }
+        setSelectedId(nextId);
+        await refreshList(nextId ?? undefined);
+      }
+      if (failedError) {
+        const remainingTargetIds = targetIds.filter(
+          (id) => !deletedSet.has(id),
+        );
+        setPendingDelete(
+          remainingTargetIds.length > 0
+            ? { ...pendingDelete, ids: remainingTargetIds }
+            : null,
+        );
+        setError(errorText(failedError));
+      } else {
+        setPendingDelete(null);
+        if (targetIds.length > 1) {
+          toast.success(
+            t("selftest.bulkDeletedToast", { count: targetIds.length }),
+          );
+        }
+      }
       setDeleting(false);
     }
   };
@@ -1092,9 +1129,13 @@ export function SelfTestPage({
       const res = await client.recheckOutdated();
       const nextList = await client.list();
       setRecords(nextList);
-      if (detail && res.updated_ids.includes(detail.id)) {
-        const refreshed = await client.get(detail.id);
-        setDetail(refreshed);
+      const currentId = detailIdRef.current;
+      if (currentId && res.updated_ids.includes(currentId)) {
+        const seq = ++openSeqRef.current;
+        const refreshed = await client.get(currentId);
+        if (seq === openSeqRef.current && detailIdRef.current === currentId) {
+          applyDetail(refreshed);
+        }
       }
       setRulesDialogOpen(false);
       setRulesPreview(null);

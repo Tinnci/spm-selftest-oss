@@ -100,20 +100,40 @@ pub fn wait_for_fastboot_serial(
     expected_serial: Option<&str>,
     timeout: Duration,
 ) -> Result<String, String> {
+    wait_for_fastboot_serial_excluding(fastboot, expected_serial, &[], timeout)
+}
+
+pub fn wait_for_fastboot_serial_excluding(
+    fastboot: &Path,
+    expected_serial: Option<&str>,
+    excluded_serials: &[String],
+    timeout: Duration,
+) -> Result<String, String> {
     let deadline = Instant::now() + timeout;
     loop {
         let found = fastboot_devices_sync(fastboot)?;
-        if let Some(serial) = expected_serial {
-            if found.iter().any(|item| item == serial) {
-                return Ok(serial.to_owned());
+        if let Some(serial) = expected_serial
+            && found.iter().any(|item| item == serial)
+        {
+            return Ok(serial.to_owned());
+        }
+        if expected_serial.is_none() || !excluded_serials.is_empty() {
+            let new_found: Vec<&String> = found
+                .iter()
+                .filter(|item| !excluded_serials.iter().any(|old| old == *item))
+                .collect();
+            if new_found.len() == 1 {
+                return Ok(new_found[0].clone());
+            } else if new_found.len() > 1 {
+                let joined = new_found
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(format!(
+                    "Multiple Fastboot devices connected ({joined}); select a specific target."
+                ));
             }
-        } else if found.len() == 1 {
-            return Ok(found[0].clone());
-        } else if found.len() > 1 {
-            return Err(format!(
-                "Multiple Fastboot devices connected ({}); select a specific target.",
-                found.join(", ")
-            ));
         }
         if Instant::now() >= deadline {
             return Err("Timed out waiting for Fastboot device.".into());

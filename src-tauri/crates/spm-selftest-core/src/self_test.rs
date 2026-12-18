@@ -589,12 +589,14 @@ fn upsert_index_summary(
     summary: SelfTestSummary,
     insert_if_missing: bool,
 ) -> Result<(), SelfTestError> {
-    if let Some(slot) = index.iter_mut().find(|item| item.id == summary.id) {
-        *slot = summary;
-    } else if insert_if_missing {
-        index.insert(0, summary);
-    }
-    write_index(index)
+    *index = storage::mutate_index(|items| {
+        if let Some(slot) = items.iter_mut().find(|item| item.id == summary.id) {
+            *slot = summary;
+        } else if insert_if_missing {
+            items.insert(0, summary);
+        }
+    })?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1634,7 +1636,7 @@ pub fn self_test_recheck_outdated() -> Result<RecheckOutdatedResult, SelfTestErr
 
 pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
     let clean = sanitize_id(&id).ok_or_else(|| SelfTestError::new("invalid_id"))?;
-    let mut index = read_index()?;
+    let index = read_index()?;
     if let Ok(rec) = load_record_raw(&clean) {
         guard_deletable(&rec, &index)?;
     }
@@ -1642,8 +1644,7 @@ pub fn self_test_delete(id: String) -> Result<(), SelfTestError> {
     if path.exists() {
         std::fs::remove_file(&path).map_err(|_| SelfTestError::new("io_failed"))?;
     }
-    index.retain(|s| s.id != clean);
-    write_index(&index)?;
+    let _ = storage::mutate_index(|items| items.retain(|s| s.id != clean))?;
     let _ = gc_orphan_blobs();
     Ok(())
 }

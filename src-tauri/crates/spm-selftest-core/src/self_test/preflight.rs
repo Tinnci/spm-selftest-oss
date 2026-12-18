@@ -319,11 +319,15 @@ pub fn self_test_preflight_release(
 }
 
 pub fn save_preflight(record: &mut SelfTestRecord) -> Result<(), SelfTestError> {
-    let mut index = read_index()?;
+    let index = read_index()?;
     record.name = unique_name(&index, &record.name, &record.id);
     save_record_internal(record)?;
-    index.insert(0, summary_of(record));
-    write_index(&index)
+    let summary = summary_of(record);
+    let _ = super::storage::mutate_index(|items| {
+        items.retain(|item| item.id != summary.id);
+        items.insert(0, summary);
+    })?;
+    Ok(())
 }
 
 fn preflight_check(

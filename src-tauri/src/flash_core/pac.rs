@@ -165,7 +165,10 @@ pub(crate) fn read_pac_header_info(
 
 fn cached_entry_dir_for_pac(path: &Path) -> Option<PathBuf> {
     let payload_dir = path.parent()?;
-    if payload_dir.file_name().and_then(|n| n.to_str()) != Some("payload") {
+    if !matches!(
+        payload_dir.file_name().and_then(|n| n.to_str()),
+        Some("payload" | "p")
+    ) {
         return None;
     }
     let entry_dir = payload_dir.parent()?;

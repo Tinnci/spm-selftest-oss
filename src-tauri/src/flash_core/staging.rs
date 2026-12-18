@@ -595,6 +595,9 @@ pub fn prepare_local_payload(
             let (root, partial_guard) = cache::prepare_partial_dir(&key, required_extract_bytes)?;
             let payload_dir = cache::payload_dir(&root, partial_guard.path());
             extract_with_progress(&local_root, &payload_dir, started, on_progress)?;
+            if is_prepare_cancelled() {
+                return Err("Staging cancelled by user.".into());
+            }
             let cached_bytes = cache::dir_size_bytes(&payload_dir);
             let file_name = local_root
                 .file_name()

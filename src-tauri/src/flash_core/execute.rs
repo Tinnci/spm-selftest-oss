@@ -8,6 +8,7 @@ use crate::soc;
 use super::device_cmd::{
     AdbWaitOutcome, adb_vendor_sync, fastboot_devices_sync, fastboot_probe_sync,
     probe_adb_boot_and_build, run_capture, wait_for_adb_device, wait_for_fastboot_serial,
+    wait_for_fastboot_serial_excluding,
 };
 use super::logs::append_flash_log_lines;
 use super::ports::{list_com_ports, matches_engine_port, wait_for_com_port};
@@ -529,15 +530,29 @@ fn execute_mtk_v5_target(
             params.ctx,
         );
     }
+    let pkg_dir = scatter_path.parent().unwrap_or(local_root);
+    struct TempFileGuard(Option<PathBuf>);
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    let mut filtered_scatter_guard = TempFileGuard(None);
     let effective_scatter_path = if let Some(selected) = params.selected_partitions {
         let filtered = filter_v5_scatter(&scatter_text, selected)?;
-        let filtered_path = staging.path().join(format!("scatter-filtered{suffix}.txt"));
+        let filtered_path = pkg_dir.join(format!(
+            ".spm-scatter-filtered-{}{suffix}.txt",
+            std::process::id()
+        ));
         fs::write(&filtered_path, filtered).map_err(|error| error.to_string())?;
+        filtered_scatter_guard.0 = Some(filtered_path.clone());
         filtered_path
     } else {
         scatter_path.clone()
     };
-    let pkg_dir = scatter_path.parent().unwrap_or(local_root);
+    let _filtered_scatter_guard = filtered_scatter_guard;
     let (auto_da, auto_auth) = find_mtk_companion_files(pkg_dir, params.desktop_dir);
     let da_path = params
         .da_path
@@ -784,7 +799,7 @@ fn execute_fastboot_target(
                         OsStr::new(target_mode),
                     ],
                 )?;
-                wait_for_fastboot_serial(&fastboot, None, timeout)?
+                wait_for_fastboot_serial_excluding(&fastboot, Some(adb_serial), &existing, timeout)?
             } else {
                 return Err(
                     "Select a Fastboot or ADB device before flashing Fastboot images.".into(),

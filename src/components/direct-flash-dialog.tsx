@@ -211,6 +211,8 @@ export function DirectFlashDialog({
   const [lastAttemptWipedUserdata, setLastAttemptWipedUserdata] =
     useState(false);
   const [discoverySeq, setDiscoverySeq] = useState(0);
+  const discoverySeqRef = useRef(0);
+  discoverySeqRef.current = discoverySeq;
   const postFlashSinceSeqRef = useRef(0);
   const preFlashAdbSerialsRef = useRef<Set<string>>(new Set());
   const attemptCardRef = useRef<HTMLDivElement | null>(null);
@@ -472,6 +474,7 @@ export function DirectFlashDialog({
     const trimmed = initialPath?.trim();
     const initialKey = trimmed ? `${initialPathSeq}:${trimmed}` : null;
     if (trimmed && initialKey !== lastInitialKeyRef.current) {
+      if (flashing || downloading) return;
       lastInitialKeyRef.current = initialKey;
       setPath(trimmed);
       setResolved(null);
@@ -981,7 +984,7 @@ export function DirectFlashDialog({
             serial: result.adbSerial ?? null,
           });
         } else if (rebootExpected) {
-          postFlashSinceSeqRef.current = discoverySeq;
+          postFlashSinceSeqRef.current = discoverySeqRef.current;
           setPostFlashState({
             kind: "rebooting",
             expectedSerial: adbSerial ?? result.adbSerial ?? null,

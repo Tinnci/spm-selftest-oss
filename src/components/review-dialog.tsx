@@ -125,12 +125,15 @@ export function ReviewDialog({
     [],
   );
 
+  const loadSeqRef = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError("");
     setInvalidTarget(null);
     try {
       const next = await client.reviewPlan(record.id, baselineId);
+      if (seq !== loadSeqRef.current) return;
       const nextDecisions = localDecisions(next);
       const nextArtifact = next.artifacts.vendor_boot_debug ?? emptyArtifact();
       setPlan(next);
@@ -138,9 +141,12 @@ export function ReviewDialog({
       setArtifact(nextArtifact);
       setInitialSnapshot(reviewSnapshot(nextDecisions, nextArtifact));
     } catch (e) {
+      if (seq !== loadSeqRef.current) return;
       setError(errorText(e));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [client, record.id, baselineId]);
 
@@ -150,6 +156,8 @@ export function ReviewDialog({
 
   useEffect(() => {
     if (!open) {
+      loadSeqRef.current += 1;
+      setPlan(null);
       setConfirmOpen(false);
       setSaving(false);
       setPendingDiscard(null);

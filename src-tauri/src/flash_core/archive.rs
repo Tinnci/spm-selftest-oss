@@ -264,6 +264,9 @@ where
     {
         return Err(err);
     }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Extraction cancelled by user.".into());
+    }
     Ok(())
 }
 
