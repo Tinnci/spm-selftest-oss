@@ -735,6 +735,47 @@ pub fn self_test_cancel_preflight(state: State<'_, PluginState>) {
 }
 
 #[tauri::command]
+pub async fn self_test_prescan_release(
+    state: State<'_, PluginState>,
+    path: String,
+) -> Result<self_test::ReleasePrescan, SelfTestError> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut slot = state
+            .prescan
+            .lock()
+            .map_err(|_| SelfTestError::new("io_failed"))?;
+        if let Some(prev) = slot.replace(cancel.clone()) {
+            prev.store(true, Ordering::Relaxed);
+        }
+    }
+    let stop = cancel.clone();
+    let worker = tokio::task::spawn_blocking(move || {
+        self_test::self_test_prescan_release(&path, || stop.load(Ordering::Relaxed))
+    });
+    let result = tokio::select! {
+        biased;
+        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
+            cancel.store(true, Ordering::Relaxed);
+            Err(SelfTestError::new("preflight_timeout"))
+        }
+        res = worker => res.unwrap_or_else(|e| {
+            Err(SelfTestError::with_message("io_failed", e.to_string()))
+        }),
+    };
+    if let Ok(mut slot) = state.prescan.lock()
+        && slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &cancel))
+    {
+        *slot = None;
+    }
+    result
+}
+
+#[tauri::command]
 pub async fn self_test_preflight<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, PluginState>,
@@ -759,30 +800,37 @@ pub async fn self_test_preflight<R: Runtime>(
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
     let worker = tokio::task::spawn_blocking(move || {
-        self_test::self_test_preflight_release(input, |stage| {
-            if stop.load(Ordering::Relaxed) {
-                return Err(SelfTestError::new("cancelled"));
-            }
-            if stage > 0 {
-                let step = match stage {
-                    1 => "scan",
-                    2 => "metadata",
-                    _ => "verify",
-                };
-                let _ = app.emit(
-                    "self-test:collect-progress",
-                    self_test::SelfTestCollectProgress {
-                        step: step.into(),
-                        step_index: stage.into(),
-                        step_total: 3,
-                        percent: stage * 33 - 22,
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                        detail: None,
-                    },
-                );
-            }
-            Ok(())
-        })
+        let emit_app = app.clone();
+        self_test::self_test_preflight_release_with_events(
+            input,
+            |stage| {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(SelfTestError::new("cancelled"));
+                }
+                if stage > 0 {
+                    let step = match stage {
+                        1 => "scan",
+                        2 => "metadata",
+                        _ => "verify",
+                    };
+                    let _ = app.emit(
+                        "self-test:collect-progress",
+                        self_test::SelfTestCollectProgress {
+                            step: step.into(),
+                            step_index: stage.into(),
+                            step_total: 3,
+                            percent: stage * 33 - 22,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                            detail: None,
+                        },
+                    );
+                }
+                Ok(())
+            },
+            move |event| {
+                let _ = emit_app.emit("self-test:preflight-progress", &event);
+            },
+        )
     });
     let result = tokio::select! {
         biased;

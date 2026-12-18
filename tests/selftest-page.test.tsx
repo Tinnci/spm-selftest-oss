@@ -22,6 +22,7 @@ const selfTestGet = vi.fn();
 const selfTestEnv = vi.fn();
 const selfTestRun = vi.fn();
 const selfTestPreflight = vi.fn();
+const selfTestPrescanRelease = vi.fn().mockRejectedValue({ code: "cancelled" });
 const releaseDirectory = vi.fn();
 const validateReleaseSource = vi.fn();
 const setReleaseDirectory = vi.fn();
@@ -52,6 +53,8 @@ vi.mock("../src/api/self_test", () => ({
   selfTestList: (...args: unknown[]) => selfTestList(...args),
   selfTestGet: (...args: unknown[]) => selfTestGet(...args),
   selfTestPreflight: (...args: unknown[]) => selfTestPreflight(...args),
+  selfTestPrescanRelease: (...args: unknown[]) =>
+    selfTestPrescanRelease(...args),
   selfTestReleaseDirectory: () => releaseDirectory(),
   selfTestValidateReleaseSource: (path: string) => validateReleaseSource(path),
   selfTestSetReleaseDirectory: (path: string | null) =>

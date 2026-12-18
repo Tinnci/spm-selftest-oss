@@ -35,10 +35,10 @@ import { TEST_TYPES } from "@/selftest/constants";
 import { formatElapsedDuration } from "@/selftest/flash-i18n";
 import { DeviceBar } from "./device-bar";
 import { formatSelectBaselineOption } from "@/selftest/record-identity";
+import { PreflightChecklist } from "./preflight-checklist";
 import { ProjectAssociation } from "./project-association";
 import { Field } from "./field";
 
-const OFFLINE_STEPS: SelfTestCollectStep[] = ["scan", "metadata", "verify"];
 const COLLECT_STEPS: SelfTestCollectStep[] = [
   "properties",
   "packages",
@@ -80,6 +80,12 @@ export function CollectionDialog({
     picking,
     targets,
     targetFile,
+    prescan,
+    prescanning,
+    prescanError,
+    retryPrescan,
+    deliverableProgress,
+    preflightPercent,
     setTargetFile,
     baselineOptions,
     baselineId,
@@ -444,34 +450,7 @@ export function CollectionDialog({
                     </div>
                   </div>
                 )}
-                {targets.length > 0 ? (
-                  <fieldset className="min-w-0">
-                    <legend className="mb-1 font-medium text-sm">
-                      {t("selftest.pf.chooseTarget", { total: targets.length })}
-                    </legend>
-                    <div className="grid max-h-44 gap-1 overflow-y-auto p-1">
-                      {targets.map((name, i) => (
-                        <label
-                          key={name}
-                          className="flex cursor-pointer items-center gap-2 rounded-md border bg-background px-2 py-2 font-mono text-xs hover:border-primary/50 has-checked:border-primary has-checked:bg-primary/10 focus-within:ring-2 focus-within:ring-ring"
-                        >
-                          <input
-                            type="radio"
-                            name="preflight-target"
-                            ref={i === 0 ? firstTarget : undefined}
-                            value={name}
-                            checked={targetFile === name}
-                            onChange={() => setTargetFile(name)}
-                            className="shrink-0 accent-primary"
-                          />
-                          <span className="min-w-0 [overflow-wrap:anywhere]">
-                            {name}
-                          </span>
-                        </label>
-                      ))}
-                    </div>
-                  </fieldset>
-                ) : targetFile ? (
+                {!targets.length && targetFile ? (
                   <div className="flex items-center gap-2 rounded-md border bg-background p-2 text-xs">
                     <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                       {t("selftest.pf.reuse", { file: targetFile })}
@@ -485,6 +464,21 @@ export function CollectionDialog({
                     </Button>
                   </div>
                 ) : null}
+                <PreflightChecklist
+                  hasPath={Boolean(location)}
+                  prescan={prescan}
+                  prescanning={prescanning}
+                  prescanError={prescanError}
+                  onRetryPrescan={retryPrescan}
+                  collecting={collecting}
+                  deliverableProgress={deliverableProgress}
+                  preflightPercent={preflightPercent}
+                  elapsedSeconds={elapsedSeconds}
+                  targets={targets}
+                  targetFile={targetFile}
+                  onSelectTarget={setTargetFile}
+                  firstTargetRef={firstTarget}
+                />
                 {error && (
                   <p role="alert" className="cal-region-error">
                     {error}
@@ -702,7 +696,7 @@ export function CollectionDialog({
               {targetFile || path}
             </p>
           )}
-          {collecting ? (
+          {collecting && !offline ? (
             <div
               className="selftest-collect-progress grid gap-2 rounded-lg border bg-muted/25 p-3"
               role="status"
@@ -736,53 +730,51 @@ export function CollectionDialog({
                 noBackwardTransition
               />
               <ol className="grid grid-cols-2 gap-1.5 text-[11px] sm:grid-cols-3">
-                {(offline ? OFFLINE_STEPS : COLLECT_STEPS).map(
-                  (stepId, idx) => {
-                    const stepNum = idx + 1;
-                    const curIndex = collectProgress?.stepIndex ?? 1;
-                    const isDone =
-                      collectProgress?.step === "done" || curIndex > stepNum;
-                    const isActive =
-                      collectProgress?.step !== "done" && curIndex === stepNum;
-                    const detail = stepDetails[stepId];
-                    return (
-                      <li
-                        key={stepId}
-                        className={
-                          isActive
-                            ? "flex min-w-0 items-center gap-1.5 rounded border border-primary/40 bg-primary/8 px-2 py-1 font-medium text-foreground"
-                            : isDone
-                              ? "flex min-w-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-foreground"
-                              : "flex min-w-0 items-center gap-1.5 rounded border border-transparent px-2 py-1 text-muted-foreground"
-                        }
-                      >
-                        {isDone ? (
-                          <Check
-                            size={11}
-                            className="shrink-0 text-emerald-600 dark:text-emerald-400"
-                            aria-hidden="true"
-                          />
-                        ) : isActive ? (
-                          <Spinner />
-                        ) : (
-                          <Circle
-                            size={7}
-                            className="shrink-0 opacity-45"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="truncate">
-                          {t(`selftest.collectStep.${stepId}`)}
+                {COLLECT_STEPS.map((stepId, idx) => {
+                  const stepNum = idx + 1;
+                  const curIndex = collectProgress?.stepIndex ?? 1;
+                  const isDone =
+                    collectProgress?.step === "done" || curIndex > stepNum;
+                  const isActive =
+                    collectProgress?.step !== "done" && curIndex === stepNum;
+                  const detail = stepDetails[stepId];
+                  return (
+                    <li
+                      key={stepId}
+                      className={
+                        isActive
+                          ? "flex min-w-0 items-center gap-1.5 rounded border border-primary/40 bg-primary/8 px-2 py-1 font-medium text-foreground"
+                          : isDone
+                            ? "flex min-w-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1 text-foreground"
+                            : "flex min-w-0 items-center gap-1.5 rounded border border-transparent px-2 py-1 text-muted-foreground"
+                      }
+                    >
+                      {isDone ? (
+                        <Check
+                          size={11}
+                          className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                      ) : isActive ? (
+                        <Spinner />
+                      ) : (
+                        <Circle
+                          size={7}
+                          className="shrink-0 opacity-45"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate">
+                        {t(`selftest.collectStep.${stepId}`)}
+                      </span>
+                      {isDone && detail ? (
+                        <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">
+                          {detail}
                         </span>
-                        {isDone && detail ? (
-                          <span className="ml-auto shrink-0 font-mono text-[10px] text-muted-foreground">
-                            {detail}
-                          </span>
-                        ) : null}
-                      </li>
-                    );
-                  },
-                )}
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ol>
             </div>
           ) : null}

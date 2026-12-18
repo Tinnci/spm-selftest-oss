@@ -24,6 +24,7 @@ pub type OpHook = Arc<dyn Fn(OpEvent) + Send + Sync>;
 #[derive(Default)]
 pub struct PluginState {
     pub(crate) preflight: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pub(crate) prescan: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     pub on_op: Option<OpHook>,
 }
 
@@ -99,6 +100,7 @@ impl Builder {
                 commands::self_test_wait_device,
                 commands::self_test_run,
                 commands::self_test_preflight,
+                commands::self_test_prescan_release,
                 commands::self_test_pick_release,
                 commands::self_test_release_directory,
                 commands::self_test_validate_release_source,
@@ -138,6 +140,7 @@ impl Builder {
                 app.manage(PluginState {
                     on_op,
                     preflight: Default::default(),
+                    prescan: Default::default(),
                 });
                 Ok(())
             })

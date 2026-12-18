@@ -9,6 +9,7 @@ Default permissions for SPM Self-Test plugin commands
 - `allow-self-test-wait-device`
 - `allow-self-test-run`
 - `allow-self-test-preflight`
+- `allow-self-test-prescan-release`
 - `allow-self-test-pick-release`
 - `allow-self-test-release-directory`
 - `allow-self-test-validate-release-source`
@@ -432,6 +433,32 @@ Enables the self_test_preflight command without any pre-configured scope.
 <td>
 
 Denies the self_test_preflight command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:allow-self-test-prescan-release`
+
+</td>
+<td>
+
+Enables the self_test_prescan_release command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`spm-selftest:deny-self-test-prescan-release`
+
+</td>
+<td>
+
+Denies the self_test_prescan_release command without any pre-configured scope.
 
 </td>
 </tr>

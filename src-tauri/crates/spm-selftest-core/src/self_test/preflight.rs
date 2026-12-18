@@ -66,9 +66,172 @@ pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
     Err(SelfTestError::new("invalid_release_source"))
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PrescanCandidate {
+    pub file_name: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PrescanDeliverable {
+    pub role: String,
+    pub requirement: String,
+    pub candidates: Vec<PrescanCandidate>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ReleasePrescan {
+    pub source_path: String,
+    pub source_kind: String,
+    pub platform_hint: String,
+    pub deliverables: Vec<PrescanDeliverable>,
+    pub has_vendor_boot: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreflightProgressEvent {
+    pub role: String,
+    pub status: String,
+    pub file_name: String,
+    pub detail: String,
+    pub completed: u32,
+    pub total: u32,
+    pub percent: u8,
+}
+
+const CHECKLIST_ROLES: [&str; 6] = [
+    "user_package",
+    "target_files",
+    "symbols",
+    "ota_package",
+    "vmlinux",
+    "vendor_boot_debug",
+];
+
+pub fn self_test_prescan_release(
+    path: &str,
+    cancel: impl Fn() -> bool,
+) -> Result<ReleasePrescan, SelfTestError> {
+    let normalized = normalize_input_path(path);
+    if normalized.is_empty() {
+        return Err(SelfTestError::with_message(
+            "invalid_path",
+            "Release path is empty",
+        ));
+    }
+    let root = PathBuf::from(&normalized);
+    let directory = validate_release_source(&root)?;
+    if !directory {
+        let size = fs::metadata(&root).map(|m| m.len()).unwrap_or(0);
+        let file_name = root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("target_files.zip")
+            .to_owned();
+        let deliverables = CHECKLIST_ROLES
+            .into_iter()
+            .map(|role| PrescanDeliverable {
+                role: role.to_owned(),
+                requirement: if role == "target_files" {
+                    "required".to_owned()
+                } else {
+                    "optional".to_owned()
+                },
+                candidates: if role == "target_files" {
+                    vec![PrescanCandidate {
+                        file_name: file_name.clone(),
+                        size_bytes: size,
+                    }]
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect();
+        return Ok(ReleasePrescan {
+            source_path: normalized,
+            source_kind: "target_files_zip".to_owned(),
+            platform_hint: String::new(),
+            deliverables,
+            has_vendor_boot: false,
+        });
+    }
+
+    let files = collect_release_dir_files(&root, &|_| {
+        if cancel() {
+            Err(SelfTestError::new("cancelled"))
+        } else {
+            Ok(())
+        }
+    })?;
+    let mut by_role: BTreeMap<&'static str, Vec<PrescanCandidate>> = BTreeMap::new();
+    for p in &files {
+        if cancel() {
+            return Err(SelfTestError::new("cancelled"));
+        }
+        if let Some(role) = classify_file_role(p) {
+            let file_name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_owned();
+            if file_name.is_empty() {
+                continue;
+            }
+            let size_bytes = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            by_role.entry(role).or_default().push(PrescanCandidate {
+                file_name,
+                size_bytes,
+            });
+        }
+    }
+    for list in by_role.values_mut() {
+        list.sort_by(|a, b| b.file_name.cmp(&a.file_name));
+    }
+    let has_vendor_boot = by_role
+        .get("vendor_boot")
+        .is_some_and(|list| !list.is_empty());
+    let platform_hint = detect_platform_hint(&files, &BTreeMap::new(), &BTreeMap::new());
+    let deliverables = CHECKLIST_ROLES
+        .into_iter()
+        .map(|role| {
+            let requirement = match role {
+                "user_package" | "target_files" | "symbols" => "required",
+                _ if platform_hint == "unisoc" => "required",
+                _ if platform_hint == "unknown" => "by_platform",
+                _ => "optional",
+            };
+            PrescanDeliverable {
+                role: role.to_owned(),
+                requirement: requirement.to_owned(),
+                candidates: by_role.remove(role).unwrap_or_default(),
+            }
+        })
+        .collect();
+    Ok(ReleasePrescan {
+        source_path: normalized,
+        source_kind: "directory".to_owned(),
+        platform_hint: if platform_hint == "unknown" {
+            String::new()
+        } else {
+            platform_hint
+        },
+        deliverables,
+        has_vendor_boot,
+    })
+}
+
 pub fn self_test_preflight_release(
     input: PreflightInput,
     progress: impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<SelfTestRecord, SelfTestError> {
+    self_test_preflight_release_with_events(input, progress, |_| {})
+}
+
+pub fn self_test_preflight_release_with_events(
+    input: PreflightInput,
+    progress: impl Fn(u8) -> Result<(), SelfTestError>,
+    on_deliverable: impl Fn(PreflightProgressEvent),
 ) -> Result<SelfTestRecord, SelfTestError> {
     let PreflightInput {
         path,
@@ -169,6 +332,20 @@ pub fn self_test_preflight_release(
 
     progress(2)?;
     if let Some(tf_path) = &target_files_path {
+        let tf_name = tf_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("target_files.zip")
+            .to_owned();
+        on_deliverable(PreflightProgressEvent {
+            role: "target_files".to_owned(),
+            status: "checking".to_owned(),
+            file_name: tf_name.clone(),
+            detail: String::new(),
+            completed: 0,
+            total: if source_kind == "directory" { 6 } else { 1 },
+            percent: 15,
+        });
         match extract_target_files_metadata(tf_path, &progress) {
             Ok(extracted) => {
                 prop_map = extracted.props;
@@ -231,7 +408,18 @@ pub fn self_test_preflight_release(
             &mut deliverables,
             &mut preflight_checks,
             &progress,
+            &on_deliverable,
         )?;
+    } else if let Some(tf_item) = deliverables.first() {
+        on_deliverable(PreflightProgressEvent {
+            role: "target_files".to_owned(),
+            status: tf_item.status.clone(),
+            file_name: tf_item.file_name.clone(),
+            detail: tf_item.detail.clone(),
+            completed: 1,
+            total: 1,
+            percent: 100,
+        });
     }
 
     let build_date_utc = prop_map
@@ -480,6 +668,7 @@ fn evaluate_directory_deliverables(
     deliverables: &mut Vec<ReleaseDeliverable>,
     checks: &mut Vec<SelfTestCheck>,
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+    on_deliverable: &impl Fn(PreflightProgressEvent),
 ) -> Result<(), SelfTestError> {
     let mut by_role: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
     for p in files {
@@ -519,9 +708,12 @@ fn evaluate_directory_deliverables(
     ];
 
     let mut date_tokens: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let total_checklist = CHECKLIST_ROLES.len() as u32;
+    let mut completed_checklist = 0_u32;
 
     for role in all_roles {
         progress(0)?;
+        let is_checklist_role = CHECKLIST_ROLES.contains(&role);
         let is_required = required_roles.contains(&role);
         if let Some(path) = by_role.get(role) {
             let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
@@ -530,6 +722,18 @@ fn evaluate_directory_deliverables(
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_owned();
+            if is_checklist_role {
+                let percent = ((completed_checklist * 100) / total_checklist).clamp(15, 95) as u8;
+                on_deliverable(PreflightProgressEvent {
+                    role: role.to_owned(),
+                    status: "checking".to_owned(),
+                    file_name: file_name.clone(),
+                    detail: String::new(),
+                    completed: completed_checklist,
+                    total: total_checklist,
+                    percent,
+                });
+            }
             let is_zip = file_name.to_ascii_lowercase().ends_with(".zip");
             let (status, detail, zip_entries) = if size == 0 {
                 ("corrupt".to_owned(), "0 bytes".to_owned(), None)
@@ -564,6 +768,19 @@ fn evaluate_directory_deliverables(
                     .or_default()
                     .push(file_name.clone());
             }
+            if is_checklist_role {
+                completed_checklist += 1;
+                let percent = ((completed_checklist * 100) / total_checklist).min(100) as u8;
+                on_deliverable(PreflightProgressEvent {
+                    role: role.to_owned(),
+                    status: status.clone(),
+                    file_name: file_name.clone(),
+                    detail: detail.clone(),
+                    completed: completed_checklist,
+                    total: total_checklist,
+                    percent,
+                });
+            }
             deliverables.push(ReleaseDeliverable {
                 role: role.to_owned(),
                 status,
@@ -578,6 +795,19 @@ fn evaluate_directory_deliverables(
                 "preflight_deliverable_missing",
                 [("role", role.to_owned())],
             ));
+            if is_checklist_role {
+                completed_checklist += 1;
+                let percent = ((completed_checklist * 100) / total_checklist).min(100) as u8;
+                on_deliverable(PreflightProgressEvent {
+                    role: role.to_owned(),
+                    status: "missing".to_owned(),
+                    file_name: String::new(),
+                    detail: "missing".to_owned(),
+                    completed: completed_checklist,
+                    total: total_checklist,
+                    percent,
+                });
+            }
             deliverables.push(ReleaseDeliverable {
                 role: role.to_owned(),
                 status: "missing".to_owned(),
@@ -585,6 +815,18 @@ fn evaluate_directory_deliverables(
                 size_bytes: 0,
                 zip_entries: None,
                 detail: "missing".to_owned(),
+            });
+        } else if is_checklist_role {
+            completed_checklist += 1;
+            let percent = ((completed_checklist * 100) / total_checklist).min(100) as u8;
+            on_deliverable(PreflightProgressEvent {
+                role: role.to_owned(),
+                status: "optional_missing".to_owned(),
+                file_name: String::new(),
+                detail: String::new(),
+                completed: completed_checklist,
+                total: total_checklist,
+                percent,
             });
         }
     }
@@ -1208,6 +1450,52 @@ mod tests {
                 .iter()
                 .any(|c| c.code == "preflight_ota_metadata_mismatch" && c.level == "error")
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prescan_lists_candidates_without_opening_zips_and_handles_single_zip() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-prescan-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("DEMO-A1-user.pac"), b"pac-bytes").unwrap();
+        fs::write(dir.join("DEMO-A1-V12-target_files.zip"), b"not-a-zip-yet").unwrap();
+        fs::write(dir.join("DEMO-A1-V11-target_files.zip"), b"not-a-zip-yet").unwrap();
+        fs::write(dir.join("DEMO-A1-symbols.zip"), b"symbols-bytes").unwrap();
+
+        let scan = self_test_prescan_release(dir.to_str().unwrap(), || false).unwrap();
+        assert_eq!(scan.source_kind, "directory");
+        assert_eq!(scan.platform_hint, "unisoc");
+        assert_eq!(scan.deliverables.len(), 6);
+        let tf = scan
+            .deliverables
+            .iter()
+            .find(|d| d.role == "target_files")
+            .unwrap();
+        assert_eq!(tf.candidates.len(), 2);
+        assert_eq!(tf.candidates[0].file_name, "DEMO-A1-V12-target_files.zip");
+        assert_eq!(tf.candidates[1].file_name, "DEMO-A1-V11-target_files.zip");
+
+        let single = self_test_prescan_release(
+            dir.join("DEMO-A1-V12-target_files.zip").to_str().unwrap(),
+            || false,
+        )
+        .unwrap();
+        assert_eq!(single.source_kind, "target_files_zip");
+        let single_tf = single
+            .deliverables
+            .iter()
+            .find(|d| d.role == "target_files")
+            .unwrap();
+        assert_eq!(single_tf.candidates.len(), 1);
+        assert_eq!(single_tf.requirement, "required");
+
+        let cancelled = self_test_prescan_release(dir.to_str().unwrap(), || true).unwrap_err();
+        assert_eq!(cancelled.code, "cancelled");
 
         let _ = fs::remove_dir_all(&dir);
     }

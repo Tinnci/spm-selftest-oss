@@ -39,6 +39,7 @@ describe("SelfTest plugin transport contract", () => {
     await client.env();
     await client.run({ serial: "SER1" });
     await client.preflight({ path: "release" });
+    await client.prescanRelease("release");
     await client.pickRelease(true);
     await client.releaseDirectory();
     await client.validateReleaseSource("release");
@@ -87,7 +88,7 @@ describe("SelfTest plugin transport contract", () => {
     await client.importCtsDeviceInfo("en");
     await client.waitDevice(undefined, "SER1", 10);
 
-    expect(SELF_TEST_COMMANDS).toHaveLength(32);
+    expect(SELF_TEST_COMMANDS).toHaveLength(33);
     expect(invoked).toEqual(
       SELF_TEST_COMMANDS.map((cmd) => `plugin:spm-selftest|${cmd}`),
     );

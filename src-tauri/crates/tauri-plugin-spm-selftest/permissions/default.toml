@@ -6,6 +6,7 @@ permissions = [
   "allow-self-test-wait-device",
   "allow-self-test-run",
   "allow-self-test-preflight",
+  "allow-self-test-prescan-release",
   "allow-self-test-pick-release",
   "allow-self-test-release-directory",
   "allow-self-test-validate-release-source",

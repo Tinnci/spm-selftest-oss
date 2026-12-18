@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type {
   AdbDevice,
+  PreflightProgressEvent,
+  ReleasePrescan,
   SelfTestCollectProgress,
   SelfTestCollectStep,
   SelfTestRecord,
@@ -79,6 +81,20 @@ export function useSelfTestCollection({
   }, [client, transport, open, offline, supportsDirectory]);
   const [targetFile, setTargetFile] = useState("");
   const [targets, setTargets] = useState<string[]>([]);
+  const [prescan, setPrescan] = useState<ReleasePrescan | null>(null);
+  const [prescanning, setPrescanning] = useState(false);
+  const [prescanError, setPrescanError] = useState("");
+  const [prescanNonce, setPrescanNonce] = useState(0);
+  const prescanSeqRef = useRef(0);
+  const immediatePrescanRef = useRef(false);
+  const [deliverableProgress, setDeliverableProgress] = useState<
+    Record<string, PreflightProgressEvent>
+  >({});
+  const [preflightPercent, setPreflightPercent] = useState<{
+    completed: number;
+    total: number;
+    percent: number;
+  } | null>(null);
   const [requestedBaseline, setBaselineId] = useState("");
   const [dragging, setDragging] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -108,10 +124,16 @@ export function useSelfTestCollection({
       ? "__none__"
       : requestedBaseline;
   const closeCollection = () => {
+    prescanSeqRef.current += 1;
     setDraft(emptyDraft);
     setPath(null);
     setTargets([]);
     setTargetFile("");
+    setPrescan(null);
+    setPrescanning(false);
+    setPrescanError("");
+    setDeliverableProgress({});
+    setPreflightPercent(null);
     setOriginalPath(null);
     setSupportsDirectory(false);
     setDefaultDirectory(null);
@@ -198,6 +220,106 @@ export function useSelfTestCollection({
     };
   }, [listenForProgress, transport]);
 
+  useEffect(() => {
+    if (!open || !offline || collecting || !transport.isDesktop()) return;
+    const trimmed = path
+      .trim()
+      .replace(/^["']+|["']+$/g, "")
+      .trim();
+    if (!trimmed) {
+      prescanSeqRef.current += 1;
+      setPrescan(null);
+      setPrescanning(false);
+      setPrescanError("");
+      return;
+    }
+    const seq = ++prescanSeqRef.current;
+    const immediate = immediatePrescanRef.current;
+    immediatePrescanRef.current = false;
+    setPrescanning(true);
+    setPrescanError("");
+    const timer = window.setTimeout(
+      () => {
+        void client
+          .prescanRelease(trimmed)
+          .then((result) => {
+            if (seq !== prescanSeqRef.current) return;
+            setPrescan(result);
+            setPrescanError("");
+            const tf = result.deliverables.find(
+              (item) => item.role === "target_files",
+            );
+            const tfNames = (tf?.candidates ?? []).map((c) => c.file_name);
+            if (tfNames.length > 1) {
+              setTargets(tfNames);
+              setTargetFile((current) =>
+                tfNames.includes(current) ? current : "",
+              );
+            } else {
+              setTargets([]);
+              if (tfNames.length === 1) {
+                setTargetFile((current) =>
+                  current && current !== tfNames[0] ? "" : current,
+                );
+              }
+            }
+          })
+          .catch((err) => {
+            if (seq !== prescanSeqRef.current) return;
+            const failure = err as { code?: string };
+            if (failure?.code === "cancelled") return;
+            setPrescan(null);
+            setPrescanError(errorText(err));
+          })
+          .finally(() => {
+            if (seq === prescanSeqRef.current) {
+              setPrescanning(false);
+            }
+          });
+      },
+      immediate ? 0 : 300,
+    );
+    return () => {
+      window.clearTimeout(timer);
+      prescanSeqRef.current += 1;
+    };
+  }, [open, offline, collecting, path, prescanNonce, client, transport]);
+
+  useEffect(() => {
+    if (!listenForProgress || !offline || !transport.isDesktop()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void listen<PreflightProgressEvent>(
+      "self-test:preflight-progress",
+      (event) => {
+        if (!active) return;
+        const payload = event.payload;
+        setDeliverableProgress((prev) => ({
+          ...prev,
+          [payload.role]: payload,
+        }));
+        setPreflightPercent({
+          completed: payload.completed,
+          total: payload.total,
+          percent: payload.percent,
+        });
+      },
+    )
+      .then((fn) => {
+        if (active) unlisten = fn;
+        else fn();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      try {
+        unlisten?.();
+      } catch {
+        return;
+      }
+    };
+  }, [listenForProgress, offline, transport]);
+
   const clearAssociation = useCallback(() => {
     setDraft((current) => ({ ...current, modelCode: "", otaVersion: "" }));
     setBaselineId("");
@@ -230,7 +352,10 @@ export function useSelfTestCollection({
       setPicking(true);
       void client
         .validateReleaseSource(dropped)
-        .then(() => changePath(dropped))
+        .then(() => {
+          immediatePrescanRef.current = true;
+          changePath(dropped);
+        })
         .catch((e) => setError(errorText(e)))
         .finally(() => setPicking(false));
     });
@@ -244,7 +369,10 @@ export function useSelfTestCollection({
     setPicking(true);
     try {
       const value = await client.pickRelease(directory);
-      if (value) changePath(value);
+      if (value) {
+        immediatePrescanRef.current = true;
+        changePath(value);
+      }
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -254,6 +382,16 @@ export function useSelfTestCollection({
   const run = async () => {
     if (!ready || busy || blocked) return;
     setCollecting(true);
+    setDeliverableProgress({});
+    setPreflightPercent(
+      offline
+        ? {
+            completed: 0,
+            total: prescan?.source_kind === "target_files_zip" ? 1 : 6,
+            percent: 10,
+          }
+        : null,
+    );
     setCollectProgress(
       offline
         ? {
@@ -310,6 +448,8 @@ export function useSelfTestCollection({
     } finally {
       setCollecting(false);
       setCollectProgress(null);
+      setDeliverableProgress({});
+      setPreflightPercent(null);
     }
   };
 
@@ -351,11 +491,17 @@ export function useSelfTestCollection({
     },
     switchMode: (value: boolean) => {
       if (value === offline) return;
+      prescanSeqRef.current += 1;
       setDraft(emptyDraft);
       setBaselineId("");
       setOriginalPath(null);
       setTargetFile("");
       setTargets([]);
+      setPrescan(null);
+      setPrescanning(false);
+      setPrescanError("");
+      setDeliverableProgress({});
+      setPreflightPercent(null);
       setOffline(value);
       setError("");
     },
@@ -382,6 +528,15 @@ export function useSelfTestCollection({
     picking,
     targets,
     targetFile,
+    prescan,
+    prescanning,
+    prescanError,
+    retryPrescan: () => {
+      immediatePrescanRef.current = true;
+      setPrescanNonce((n) => n + 1);
+    },
+    deliverableProgress,
+    preflightPercent,
     setTargetFile: (value: string) => {
       if (targetFile && targetFile !== value) clearAssociation();
       setTargetFile(value);

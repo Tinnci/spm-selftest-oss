@@ -10,6 +10,7 @@ export const SELF_TEST_COMMANDS = [
   "self_test_env",
   "self_test_run",
   "self_test_preflight",
+  "self_test_prescan_release",
   "self_test_pick_release",
   "self_test_release_directory",
   "self_test_validate_release_source",
@@ -156,6 +157,35 @@ export type LauncherLayout = {
   items: LauncherItem[];
   notes: string[];
   overlay_resources?: Record<string, string>;
+};
+
+export type PrescanCandidate = {
+  file_name: string;
+  size_bytes: number;
+};
+
+export type PrescanDeliverable = {
+  role: string;
+  requirement: "required" | "by_platform" | "optional";
+  candidates: PrescanCandidate[];
+};
+
+export type ReleasePrescan = {
+  source_path: string;
+  source_kind: "directory" | "target_files_zip";
+  platform_hint: string;
+  deliverables: PrescanDeliverable[];
+  has_vendor_boot: boolean;
+};
+
+export type PreflightProgressEvent = {
+  role: string;
+  status: "checking" | "ok" | "corrupt" | "missing" | "optional_missing";
+  fileName: string;
+  detail: string;
+  completed: number;
+  total: number;
+  percent: number;
 };
 
 export type SelfTestVerdict = "pending" | "pass" | "fail";
@@ -498,6 +528,9 @@ export function createSelfTestClient(transport: SelfTestTransport) {
     preflight(input: PreflightInput) {
       return invoke<SelfTestRecord>("self_test_preflight", { input });
     },
+    prescanRelease(path: string) {
+      return invoke<ReleasePrescan>("self_test_prescan_release", { path });
+    },
     pickRelease(directory: boolean) {
       return invoke<string | null>("self_test_pick_release", { directory });
     },
@@ -718,6 +751,9 @@ export function selfTestEnv(adbPath?: string): Promise<SelfTestEnv> {
 
 export function selfTestPreflight(input: PreflightInput) {
   return defaultClient.preflight(input);
+}
+export function selfTestPrescanRelease(path: string) {
+  return defaultClient.prescanRelease(path);
 }
 export function selfTestPickRelease(directory: boolean) {
   return defaultClient.pickRelease(directory);

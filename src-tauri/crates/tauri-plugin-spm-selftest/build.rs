@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "self_test_wait_device",
     "self_test_run",
     "self_test_preflight",
+    "self_test_prescan_release",
     "self_test_pick_release",
     "self_test_release_directory",
     "self_test_validate_release_source",
