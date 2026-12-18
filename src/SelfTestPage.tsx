@@ -106,6 +106,7 @@ import {
   diffMarkdown,
   findBaseOsPromotionCandidate,
   formatPageSizeValue,
+  isSameModelRecord,
   pickSmartBaseline,
   recordMarkdown,
 } from "./selftest/report";
@@ -377,8 +378,14 @@ export function SelfTestPage({
     baselineId: string;
     plan: ReviewPlan;
   } | null>(null);
-  const complianceBaselineId =
+  const savedBaselineSummary =
     detail?.baseline_id && detail.baseline_id !== "__none__"
+      ? records.find((record) => record.id === detail.baseline_id)
+      : undefined;
+  const complianceBaselineId =
+    detail?.baseline_id &&
+    detail.baseline_id !== "__none__" &&
+    (!savedBaselineSummary || isSameModelRecord(detail, savedBaselineSummary))
       ? detail.baseline_id
       : "";
   const reviewBaselineId = complianceBaselineId;
@@ -1289,8 +1296,8 @@ export function SelfTestPage({
     [records],
   );
   const baselineSummary =
-    detail?.baseline_id && detail.baseline_id !== "__none__"
-      ? records.find((record) => record.id === detail.baseline_id)
+    complianceBaselineId && savedBaselineSummary
+      ? savedBaselineSummary
       : undefined;
   const baselineRecord = compareId
     ? records.find((record) => record.id === compareId)

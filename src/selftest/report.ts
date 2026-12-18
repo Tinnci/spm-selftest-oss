@@ -1,4 +1,10 @@
-import { sameModel } from "./model-identity";
+import {
+  gradeRank,
+  identityContext,
+  matchGrade,
+  sameModel,
+  type ModelIdentity,
+} from "./model-identity";
 import { t } from "../i18n";
 import type {
   BackupArchiveSummary,
@@ -153,18 +159,27 @@ function targetBaseOs(target: BaselineTarget): string {
 }
 
 function targetDevice(target: BaselineTarget): string {
-  return cleanValue(
-    target.device ??
-      target.fields?.device ??
-      target.cdd_props?.["ro.product.device"],
+  return (
+    cleanValue(target.device) ||
+    cleanValue(target.fields?.device) ||
+    cleanValue(target.cdd_props?.["ro.product.device"])
   );
 }
 
-export function isSameModelRecord(
+function targetIdentity(target: BaselineTarget): ModelIdentity {
+  return {
+    model: target.fields?.model ?? target.model,
+    device: targetDevice(target),
+    soc_model: target.fields?.soc_model ?? target.soc_model,
+    model_code: target.model_code,
+  };
+}
+
+function eligibleBaselineCandidate(
   target: BaselineTarget,
   candidate: SelfTestSummary,
 ): boolean {
-  if (
+  return !(
     candidate.id === target.id ||
     target.preflight?.metadata_ready === false ||
     (candidate.is_preflight &&
@@ -172,20 +187,18 @@ export function isSameModelRecord(
       !cleanValue(candidate.fingerprint)) ||
     Boolean(candidate.is_preflight) !==
       Boolean(target.is_preflight || target.preflight)
-  )
-    return false;
-  return sameModel(
-    {
-      model: target.fields?.model ?? target.model,
-      device: targetDevice(target),
-      soc_model: target.fields?.soc_model ?? target.soc_model,
-      model_code: target.model_code,
-    },
-    candidate,
   );
 }
 
-function rankBaseOsCandidate(a: SelfTestSummary, b: SelfTestSummary): number {
+export function isSameModelRecord(
+  target: BaselineTarget,
+  candidate: SelfTestSummary,
+): boolean {
+  if (!eligibleBaselineCandidate(target, candidate)) return false;
+  return sameModel(targetIdentity(target), candidate);
+}
+
+function rankBaseOsSummary(a: SelfTestSummary, b: SelfTestSummary): number {
   const lockDiff =
     Number(Boolean(b.locked_baseline)) - Number(Boolean(a.locked_baseline));
   if (lockDiff !== 0) return lockDiff;
@@ -196,50 +209,77 @@ function rankBaseOsCandidate(a: SelfTestSummary, b: SelfTestSummary): number {
   return b.collected_at.localeCompare(a.collected_at);
 }
 
+function rankBaseOsCandidate(
+  a: { record: SelfTestSummary; rank: number },
+  b: { record: SelfTestSummary; rank: number },
+): number {
+  const gradeDiff = b.rank - a.rank;
+  if (gradeDiff !== 0) return gradeDiff;
+  return rankBaseOsSummary(a.record, b.record);
+}
+
+function rankCandidateByGradeAndTime(
+  a: { record: SelfTestSummary; rank: number },
+  b: { record: SelfTestSummary; rank: number },
+): number {
+  const gradeDiff = b.rank - a.rank;
+  if (gradeDiff !== 0) return gradeDiff;
+  return b.record.collected_at.localeCompare(a.record.collected_at);
+}
+
 export function pickSmartBaselineWithSource(
   target: BaselineTarget | null,
   all: SelfTestSummary[],
 ): SmartBaselineMatch {
   if (!target || !all.length) return { id: "", source: "none" };
-  const sameModel = all.filter((record) => isSameModelRecord(target, record));
-  if (!sameModel.length) return { id: "", source: "none" };
+  const identity = targetIdentity(target);
+  const eligible = all.filter((record) =>
+    eligibleBaselineCandidate(target, record),
+  );
+  if (!eligible.length) return { id: "", source: "none" };
+  const context = identityContext(identity, eligible);
+  const scored = eligible
+    .map((record) => ({
+      record,
+      rank: gradeRank[matchGrade(identity, record, context)],
+    }))
+    .filter((entry) => entry.rank > 0);
+  if (!scored.length) return { id: "", source: "none" };
 
   const baseOs = targetBaseOs(target);
   if (baseOs) {
-    const baseOsMatches = sameModel
-      .filter((record) => cleanValue(record.fingerprint) === baseOs)
+    const baseOsMatches = scored
+      .filter((entry) => cleanValue(entry.record.fingerprint) === baseOs)
       .sort(rankBaseOsCandidate);
     if (baseOsMatches.length > 0) {
-      return { id: baseOsMatches[0].id, source: "base_os" };
+      return { id: baseOsMatches[0].record.id, source: "base_os" };
     }
   }
 
   const targetCollectedAt = cleanValue(target.collected_at);
-  const locked = sameModel
+  const locked = scored
     .filter(
-      (record) =>
-        record.locked_baseline &&
-        (!targetCollectedAt || record.collected_at <= targetCollectedAt),
+      (entry) =>
+        entry.record.locked_baseline &&
+        (!targetCollectedAt || entry.record.collected_at <= targetCollectedAt),
     )
-    .sort((a, b) => b.collected_at.localeCompare(a.collected_at));
+    .sort(rankCandidateByGradeAndTime);
   if (locked.length > 0) {
-    return { id: locked[0].id, source: "locked" };
+    return { id: locked[0].record.id, source: "locked" };
   }
 
   const earlier = targetCollectedAt
-    ? sameModel
-        .filter((record) => record.collected_at < targetCollectedAt)
-        .sort((a, b) => b.collected_at.localeCompare(a.collected_at))
+    ? scored
+        .filter((entry) => entry.record.collected_at < targetCollectedAt)
+        .sort(rankCandidateByGradeAndTime)
     : [];
   if (earlier.length > 0) {
-    return { id: earlier[0].id, source: "previous" };
+    return { id: earlier[0].record.id, source: "previous" };
   }
 
   if (targetCollectedAt) return { id: "", source: "none" };
-  const latestSameModel = [...sameModel].sort((a, b) =>
-    b.collected_at.localeCompare(a.collected_at),
-  );
-  return { id: latestSameModel[0].id, source: "previous" };
+  const latestSameModel = [...scored].sort(rankCandidateByGradeAndTime);
+  return { id: latestSameModel[0].record.id, source: "previous" };
 }
 
 export function pickSmartBaseline(
@@ -263,7 +303,7 @@ export function findBaseOsPromotionCandidate(
         isSameModelRecord(target, record) &&
         cleanValue(record.fingerprint) === baseOs,
     )
-    .sort(rankBaseOsCandidate);
+    .sort(rankBaseOsSummary);
   if (!matches.length) return null;
   if (matches.some((record) => record.locked_baseline)) return null;
   const candidate = matches[0];
@@ -284,7 +324,7 @@ export function collectBaseOsReferencedIds(
           isSameModelRecord(record, candidate) &&
           cleanValue(candidate.fingerprint) === baseOs,
       )
-      .sort(rankBaseOsCandidate);
+      .sort(rankBaseOsSummary);
     if (matches.length > 0) {
       referenced.add(matches[0].id);
     }

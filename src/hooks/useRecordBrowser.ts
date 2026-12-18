@@ -1,4 +1,9 @@
-import { modelLabel, modelKey } from "@/selftest/model-identity";
+import {
+  cleanIdentity,
+  codeKey,
+  modelKey,
+  modelLabel,
+} from "@/selftest/model-identity";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { SelfTestSummary } from "@/api/self_test";
@@ -47,17 +52,42 @@ export function useRecordBrowser(
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
 
   const availableModels = useMemo(() => {
-    const models = new Set<string>();
+    const projectMap = new Map<string, string>();
+    const hardwareMap = new Map<string, string>();
     for (const record of records) {
-      for (const value of [modelLabel(record), record.model.trim()]) {
-        if (value && value !== "(not set)") models.add(value);
+      const project = cleanIdentity(record.model_code);
+      if (project) {
+        const pk = codeKey(project);
+        if (!projectMap.has(pk)) projectMap.set(pk, project);
+      }
+      const hw = cleanIdentity(record.model);
+      if (hw) {
+        const hk = modelKey(hw);
+        if (!hardwareMap.has(hk)) hardwareMap.set(hk, hw);
       }
     }
-    return Array.from(models).sort((a, b) => a.localeCompare(b));
+    const merged = new Set<string>([
+      ...projectMap.values(),
+      ...hardwareMap.values(),
+    ]);
+    return Array.from(merged).sort((a, b) => a.localeCompare(b));
+  }, [records]);
+
+  const knownProjectKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const record of records) {
+      const pk = codeKey(record.model_code);
+      if (pk) keys.add(pk);
+    }
+    return keys;
   }, [records]);
 
   const filteredRecords = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
+    const filterCodeKey = modelFilter !== "all" ? codeKey(modelFilter) : "";
+    const filterModelKey = modelFilter !== "all" ? modelKey(modelFilter) : "";
+    const filterMatchesProject =
+      Boolean(filterCodeKey) && knownProjectKeys.has(filterCodeKey);
     return records
       .filter((record) => {
         if (typeFilter !== "all" && record.test_type !== typeFilter)
@@ -66,12 +96,14 @@ export function useRecordBrowser(
           return false;
         if (reviewFilter !== "all" && record.review_status !== reviewFilter)
           return false;
-        if (
-          modelFilter !== "all" &&
-          record.model.trim() !== modelFilter &&
-          modelLabel(record) !== modelFilter
-        )
-          return false;
+        if (modelFilter !== "all") {
+          const recProject = codeKey(record.model_code);
+          const recModel = modelKey(record.model);
+          const matched = filterMatchesProject
+            ? recProject === filterCodeKey
+            : recModel === filterModelKey || recProject === filterCodeKey;
+          if (!matched) return false;
+        }
         if (!q) return true;
         if (modelKey(q) && modelKey(record.model).includes(modelKey(q)))
           return true;
@@ -113,6 +145,7 @@ export function useRecordBrowser(
     resultFilter,
     reviewFilter,
     modelFilter,
+    knownProjectKeys,
     recordSort,
     pinnedSet,
   ]);

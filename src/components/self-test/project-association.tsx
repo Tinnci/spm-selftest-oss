@@ -4,8 +4,7 @@ import type { SelfTestSummary } from "@/api/self_test";
 import { Button } from "@/components/ui/button";
 import { useSelfTestHost } from "@/selftest/host-context";
 import {
-  mappingKey,
-  readMapping,
+  resolveMapping,
   suggestProject,
   type ModelIdentity,
 } from "@/selftest/model-identity";
@@ -21,9 +20,18 @@ type AssociationProps = {
 
 export function ProjectAssociation(props: AssociationProps) {
   const { storageKeyPrefix } = useSelfTestHost();
-  const storageKey = mappingKey(storageKeyPrefix, props.identity);
+  const resolved = resolveMapping(
+    storageKeyPrefix,
+    props.identity,
+    props.records,
+  );
   return (
-    <AssociationControls key={storageKey} {...props} storageKey={storageKey} />
+    <AssociationControls
+      key={`${resolved.key}:${resolved.code ?? ""}`}
+      {...props}
+      storageKey={resolved.key}
+      initialSaved={resolved.code}
+    />
   );
 }
 
@@ -35,9 +43,10 @@ function AssociationControls({
   onSelect,
   manage = false,
   storageKey,
-}: AssociationProps & { storageKey: string }) {
+  initialSaved,
+}: AssociationProps & { storageKey: string; initialSaved: string | null }) {
   const { t } = useTranslation();
-  const [saved, setSaved] = useState(() => readMapping(storageKey));
+  const [saved, setSaved] = useState<string | null>(initialSaved);
   const [failed, setFailed] = useState(false);
   const project = identity.model_code?.trim();
   const suggestion = !value.trim()

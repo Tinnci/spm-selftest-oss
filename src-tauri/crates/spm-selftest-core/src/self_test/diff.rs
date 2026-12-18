@@ -16,57 +16,198 @@ fn model_key(raw: &str) -> String {
         .join(" ")
 }
 
-fn same_model_record(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
+fn code_key(raw: Option<&str>) -> Option<String> {
+    non_empty_value(raw).map(str::to_ascii_lowercase)
+}
+
+fn record_model_key(record: &SelfTestRecord) -> Option<String> {
+    non_empty_value(record.fields.get("model").map(String::as_str))
+        .map(model_key)
+        .filter(|v| !v.is_empty())
+}
+
+fn record_device_key(record: &SelfTestRecord) -> Option<String> {
+    code_key(record.fields.get("device").map(String::as_str)).or_else(|| {
+        code_key(
+            record
+                .cdd_props
+                .get("ro.product.device")
+                .map(String::as_str),
+        )
+    })
+}
+
+fn record_soc_key(record: &SelfTestRecord) -> Option<String> {
+    code_key(record.fields.get("soc_model").map(String::as_str))
+}
+
+fn summary_model_key(item: &SelfTestSummary) -> Option<String> {
+    non_empty_value(Some(&item.model))
+        .map(model_key)
+        .filter(|v| !v.is_empty())
+}
+
+fn opt_conflict(a: Option<&str>, b: Option<&str>) -> bool {
+    matches!((a, b), (Some(left), Some(right)) if left != right)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum MatchGrade {
+    Conflict = 0,
+    Ambiguous = 1,
+    Weak = 2,
+    Compatible = 3,
+    Exact = 4,
+    Confirmed = 5,
+}
+
+impl MatchGrade {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Conflict | Self::Ambiguous | Self::Weak => 0,
+            Self::Compatible => 1,
+            Self::Exact => 2,
+            Self::Confirmed => 3,
+        }
+    }
+}
+
+struct IdentityContext {
+    chips: BTreeSet<String>,
+    projects: BTreeSet<String>,
+}
+
+fn build_identity_context(record: &SelfTestRecord, index: &[SelfTestSummary]) -> IdentityContext {
+    let rec_model = record_model_key(record);
+    let rec_device = record_device_key(record);
+    let rec_chip = record_soc_key(record);
+    let mut chips = BTreeSet::new();
+    let mut projects = BTreeSet::new();
+
+    if let Some(rm) = rec_model.as_deref() {
+        for item in index {
+            if item.id == record.id || item.is_preflight != record.preflight.is_some() {
+                continue;
+            }
+            if summary_model_key(item).as_deref() != Some(rm) {
+                continue;
+            }
+            let item_device = code_key(Some(&item.device));
+            if opt_conflict(rec_device.as_deref(), item_device.as_deref()) {
+                continue;
+            }
+            let item_chip = code_key(Some(&item.soc_model));
+            if let Some(chip) = &item_chip {
+                chips.insert(chip.clone());
+            }
+            if opt_conflict(rec_chip.as_deref(), item_chip.as_deref()) {
+                continue;
+            }
+            if let Some(project) = code_key(Some(&item.model_code)) {
+                projects.insert(project);
+            }
+        }
+    }
+    if let Some(chip) = rec_chip {
+        chips.insert(chip);
+    }
+    if let Some(project) = code_key(Some(&record.model_code)) {
+        projects.insert(project);
+    }
+    IdentityContext { chips, projects }
+}
+
+fn match_grade(
+    record: &SelfTestRecord,
+    item: &SelfTestSummary,
+    context: Option<&IdentityContext>,
+) -> MatchGrade {
     if item.id == record.id || item.is_preflight != record.preflight.is_some() {
-        return false;
+        return MatchGrade::Conflict;
     }
     if item.is_preflight
         && (record.preflight.as_ref().is_some_and(|p| !p.metadata_ready)
             || (non_empty_value(Some(&item.build)).is_none()
                 && non_empty_value(Some(&item.fingerprint)).is_none()))
     {
-        return false;
+        return MatchGrade::Conflict;
     }
-    let rec_code = non_empty_value(Some(&record.model_code));
-    let item_code = non_empty_value(Some(&item.model_code));
-    if let (Some(a), Some(b)) = (rec_code, item_code)
-        && !a.eq_ignore_ascii_case(b)
+    let rec_model = record_model_key(record);
+    let item_model = summary_model_key(item);
+    let rec_device = record_device_key(record);
+    let item_device = code_key(Some(&item.device));
+    let rec_chip = record_soc_key(record);
+    let item_chip = code_key(Some(&item.soc_model));
+    let rec_code = code_key(Some(&record.model_code));
+    let item_code = code_key(Some(&item.model_code));
+
+    if opt_conflict(rec_model.as_deref(), item_model.as_deref())
+        || opt_conflict(rec_device.as_deref(), item_device.as_deref())
+        || opt_conflict(rec_chip.as_deref(), item_chip.as_deref())
+        || opt_conflict(rec_code.as_deref(), item_code.as_deref())
     {
-        return false;
+        return MatchGrade::Conflict;
     }
-    if let (Some(a), Some(b)) = (
-        non_empty_value(record.fields.get("soc_model").map(String::as_str)),
-        non_empty_value(Some(&item.soc_model)),
-    ) && !a.eq_ignore_ascii_case(b)
+    if rec_model.is_none() || item_model.is_none() {
+        return MatchGrade::Weak;
+    }
+
+    let known_chip = rec_chip.is_some() && item_chip.is_some();
+    let confirmed = rec_code.is_some() && item_code.is_some();
+    if let Some(ctx) = context
+        && ((!known_chip && ctx.chips.len() > 1) || (!confirmed && ctx.projects.len() > 1))
     {
-        return false;
+        return MatchGrade::Ambiguous;
     }
-    let rec_model = non_empty_value(record.fields.get("model").map(String::as_str));
-    let item_model = non_empty_value(Some(&item.model));
-    let Some((rm, im)) = rec_model.zip(item_model) else {
-        return false;
-    };
-    if model_key(rm).is_empty() || model_key(rm) != model_key(im) {
-        return false;
+    let both_devices = rec_device.is_some() && item_device.is_some();
+    if !both_devices && !confirmed {
+        return MatchGrade::Weak;
     }
-    let rec_device = non_empty_value(
-        record
-            .fields
-            .get("device")
-            .or_else(|| record.cdd_props.get("ro.product.device"))
-            .map(String::as_str),
-    );
-    let item_device = non_empty_value(Some(&item.device));
-    match (rec_device, item_device) {
-        (Some(rd), Some(id)) => rd.eq_ignore_ascii_case(id),
-        _ => true,
+    if !both_devices || !known_chip {
+        return MatchGrade::Compatible;
     }
+    if confirmed {
+        MatchGrade::Confirmed
+    } else {
+        MatchGrade::Exact
+    }
+}
+
+fn records_conflict(record: &SelfTestRecord, baseline: &SelfTestRecord) -> bool {
+    if baseline.id == record.id || baseline.preflight.is_some() != record.preflight.is_some() {
+        return true;
+    }
+    opt_conflict(
+        record_model_key(record).as_deref(),
+        record_model_key(baseline).as_deref(),
+    ) || opt_conflict(
+        record_device_key(record).as_deref(),
+        record_device_key(baseline).as_deref(),
+    ) || opt_conflict(
+        record_soc_key(record).as_deref(),
+        record_soc_key(baseline).as_deref(),
+    ) || opt_conflict(
+        code_key(Some(&record.model_code)).as_deref(),
+        code_key(Some(&baseline.model_code)).as_deref(),
+    )
 }
 
 pub fn select_auto_baseline_id<'a>(
     record: &SelfTestRecord,
     index: &'a [SelfTestSummary],
 ) -> Option<&'a str> {
+    let context = build_identity_context(record, index);
+    let scored: Vec<(&SelfTestSummary, u8)> = index
+        .iter()
+        .filter_map(|item| {
+            let rank = match_grade(record, item, Some(&context)).rank();
+            (rank > 0).then_some((item, rank))
+        })
+        .collect();
+    if scored.is_empty() {
+        return None;
+    }
+
     let record_base_os = [
         record.fields.get("base_os"),
         record.fields.get("baseos"),
@@ -75,45 +216,44 @@ pub fn select_auto_baseline_id<'a>(
     .into_iter()
     .find_map(|v| non_empty_value(v.map(String::as_str)));
     if let Some(base_os) = record_base_os {
-        let base_os_match = index
+        let base_os_match = scored
             .iter()
-            .filter(|item| {
-                same_model_record(record, item)
-                    && non_empty_value(Some(&item.fingerprint)) == Some(base_os)
-            })
-            .max_by(|a, b| {
+            .filter(|(item, _)| non_empty_value(Some(&item.fingerprint)) == Some(base_os))
+            .max_by(|(a, a_rank), (b, b_rank)| {
                 (
+                    a_rank,
                     a.locked_baseline,
                     a.build_type.eq_ignore_ascii_case("user"),
                     a.collected_at.as_str(),
                 )
                     .cmp(&(
+                        b_rank,
                         b.locked_baseline,
                         b.build_type.eq_ignore_ascii_case("user"),
                         b.collected_at.as_str(),
                     ))
             });
-        if let Some(chosen) = base_os_match {
+        if let Some((chosen, _)) = base_os_match {
             return Some(chosen.id.as_str());
         }
     }
 
-    let locked = index
+    let locked = scored
         .iter()
-        .filter(|item| {
-            same_model_record(record, item)
-                && item.locked_baseline
-                && item.collected_at <= record.collected_at
-        })
-        .max_by(|a, b| a.collected_at.cmp(&b.collected_at));
-    if let Some(chosen) = locked {
+        .filter(|(item, _)| item.locked_baseline && item.collected_at <= record.collected_at)
+        .max_by(|(a, a_rank), (b, b_rank)| {
+            (a_rank, a.collected_at.as_str()).cmp(&(b_rank, b.collected_at.as_str()))
+        });
+    if let Some((chosen, _)) = locked {
         return Some(chosen.id.as_str());
     }
-    index
+    scored
         .iter()
-        .filter(|item| same_model_record(record, item) && item.collected_at < record.collected_at)
-        .max_by(|a, b| a.collected_at.cmp(&b.collected_at))
-        .map(|item| item.id.as_str())
+        .filter(|(item, _)| item.collected_at < record.collected_at)
+        .max_by(|(a, a_rank), (b, b_rank)| {
+            (a_rank, a.collected_at.as_str()).cmp(&(b_rank, b.collected_at.as_str()))
+        })
+        .map(|(item, _)| item.id.as_str())
 }
 
 pub fn baseline_for(record: &SelfTestRecord, index: &[SelfTestSummary]) -> Option<SelfTestRecord> {
@@ -121,8 +261,11 @@ pub fn baseline_for(record: &SelfTestRecord, index: &[SelfTestSummary]) -> Optio
     if explicit == "__none__" {
         return None;
     }
-    if !explicit.is_empty() {
-        return load_record_for_analysis(explicit).ok();
+    if !explicit.is_empty()
+        && let Ok(base) = load_record_for_analysis(explicit)
+        && !records_conflict(record, &base)
+    {
+        return Some(base);
     }
     let candidate_id = select_auto_baseline_id(record, index)?;
     load_record_for_analysis(candidate_id).ok()
@@ -137,7 +280,12 @@ pub fn baseline_for_review(
         if id == "__none__" {
             return None;
         }
-        return load_record_for_analysis(id).ok();
+        if let Ok(base) = load_record_for_analysis(id)
+            && !records_conflict(record, &base)
+        {
+            return Some(base);
+        }
+        return baseline_for(record, index);
     }
     baseline_for(record, index)
 }
@@ -358,5 +506,95 @@ pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDi
         cdd_readonly_props,
         cdd_props_left_present,
         cdd_props_right_present,
+    }
+}
+
+#[cfg(test)]
+mod baseline_identity_tests {
+    use super::*;
+
+    fn sample_summary(id: &str, code: &str, soc: &str, ts: &str) -> SelfTestSummary {
+        super::super::summary_of(&sample_record(id, code, "demo_a", soc, ts))
+    }
+
+    fn sample_record(id: &str, code: &str, device: &str, soc: &str, ts: &str) -> SelfTestRecord {
+        let mut fields = BTreeMap::new();
+        fields.insert("model".into(), "Demo_Phone".into());
+        fields.insert("device".into(), device.into());
+        fields.insert("soc_model".into(), soc.into());
+        fields.insert("build".into(), "B1".into());
+        fields.insert("buildtype".into(), "user".into());
+        fields.insert("fingerprint".into(), "fp/1".into());
+        SelfTestRecord {
+            id: id.into(),
+            collected_at: ts.into(),
+            name: "Demo".into(),
+            serial: "ser".into(),
+            adb_path: String::new(),
+            adb_version: String::new(),
+            note: String::new(),
+            test_type: "SMR".into(),
+            tags: Vec::new(),
+            model_code: code.into(),
+            ota_version: String::new(),
+            verdict: "pending".into(),
+            baseline_id: String::new(),
+            locked_baseline: false,
+            evaluation_mode: String::new(),
+            build_date_utc: None,
+            patch_reference: String::new(),
+            patch_valid_days: 90,
+            rules_version: crate::checks::CHECK_RULES_VERSION,
+            checks: Vec::new(),
+            fields,
+            cdd_props: BTreeMap::new(),
+            drm_facts: Vec::new(),
+            drm_sections: Vec::new(),
+            packages: Vec::new(),
+            features: Vec::new(),
+            launcher_layout: None,
+            preflight: None,
+            hardware: None,
+            review: super::super::ReviewLedger::default(),
+            artifacts: super::super::Artifacts::default(),
+        }
+    }
+
+    #[test]
+    fn refuses_auto_baseline_when_multiple_projects_exist_for_unlabelled_record() {
+        let cur = sample_record("cur", "", "demo_a", "chip-a", "2026-03-01");
+        let a = sample_summary("a", "PROJECT-A", "chip-a", "2026-01-01");
+        let mut b = sample_summary("b", "PROJECT-B", "chip-a", "2026-02-01");
+        b.locked_baseline = true;
+        assert_eq!(select_auto_baseline_id(&cur, &[a, b]), None);
+    }
+
+    #[test]
+    fn ranks_complete_hardware_match_above_newer_missing_chip_record() {
+        let cur = sample_record("cur", "PROJECT-A", "demo_a", "chip-a", "2026-03-01");
+        let complete = sample_summary("complete", "PROJECT-A", "chip-a", "2026-01-01");
+        let partial = sample_summary("partial", "PROJECT-A", "", "2026-02-01");
+        assert_eq!(
+            select_auto_baseline_id(&cur, &[complete, partial]),
+            Some("complete")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_cdd_device_when_fields_device_is_not_set() {
+        let mut cur = sample_record("cur", "PROJECT-A", "(not set)", "chip-a", "2026-03-01");
+        cur.cdd_props
+            .insert("ro.product.device".into(), "demo_b".into());
+        let a = sample_summary("a", "PROJECT-A", "chip-a", "2026-01-01");
+        assert_eq!(select_auto_baseline_id(&cur, &[a]), None);
+    }
+
+    #[test]
+    fn records_conflict_detects_changed_project_or_hardware_on_saved_baseline() {
+        let cur = sample_record("cur", "PROJECT-B", "demo_a", "chip-a", "2026-03-01");
+        let base_a = sample_record("a", "PROJECT-A", "demo_a", "chip-a", "2026-01-01");
+        let base_b = sample_record("b", "PROJECT-B", "demo_a", "chip-a", "2026-01-01");
+        assert!(records_conflict(&cur, &base_a));
+        assert!(!records_conflict(&cur, &base_b));
     }
 }

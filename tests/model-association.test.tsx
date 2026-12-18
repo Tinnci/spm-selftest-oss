@@ -146,3 +146,97 @@ it("searches by device and filters by project or hardware name", () => {
   });
   expect(result.current.filteredRecords).toHaveLength(2);
 });
+
+it("reuses remembered mapping when ADB identity omits soc_model, unless multiple chips exist (#1)", () => {
+  localStorage.setItem(storage, "PROJECT-A");
+  const select = vi.fn();
+  const adbIdentity = { model: "Demo_Phone", device: "demo_a" };
+  const first = render(
+    <ProjectAssociation
+      identity={adbIdentity}
+      records={[a]}
+      value=""
+      onSelect={select}
+    />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "采用 PROJECT-A" }));
+  expect(select).toHaveBeenCalledWith("PROJECT-A");
+  first.unmount();
+
+  const otherChip = { ...a, id: "c", soc_model: "chip-b" };
+  render(
+    <ProjectAssociation
+      identity={adbIdentity}
+      records={[a, otherChip]}
+      value=""
+      onSelect={select}
+    />,
+  );
+  expect(screen.queryByRole("button", { name: "采用 PROJECT-A" })).toBeNull();
+});
+
+it("refuses auto-baseline on multi-project ambiguity (#2), ranks complete matches above partial (#6), and ignores (not set) device (#7)", () => {
+  const unlabelled = {
+    ...a,
+    id: "cur",
+    model_code: "",
+    collected_at: "2026-03-01",
+  };
+  const lockedB = { ...b, locked_baseline: true };
+  expect(pickSmartBaseline(unlabelled, [a, lockedB])).toBe("");
+
+  const olderComplete = {
+    ...a,
+    id: "complete",
+    collected_at: "2026-01-10",
+  };
+  const newerMissingChip = {
+    ...a,
+    id: "partial",
+    soc_model: "",
+    collected_at: "2026-02-10",
+  };
+  const current = { ...a, id: "now", collected_at: "2026-03-01" };
+  expect(pickSmartBaseline(current, [olderComplete, newerMissingChip])).toBe(
+    "complete",
+  );
+
+  const withNotSetDevice = {
+    id: "cdd-rec",
+    serial: "ser-2",
+    model: "Demo Phone",
+    model_code: "PROJECT-A",
+    soc_model: "chip-a",
+    collected_at: "2026-03-01",
+    fields: { model: "Demo Phone", device: "(not set)", soc_model: "chip-a" },
+    cdd_props: { "ro.product.device": "demo_b" },
+  };
+  expect(pickSmartBaseline(withNotSetDevice, [a])).toBe("");
+});
+
+it("checks hardware conflicts on missing model (#5), matches deep paths (#8), ignores UNC server/share (#9), and normalizes filter (#10)", () => {
+  expect(
+    suggestProject(
+      { device: "demo_b" },
+      [a],
+      "D:/PROJECT-A/OTA/V12/release.zip",
+      null,
+    ),
+  ).toBeNull();
+  expect(
+    suggestProject({}, [a], "D:/PROJECT-A/OTA/V12/release.zip", null)?.code,
+  ).toBe("PROJECT-A");
+  expect(
+    suggestProject({}, [a], "\\\\PROJECT-A\\share\\other\\release.zip", null),
+  ).toBeNull();
+
+  const variant = { ...a, id: "v", model: "demo_phone", model_code: "" };
+  const { result } = renderHook(() => useRecordBrowser([a, variant]));
+  expect(
+    result.current.availableModels.filter((m) => /demo/i.test(m)),
+  ).toHaveLength(1);
+  act(() => result.current.setModelFilter("Demo Phone"));
+  expect(result.current.filteredRecords).toHaveLength(2);
+  act(() => result.current.setModelFilter("PROJECT-A"));
+  expect(result.current.filteredRecords).toEqual([a]);
+});
