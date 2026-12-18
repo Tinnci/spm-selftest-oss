@@ -1361,14 +1361,12 @@ fn verify_landed_payload_rejects_tsd_header_sidecar_and_size_drift() {
     std::fs::write(&clean, b"PK\x03\x04clean-payload").unwrap();
     assert!(verify_landed_payload(&clean, 17).is_ok());
 
-    // Size changed after landing (e.g., +6898 bytes header added).
     let drift_err = verify_landed_payload(&clean, 10).unwrap_err();
     assert!(
         drift_err.contains("size changed after landing"),
         "unexpected: {drift_err}"
     );
 
-    // TSD encryption header present.
     let tsd = base.join("tsd.zip");
     let mut bytes = spm_selftest::flash_core::archive::TSD_HEADER_MAGIC.to_vec();
     bytes.extend_from_slice(b"ciphertext");
@@ -1376,7 +1374,6 @@ fn verify_landed_payload_rejects_tsd_header_sidecar_and_size_drift() {
     let tsd_err = verify_landed_payload(&tsd, bytes.len() as u64).unwrap_err();
     assert!(tsd_err.contains("DLP/TSD"), "unexpected: {tsd_err}");
 
-    // Sidecar .tsdebak present next to plaintext file.
     std::fs::write(base.join("clean.zip.tsdebak"), b"PK\x03\x04").unwrap();
     let sidecar_err = verify_landed_payload(&clean, 17).unwrap_err();
     assert!(sidecar_err.contains("DLP/TSD"), "unexpected: {sidecar_err}");

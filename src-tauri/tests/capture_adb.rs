@@ -29,6 +29,7 @@ case "$*" in
 [ro.build.version.security_patch]: [2026-11-01]
 [ro.build.fingerprint]: [brand/model:16/ABC/user/release-keys]
 [ro.product.first_api_level]: [36]
+[ro.product.device]: [example_dev]
 [ro.product.model]: [Example]
 [ro.com.google.gmsversion]: [16_r1]
 [ro.drm.widevine.level]: [3]
