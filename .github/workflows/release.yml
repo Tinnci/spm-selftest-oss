@@ -24,6 +24,7 @@ env:
 jobs:
   frontend:
     name: Build release frontend
+    needs: [draft]
     if: github.ref_type == 'tag' || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && inputs.tag != '')
     runs-on: ubuntu-latest
     outputs:
@@ -78,16 +79,20 @@ jobs:
         env:
           GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.draft.outputs.release-id }}
           RELEASE_TAG: ${{ steps.tag.outputs.tag }}
         run: |
           notes_file="$RUNNER_TEMP/release-notes.md"
-          if gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq '.body // ""' > "$notes_file" 2>/dev/null && [ -s "$notes_file" ]; then
+          if gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '.body // ""' > "$notes_file" 2>/dev/null && [ -s "$notes_file" ]; then
             node scripts/generate-whats-new.mjs --tag "$RELEASE_TAG" --release-file "$notes_file" --changelog CHANGELOG.md --out src/generated/whats-new.json
           else
             node scripts/generate-whats-new.mjs --tag "$RELEASE_TAG" --changelog CHANGELOG.md --out src/generated/whats-new.json
           fi
 
-      - run: npm run build
+      - name: Typecheck and bundle frontend
+        run: |
+          npm run typecheck
+          npx --no-install vite build
       - name: Build and pack @tinnci/spm-selftest-ui
         run: |
           npm run build -w @tinnci/spm-selftest-ui
@@ -152,7 +157,7 @@ jobs:
         run: |
           releases_json="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100")"
           release="$(printf '%s' "$releases_json" |
-            jq -r --arg tag "$RELEASE_TAG" '.[] | select(.tag_name == $tag) | [.id, .draft] | @tsv')"
+            jq -sr --arg tag "$RELEASE_TAG" 'add[] | select(.tag_name == $tag) | [.id, .draft] | @tsv')"
           if [[ "$release" == *$'\tfalse' ]]; then
             echo "::error::Release $RELEASE_TAG is already published."
             exit 1
@@ -164,10 +169,10 @@ jobs:
             if [[ "$RELEASE_TAG" == *-* ]]; then prerelease=true; fi
             if [[ "$prerelease" == "true" ]]; then
               prev_tag="$(printf '%s' "$releases_json" |
-                jq -r --arg tag "$RELEASE_TAG" '[.[] | select(.draft == false and .tag_name != "dev-latest" and .tag_name != $tag)][0].tag_name // empty')"
+                jq -sr --arg tag "$RELEASE_TAG" '[add[] | select(.draft == false and .tag_name != "dev-latest" and .tag_name != $tag)][0].tag_name // empty')"
             else
               prev_tag="$(printf '%s' "$releases_json" |
-                jq -r --arg tag "$RELEASE_TAG" '[.[] | select(.draft == false and .prerelease == false and .tag_name != $tag)][0].tag_name // empty')"
+                jq -sr --arg tag "$RELEASE_TAG" '[add[] | select(.draft == false and .prerelease == false and .tag_name != $tag)][0].tag_name // empty')"
             fi
             notes_dir="$(mktemp -d)"
             gh_notes_file="$notes_dir/gh-notes.md"
@@ -395,7 +400,8 @@ jobs:
           if ($env:RUNNER_ARCH_VAL -eq "X64") {
             $setup = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1 -ExpandProperty FullName
             if (-not $setup) { throw "Missing NSIS setup.exe for smoke test" }
-            Start-Process -FilePath $setup -ArgumentList "/S" -Wait
+            $installProc = Start-Process -FilePath $setup -ArgumentList "/S" -Wait -PassThru
+            if ($installProc.ExitCode -ne 0) { throw "NSIS silent install failed with exit code $($installProc.ExitCode)" }
             $reg = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SPM Self-Test" -ErrorAction SilentlyContinue
             $installDir = if ($reg -and $reg.InstallLocation) { $reg.InstallLocation.Trim('"').Trim() } else { Join-Path $env:LOCALAPPDATA "SPM Self-Test" }
             $installedExe = Join-Path $installDir "spm-selftest.exe"

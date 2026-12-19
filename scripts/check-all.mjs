@@ -1,8 +1,50 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import process from "node:process";
 
 const skipRust = process.argv.includes("--skip-rust");
 const isWin = process.platform === "win32";
+const parsedTimeout = Number(process.env.CHECK_TIMEOUT_MS);
+const TASK_TIMEOUT_MS =
+  Number.isFinite(parsedTimeout) && parsedTimeout > 0
+    ? parsedTimeout
+    : 10 * 60 * 1000;
+const activeChildren = new Set();
+
+function killChildTree(child, force = false) {
+  if (!child || !child.pid) return;
+  if (isWin) {
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+      stdio: "ignore",
+    });
+    return;
+  }
+  const sig = force ? "SIGKILL" : "SIGTERM";
+  try {
+    process.kill(-child.pid, sig);
+  } catch (err) {
+    if (err && err.code !== "ESRCH") {
+      try {
+        child.kill(sig);
+      } catch (fallbackErr) {
+        if (fallbackErr && fallbackErr.code !== "ESRCH") {
+          console.error(fallbackErr);
+        }
+      }
+    }
+  }
+}
+
+function handleSignal(sig, code) {
+  for (const child of activeChildren) {
+    killChildTree(child, true);
+  }
+  activeChildren.clear();
+  console.error(`check: interrupted by ${sig}`);
+  process.exit(code);
+}
+
+process.on("SIGINT", () => handleSignal("SIGINT", 130));
+process.on("SIGTERM", () => handleSignal("SIGTERM", 143));
 
 function runTask(label, cmd, args) {
   return new Promise((resolve) => {
@@ -13,12 +55,25 @@ function runTask(label, cmd, args) {
     const child = spawn(spawnCmd, spawnArgs, {
       stdio: ["ignore", "pipe", "pipe"],
       env: process.env,
+      detached: !isWin,
     });
+    activeChildren.add(child);
     const out = [];
     let settled = false;
+    let killTimer = null;
+    const timer = setTimeout(() => {
+      out.push(Buffer.from(`Timed out after ${TASK_TIMEOUT_MS}ms\n`));
+      killChildTree(child, false);
+      killTimer = setTimeout(() => killChildTree(child, true), 1500);
+      killTimer.unref();
+    }, TASK_TIMEOUT_MS);
+    timer.unref();
     const finish = (code) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      activeChildren.delete(child);
       const ms = Math.round(performance.now() - start);
       resolve({
         label,
@@ -60,6 +115,7 @@ const staticPromises = [
   runTask("lint", "npm", ["run", "lint"]),
   runTask("comments", "npm", ["run", "lint:comments"]),
   runTask("typecheck", "npm", ["run", "typecheck"]),
+  runTask("buttons", "npm", ["run", "check:buttons"]),
   runTask("vitest", "npm", ["test"]),
   runTask("release-checks", process.execPath, [
     "--test",

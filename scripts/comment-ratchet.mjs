@@ -51,7 +51,7 @@ function countFile(file) {
       comment = true;
       if (text.includes("*/")) block = false;
     } else if (text.startsWith("//")) comment = true;
-    else if (text.startsWith("/*")) {
+    else if (text.startsWith("/*") || text.startsWith("{/*")) {
       comment = true;
       if (!text.includes("*/")) block = true;
     } else if (
@@ -108,6 +108,15 @@ for (const [file, count] of Object.entries(counts)) {
         " comments, " +
         allowed +
         " allowed); run npm run lint:comments:update",
+    );
+  }
+}
+for (const file of Object.keys(baseline)) {
+  if (!Object.hasOwn(counts, file)) {
+    failed = true;
+    console.error(
+      file +
+        ": baseline entry is stale (file missing); run npm run lint:comments:update",
     );
   }
 }

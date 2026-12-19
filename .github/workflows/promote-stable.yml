@@ -171,7 +171,13 @@ jobs:
             esac
           done
           if [ -z "$NON_VERSION" ]; then
-            git checkout --theirs -- "${VERSION_FILES[@]}"
+            MAIN_VER="$(git show "${MAIN_SHA}:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+            DEV_VER="$(git show "origin/dev:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0,"utf8")).version')"
+            USE_SIDE="--ours"
+            if node -e 'const [a,b]=process.argv.slice(1); const p=v=>v.split("-")[0].split(".").map(Number); const pa=p(a),pb=p(b); for(let i=0;i<3;i++){if(pa[i]!==pb[i])process.exit(pa[i]>pb[i]?0:1);} process.exit(a.includes("-")&&!b.includes("-")?1:0);' "$MAIN_VER" "$DEV_VER"; then
+              USE_SIDE="--theirs"
+            fi
+            git checkout "$USE_SIDE" -- "${VERSION_FILES[@]}"
             git add "${VERSION_FILES[@]}"
             git commit --no-edit
             git push origin dev:refs/heads/dev

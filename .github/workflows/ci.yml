@@ -39,14 +39,14 @@ jobs:
           if [[ "${{ github.event_name }}" != "push" ]]; then
             echo "native=true" >> "$GITHUB_OUTPUT"
           elif [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            if git diff --name-only "$BEFORE_SHA" HEAD | grep -Eq '^(src-tauri/|\.github/workflows/ci\.yml$)'; then
+            if git diff --name-only "$BEFORE_SHA" HEAD | grep -Eq '^(src-tauri/|\.github/workflows/ci\.yml$|scripts/smoke-test-runner\.mjs$|rust-toolchain\.toml$|package\.json$|package-lock\.json$)'; then
               echo "native=true" >> "$GITHUB_OUTPUT"
             else
               echo "native=false" >> "$GITHUB_OUTPUT"
             fi
           elif ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             echo "native=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only HEAD~1 HEAD | grep -Eq '^(src-tauri/|\.github/workflows/ci\.yml$)'; then
+          elif git diff --name-only HEAD~1 HEAD | grep -Eq '^(src-tauri/|\.github/workflows/ci\.yml$|scripts/smoke-test-runner\.mjs$|rust-toolchain\.toml$|package\.json$|package-lock\.json$)'; then
             echo "native=true" >> "$GITHUB_OUTPUT"
           else
             echo "native=false" >> "$GITHUB_OUTPUT"

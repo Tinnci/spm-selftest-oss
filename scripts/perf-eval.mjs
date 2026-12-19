@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   closeSync,
   existsSync,
@@ -82,23 +82,42 @@ const CRC_TABLE = (() => {
 })();
 
 const PYTHON_RUNNER = [
-  "import json, os, subprocess, sys, time",
+  "import json, os, subprocess, sys, threading, time",
   "cmd = json.loads(sys.argv[1])",
+  "stdout_capture = sys.argv[2] == '1'",
+  "max_keep = 8388608",
   "t0 = time.perf_counter_ns()",
   "proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)",
-  "out_bytes = 0",
   "stderr_chunks = []",
-  "stdout_capture = sys.argv[2] == '1'",
+  "stderr_kept = 0",
+  "def drain_stderr():",
+  "    global stderr_kept",
+  "    if not proc.stderr:",
+  "        return",
+  "    while True:",
+  "        chunk = proc.stderr.read(65536)",
+  "        if not chunk:",
+  "            break",
+  "        if stderr_kept < max_keep:",
+  "            keep = chunk[: max_keep - stderr_kept]",
+  "            stderr_chunks.append(keep)",
+  "            stderr_kept += len(keep)",
+  "err_thread = threading.Thread(target=drain_stderr, daemon=True)",
+  "err_thread.start()",
+  "out_bytes = 0",
   "out_chunks = []",
+  "out_kept = 0",
   "if proc.stdout:",
   "    while True:",
   "        chunk = proc.stdout.read(65536)",
   "        if not chunk:",
   "            break",
   "        out_bytes += len(chunk)",
-  "        if stdout_capture and out_bytes <= 8388608:",
-  "            out_chunks.append(chunk)",
-  "stderr_data = proc.stderr.read() if proc.stderr else b''",
+  "        if stdout_capture and out_kept < max_keep:",
+  "            keep = chunk[: max_keep - out_kept]",
+  "            out_chunks.append(keep)",
+  "            out_kept += len(keep)",
+  "err_thread.join()",
   "_, status, rusage = os.wait4(proc.pid, 0)",
   "wall_ms = (time.perf_counter_ns() - t0) / 1e6",
   "exit_code = os.waitstatus_to_exitcode(status)",
@@ -108,11 +127,87 @@ const PYTHON_RUNNER = [
   "    'wallMs': wall_ms,",
   "    'peakRssKb': rss_kb,",
   "    'stdoutBytes': out_bytes,",
-  "    'stderr': stderr_data.decode('utf-8', 'replace'),",
+  "    'stderr': b''.join(stderr_chunks).decode('utf-8', 'replace'),",
   "    'stdout': b''.join(out_chunks).decode('utf-8', 'replace') if stdout_capture else '',",
   "}",
   "print(json.dumps(payload))",
 ].join("\n");
+
+let activeChild = null;
+
+function killProcessTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], {
+      stdio: "ignore",
+    });
+    return;
+  }
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch (err) {
+    if (err && err.code !== "ESRCH") {
+      try {
+        child.kill("SIGKILL");
+      } catch (fallbackErr) {
+        if (fallbackErr && fallbackErr.code !== "ESRCH") {
+          console.error(fallbackErr);
+        }
+      }
+    }
+  }
+}
+
+function spawnBuffered(cmd, args, opts = {}) {
+  const maxKeepBytes = opts.maxKeepBytes ?? 8 * 1024 * 1024;
+  const captureStdout = opts.captureStdout ?? true;
+  return new Promise((done) => {
+    const start = performance.now();
+    const child = spawn(cmd, args, {
+      env: opts.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    activeChild = child;
+    const outChunks = [];
+    const errChunks = [];
+    let outBytes = 0;
+    let outKept = 0;
+    let errKept = 0;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      activeChild = null;
+      done({
+        status: result.status ?? null,
+        signal: result.signal ?? null,
+        error: result.error ?? null,
+        wallMs: performance.now() - start,
+        stdoutBytes: outBytes,
+        stdout: captureStdout ? Buffer.concat(outChunks).toString("utf8") : "",
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+      });
+    };
+    child.stdout.on("data", (chunk) => {
+      outBytes += chunk.length;
+      if (captureStdout && outKept < maxKeepBytes) {
+        const slice = chunk.subarray(0, maxKeepBytes - outKept);
+        outChunks.push(slice);
+        outKept += slice.length;
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      if (errKept < maxKeepBytes) {
+        const slice = chunk.subarray(0, maxKeepBytes - errKept);
+        errChunks.push(slice);
+        errKept += slice.length;
+      }
+    });
+    child.on("error", (error) => finish({ error }));
+    child.on("close", (status, signal) => finish({ status, signal }));
+  });
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -195,8 +290,8 @@ function resolveCliBinary(explicit) {
   const exe =
     process.platform === "win32" ? "spm-selftest-cli.exe" : "spm-selftest-cli";
   const candidates = [
-    resolve("src-tauri", "target", "debug", exe),
     resolve("src-tauri", "target", "release", exe),
+    resolve("src-tauri", "target", "debug", exe),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) {
@@ -210,10 +305,23 @@ function resolveCliBinary(explicit) {
 
 function detectRssMethod() {
   if (existsSync("/usr/bin/time")) {
-    return "usr_bin_time";
+    const probe = spawnSync("/usr/bin/time", ["-v", "true"], {
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    if (
+      !probe.error &&
+      probe.status === 0 &&
+      /Maximum resident set size \(kbytes\):\s+\d+/.test(probe.stderr ?? "")
+    ) {
+      return "usr_bin_time";
+    }
   }
-  const py = spawnSync("python3", ["--version"], { encoding: "utf8" });
-  if (py.status === 0) {
+  const py = spawnSync("python3", ["--version"], {
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if (!py.error && py.status === 0) {
     return "python3_wait4";
   }
   return "proc_self_status_fallback";
@@ -229,29 +337,35 @@ function readSelfVmHwmKb() {
   }
 }
 
-function runMeasuredProcess(cmd, args, env, rssMethod, captureStdout) {
+async function runMeasuredProcess(cmd, args, env, rssMethod, captureStdout) {
   if (rssMethod === "usr_bin_time") {
-    const start = performance.now();
-    const res = spawnSync("/usr/bin/time", ["-v", cmd, ...args], {
+    const res = await spawnBuffered("/usr/bin/time", ["-v", cmd, ...args], {
       env,
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
+      captureStdout,
     });
-    const wallMs = performance.now() - start;
-    const stderr = res.stderr ?? "";
-    const match = stderr.match(/Maximum resident set size \(kbytes\):\s+(\d+)/);
-    const stdout = res.stdout ?? "";
+    if (res.error) {
+      throw new Error(`/usr/bin/time failed: ${res.error.message}`);
+    }
+    const match = res.stderr.match(
+      /Maximum resident set size \(kbytes\):\s+(\d+)/,
+    );
+    const exitCode = res.status ?? 1;
+    if (exitCode === 0 && !match) {
+      throw new Error(
+        "/usr/bin/time output missing Maximum resident set size field",
+      );
+    }
     return {
-      exitCode: res.status ?? 1,
-      wallMs,
+      exitCode,
+      wallMs: res.wallMs,
       peakRssKb: match ? Number(match[1]) : 0,
-      stdoutBytes: Buffer.byteLength(stdout, "utf8"),
-      stderr,
-      stdout: captureStdout ? stdout : "",
+      stdoutBytes: res.stdoutBytes,
+      stderr: res.stderr,
+      stdout: captureStdout ? res.stdout : "",
     };
   }
   if (rssMethod === "python3_wait4") {
-    const res = spawnSync(
+    const res = await spawnBuffered(
       "python3",
       [
         "-c",
@@ -261,30 +375,31 @@ function runMeasuredProcess(cmd, args, env, rssMethod, captureStdout) {
       ],
       {
         env,
-        encoding: "utf8",
-        maxBuffer: 64 * 1024 * 1024,
+        captureStdout: true,
+        maxKeepBytes: 16 * 1024 * 1024,
       },
     );
+    if (res.error) {
+      throw new Error(
+        `python3 measurement runner failed: ${res.error.message}`,
+      );
+    }
     if (res.status !== 0) {
       throw new Error(`python3 measurement runner failed: ${res.stderr}`);
     }
     return JSON.parse(res.stdout);
   }
-  const start = performance.now();
-  const res = spawnSync(cmd, args, {
-    env,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  const wallMs = performance.now() - start;
-  const stdout = res.stdout ?? "";
+  const res = await spawnBuffered(cmd, args, { env, captureStdout });
+  if (res.error) {
+    throw new Error(`CLI spawn failed: ${res.error.message}`);
+  }
   return {
     exitCode: res.status ?? 1,
-    wallMs,
+    wallMs: res.wallMs,
     peakRssKb: readSelfVmHwmKb(),
-    stdoutBytes: Buffer.byteLength(stdout, "utf8"),
-    stderr: res.stderr ?? "",
-    stdout: captureStdout ? stdout : "",
+    stdoutBytes: res.stdoutBytes,
+    stderr: res.stderr,
+    stdout: captureStdout ? res.stdout : "",
   };
 }
 
@@ -674,7 +789,7 @@ function buildCommands(fixture, cfg) {
   return cmds;
 }
 
-function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
+async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
   const cfg = WORKLOADS[tier];
   const fixture = seedTierFixture(sandboxRoot, tier, opts.fullSize);
   const env = {
@@ -686,7 +801,7 @@ function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
   for (const spec of buildCommands(fixture, cfg)) {
     let warmupExitCode = null;
     for (let w = 0; w < opts.warmup; w += 1) {
-      const res = runMeasuredProcess(
+      const res = await runMeasuredProcess(
         cliPath,
         spec.args,
         env,
@@ -709,7 +824,13 @@ function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
     let stdoutBytes = 0;
     let backendPerfEvents = 0;
     for (let r = 0; r < opts.runs; r += 1) {
-      const res = runMeasuredProcess(cliPath, spec.args, env, rssMethod, false);
+      const res = await runMeasuredProcess(
+        cliPath,
+        spec.args,
+        env,
+        rssMethod,
+        false,
+      );
       if (!spec.expectedExitCodes.includes(res.exitCode)) {
         throw new Error(
           `CLI ${tier}/${spec.name} run ${r + 1} failed (exit ${res.exitCode}): ${res.stderr.trim()}`,
@@ -748,7 +869,7 @@ function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
   };
 }
 
-function runUiBench(tier, opts, sandboxRoot) {
+async function runUiBench(tier, opts, sandboxRoot) {
   const perfUiPath = resolve("tests", "perf-ui.mjs");
   if (!existsSync(perfUiPath)) {
     throw new Error(`UI perf harness not found: ${perfUiPath}`);
@@ -768,10 +889,14 @@ function runUiBench(tier, opts, sandboxRoot) {
   if (opts.uiDist) {
     args.push("--dist", opts.uiDist);
   }
-  const res = spawnSync(process.execPath, args, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
+  const res = await spawnBuffered(process.execPath, args, {
+    captureStdout: true,
   });
+  if (res.error) {
+    throw new Error(
+      `perf-ui.mjs spawn failed for ${tier}: ${res.error.message}`,
+    );
+  }
   if (res.status !== 0) {
     throw new Error(
       `perf-ui.mjs failed for ${tier} (exit ${res.status}): ${(res.stderr || res.stdout).trim()}`,
@@ -793,6 +918,57 @@ function detectCliProfile(cliPath) {
   return "custom";
 }
 
+function validateBaselineCompatibility(baseline, report, { forMerge }) {
+  const retainedCli = forMerge
+    ? Object.keys(baseline.cli ?? {}).filter(
+        (tier) => !Object.hasOwn(report.cli, tier),
+      )
+    : [];
+  const retainedUi = forMerge
+    ? Object.keys(baseline.ui ?? {}).filter(
+        (tier) => !Object.hasOwn(report.ui, tier),
+      )
+    : [];
+  if (forMerge && retainedCli.length === 0 && retainedUi.length === 0) {
+    return;
+  }
+  const baseProfile = baseline.config?.cliProfile;
+  if (baseProfile && baseProfile !== report.config.cliProfile) {
+    throw new Error(
+      `Baseline cliProfile mismatch: baseline=${baseProfile} vs current=${report.config.cliProfile}`,
+    );
+  }
+  const baseRss = baseline.environment?.rssMethod;
+  if (baseRss && baseRss !== report.environment.rssMethod) {
+    throw new Error(
+      `Baseline rssMethod mismatch: baseline=${baseRss} vs current=${report.environment.rssMethod}`,
+    );
+  }
+  if (!forMerge) {
+    for (const [tier, uiData] of Object.entries(report.ui)) {
+      const baseMode = baseline.ui?.[tier]?.mode;
+      if (baseMode && baseMode !== uiData.mode) {
+        throw new Error(
+          `Baseline UI mode mismatch for ${tier}: baseline=${baseMode} vs current=${uiData.mode}`,
+        );
+      }
+    }
+  } else {
+    for (const tier of retainedUi) {
+      const baseMode = baseline.ui?.[tier]?.mode;
+      if (
+        baseMode &&
+        Object.keys(report.ui).length > 0 &&
+        baseMode !== report.config.uiMode
+      ) {
+        throw new Error(
+          `Cannot merge baseline UI mode mismatch: retained ${tier}=${baseMode} vs current=${report.config.uiMode}`,
+        );
+      }
+    }
+  }
+}
+
 function compareWithBaseline(report, baselinePath, thresholdPct) {
   const resolved = resolve(baselinePath);
   if (!existsSync(resolved)) {
@@ -805,6 +981,7 @@ function compareWithBaseline(report, baselinePath, thresholdPct) {
     };
   }
   const baseline = JSON.parse(readFileSync(resolved, "utf8"));
+  validateBaselineCompatibility(baseline, report, { forMerge: false });
   const metrics = [];
   const regressions = [];
 
@@ -937,20 +1114,50 @@ function buildBaselinePayload(report) {
   };
 }
 
-function main() {
+async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const cliPath = resolveCliBinary(opts.cli);
   const rssMethod = detectRssMethod();
   const cpus = os.cpus();
   const sandboxRoot = mkdtempSync(join(os.tmpdir(), "spm-perf-"));
+  let cleaned = false;
+  const cleanupSandbox = () => {
+    if (cleaned || opts.keepTemp) return;
+    cleaned = true;
+    rmSync(sandboxRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 100,
+    });
+  };
+  const onSignal = (sig, code) => {
+    if (activeChild) {
+      killProcessTree(activeChild);
+      activeChild = null;
+    }
+    cleanupSandbox();
+    console.error(`perf-eval interrupted by ${sig}`);
+    process.exit(code);
+  };
+  const onSigint = () => onSignal("SIGINT", 130);
+  const onSigterm = () => onSignal("SIGTERM", 143);
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
 
   try {
     const cli = {};
     const ui = {};
     for (const tier of opts.tiers) {
-      cli[tier] = benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot);
+      cli[tier] = await benchmarkCliTier(
+        cliPath,
+        tier,
+        opts,
+        rssMethod,
+        sandboxRoot,
+      );
       if (!opts.skipUi) {
-        ui[tier] = runUiBench(tier, opts, sandboxRoot);
+        ui[tier] = await runUiBench(tier, opts, sandboxRoot);
       }
     }
 
@@ -989,6 +1196,9 @@ function main() {
       const existing = existsSync(targetBaseline)
         ? JSON.parse(readFileSync(targetBaseline, "utf8"))
         : {};
+      if (Object.keys(existing).length > 0) {
+        validateBaselineCompatibility(existing, report, { forMerge: true });
+      }
       const next = buildBaselinePayload(report);
       const merged = {
         ...next,
@@ -1042,14 +1252,14 @@ function main() {
       process.exitCode = 1;
     }
   } finally {
-    if (!opts.keepTemp) {
-      rmSync(sandboxRoot, { recursive: true, force: true });
-    }
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+    cleanupSandbox();
   }
 }
 
 try {
-  main();
+  await main();
 } catch (err) {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);

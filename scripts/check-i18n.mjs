@@ -10,6 +10,10 @@ const RUST_CHECKS_PATH = path.join(
   ROOT,
   "src-tauri/crates/spm-selftest-core/src/checks.rs",
 );
+const RUST_PREFLIGHT_PATH = path.join(
+  ROOT,
+  "src-tauri/crates/spm-selftest-core/src/self_test/preflight.rs",
+);
 
 const en = JSON.parse(fs.readFileSync(EN_PATH, "utf8"));
 const zh = JSON.parse(fs.readFileSync(ZH_PATH, "utf8"));
@@ -85,24 +89,34 @@ for (const file of walkSourceFiles(SRC_DIR)) {
   }
 }
 
-if (fs.existsSync(RUST_CHECKS_PATH)) {
-  const rustSrc = fs.readFileSync(RUST_CHECKS_PATH, "utf8");
+function verifyRustCheckCodes(filePath, pattern, sourceLabel) {
+  if (!fs.existsSync(filePath)) return;
+  const rustSrc = fs.readFileSync(filePath, "utf8");
   const prodSrc = rustSrc.split("#[cfg(test)]")[0] ?? rustSrc;
-  const checkCodePattern =
-    /\bcheck(?:_with)?\(\s*(?:"(?:error|warn|pass|info)"|[a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*"([a-z0-9_]+)"/g;
   const rustCodes = new Set();
-  for (const match of prodSrc.matchAll(checkCodePattern)) {
+  for (const match of prodSrc.matchAll(pattern)) {
     rustCodes.add(match[1]);
   }
   for (const code of rustCodes) {
     const localeKey = `selftest.check.${code}`;
     if (!enKeys.has(localeKey) || !zhKeys.has(localeKey)) {
       errors.push(
-        `Missing locale key for Rust check code "${code}": ${localeKey}`,
+        `Missing locale key for Rust ${sourceLabel} code "${code}": ${localeKey}`,
       );
     }
   }
 }
+
+verifyRustCheckCodes(
+  RUST_CHECKS_PATH,
+  /\b(?:check(?:_with)?|with)\(\s*(?:"(?:error|warn|pass|info)"|[a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*"([a-z0-9_]+)"/g,
+  "check",
+);
+verifyRustCheckCodes(
+  RUST_PREFLIGHT_PATH,
+  /\bpreflight_check\(\s*(?:"(?:error|warn|pass|info)"|[a-zA-Z_][a-zA-Z0-9_]*)\s*,\s*"([a-z0-9_]+)"/g,
+  "preflight check",
+);
 
 if (errors.length > 0) {
   console.error(`i18n check failed with ${errors.length} issue(s):`);
@@ -113,5 +127,5 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `i18n check passed (${enKeys.size} keys verified across en.json, zh-CN.json, src/, and checks.rs).`,
+  `i18n check passed (${enKeys.size} keys verified across en.json, zh-CN.json, src/, checks.rs, and preflight.rs).`,
 );

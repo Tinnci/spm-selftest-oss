@@ -4,11 +4,26 @@ import { fileURLToPath } from "node:url";
 
 const VERSION_FILES = new Set([
   "package.json",
+  "packages/selftest-ui/package.json",
   "package-lock.json",
   "src-tauri/tauri.conf.json",
   "src-tauri/Cargo.toml",
+  "src-tauri/crates/spm-selftest-core/Cargo.toml",
+  "src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml",
   "src-tauri/Cargo.lock",
 ]);
+
+const CARGO_TOML_FILES = new Set([
+  "src-tauri/Cargo.toml",
+  "src-tauri/crates/spm-selftest-core/Cargo.toml",
+  "src-tauri/crates/tauri-plugin-spm-selftest/Cargo.toml",
+]);
+
+const CARGO_LOCK_CRATES = [
+  "spm-selftest",
+  "spm-selftest-core",
+  "tauri-plugin-spm-selftest",
+];
 
 const LOCALE_EN = "src/locales/en.json";
 const LOCALE_ZH = "src/locales/zh-CN.json";
@@ -35,25 +50,37 @@ function readStagedOrHead(file) {
 
 function extractVersion(file, content) {
   if (!content) return null;
-  if (file === "package.json" || file === "src-tauri/tauri.conf.json") {
+  if (
+    file === "package.json" ||
+    file === "packages/selftest-ui/package.json" ||
+    file === "src-tauri/tauri.conf.json"
+  ) {
     return JSON.parse(content).version ?? null;
   }
   if (file === "package-lock.json") {
     const lock = JSON.parse(content);
-    return `${lock.version ?? ""}|${lock.packages?.[""]?.version ?? ""}`;
+    return [
+      lock.version ?? "",
+      lock.packages?.[""]?.version ?? "",
+      lock.packages?.["packages/selftest-ui"]?.version ?? "",
+    ].join("|");
   }
-  if (file === "src-tauri/Cargo.toml") {
+  if (CARGO_TOML_FILES.has(file)) {
     return (
       content.match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m)?.[1] ??
       null
     );
   }
   if (file === "src-tauri/Cargo.lock") {
-    return (
-      content.match(
-        /^\[\[package\]\]\nname = "spm-selftest"\nversion = "([^"]+)"/m,
-      )?.[1] ?? null
-    );
+    return CARGO_LOCK_CRATES.map(
+      (crateName) =>
+        content.match(
+          new RegExp(
+            `^\\[\\[package\\]\\]\\nname = "${crateName}"\\nversion = "([^"]+)"`,
+            "m",
+          ),
+        )?.[1] ?? "",
+    ).join("|");
   }
   return null;
 }
@@ -138,14 +165,36 @@ if (staged.includes(LOCALE_EN) || staged.includes(LOCALE_ZH)) {
   }
 }
 
-if (staged.some((file) => /^(src|tests)\/.*\.(ts|tsx)$/.test(file))) {
+const shouldCheckI18n =
+  staged.includes(LOCALE_EN) ||
+  staged.includes(LOCALE_ZH) ||
+  staged.some((file) => /^src\/.*\.(ts|tsx)$/.test(file)) ||
+  staged.includes("src-tauri/crates/spm-selftest-core/src/checks.rs") ||
+  staged.includes(
+    "src-tauri/crates/spm-selftest-core/src/self_test/preflight.rs",
+  );
+if (shouldCheckI18n && existsSync(LOCALE_EN) && existsSync(LOCALE_ZH)) {
+  runNodeScript("./check-i18n.mjs");
+}
+
+if (
+  staged.some((file) =>
+    /^(src|src-tauri\/src|src-tauri\/tests|scripts|\.github)\/.*\.(rs|ts|tsx|css|mjs|js|yml|yaml)$/.test(
+      file,
+    ),
+  )
+) {
   runNodeScript("./comment-ratchet.mjs");
 }
 
 const prettierFiles = staged.filter(
   (file) =>
     file !== "package-lock.json" &&
-    (/^(src|tests|scripts)\/.*\.(ts|tsx|js|mjs|json)$/.test(file) ||
+    (/^src\/.*\.(ts|tsx)$/.test(file) ||
+      /^packages\/selftest-ui\/(src|scripts)\/.*\.(ts|tsx|mjs)$/.test(file) ||
+      /^packages\/selftest-ui\/[^/]+\.(ts|json)$/.test(file) ||
+      /^tests\/.*\.(ts|tsx)$/.test(file) ||
+      /^scripts\/.*\.mjs$/.test(file) ||
       /^[^/]+\.(js|ts|json|html)$/.test(file)),
 );
 if (prettierFiles.length > 0 && existsSync("node_modules/prettier")) {
@@ -154,13 +203,13 @@ if (prettierFiles.length > 0 && existsSync("node_modules/prettier")) {
     "--check",
     "--cache",
     "--cache-location",
-    "node_modules/.cache/prettier",
+    "node_modules/.cache/prettier.json",
     ...prettierFiles,
   ]);
 }
 
 const eslintFiles = staged.filter((file) =>
-  /^(src|tests|scripts)\/.*\.(ts|tsx|js|mjs)$/.test(file),
+  /^(src|tests|scripts|packages\/selftest-ui)\/.*\.(ts|tsx|js|mjs)$/.test(file),
 );
 if (eslintFiles.length > 0 && existsSync("node_modules/eslint")) {
   runBin("npx", [
@@ -179,6 +228,7 @@ if (
 ) {
   runBin("cargo", [
     "fmt",
+    "--all",
     "--manifest-path",
     "src-tauri/Cargo.toml",
     "--check",

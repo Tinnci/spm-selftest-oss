@@ -60,6 +60,50 @@ test("registered desktop commands have permission in the main window", () => {
   }
 });
 
+test("plugin commands match build manifest and default permissions", () => {
+  const read = (file) =>
+    readFileSync(
+      new URL(
+        `../src-tauri/crates/tauri-plugin-spm-selftest/${file}`,
+        import.meta.url,
+      ),
+      "utf8",
+    );
+  const handlers = read("src/lib.rs").match(
+    /tauri::generate_handler!\[([^\]]+)\]/,
+  );
+  const manifest = read("build.rs").match(
+    /const\s+COMMANDS:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]/,
+  );
+  const defaultToml = read("permissions/default.toml");
+  assert.ok(handlers && manifest);
+  const handlerNames = Array.from(
+    handlers[1].matchAll(/commands::(\w+)/g),
+    ([, name]) => name,
+  );
+  const declared = new Set(
+    Array.from(manifest[1].matchAll(/"(\w+)"/g), ([, name]) => name),
+  );
+  const granted = new Set(
+    Array.from(defaultToml.matchAll(/"(allow-[^"]+)"/g), ([, perm]) => perm),
+  );
+  assert.equal(handlerNames.length, declared.size);
+  for (const name of handlerNames) {
+    assert.ok(declared.has(name), `Missing plugin manifest command ${name}`);
+    const permission = `allow-${name.replaceAll("_", "-")}`;
+    assert.ok(
+      granted.has(permission),
+      `Missing plugin default permission ${permission}`,
+    );
+  }
+  for (const name of declared) {
+    assert.ok(
+      handlerNames.includes(name),
+      `Plugin manifest command ${name} is not registered in generate_handler!`,
+    );
+  }
+});
+
 test("frontend Tauri core and plugin API calls have permissions in the main window", () => {
   const { permissions } = JSON.parse(
     readFileSync(
@@ -609,6 +653,10 @@ test("dual-channel workflows keep dev, promote-stable, and dev-latest pointer wi
 
   const ci = readWorkflow("ci.yml");
   assert.match(ci, /branches:\s*\[main,\s*dev\]/);
+  assert.match(ci, /scripts\/smoke-test-runner\\\.mjs\$/);
+  assert.match(ci, /rust-toolchain\\\.toml\$/);
+  assert.match(ci, /package\\\.json\$/);
+  assert.match(ci, /package-lock\\\.json\$/);
 
   const cut = readWorkflow("cut-release.yml");
   assert.match(cut, /-\s*dev/);
@@ -619,6 +667,11 @@ test("dual-channel workflows keep dev, promote-stable, and dev-latest pointer wi
   assert.match(promote, /source_ref:/);
   assert.match(promote, /chore\(release\):/);
   assert.match(promote, /release\.yml --ref main/);
+  const backSync = promote.slice(promote.indexOf("Sync main back to dev"));
+  assert.match(backSync, /MAIN_VER=/);
+  assert.match(backSync, /DEV_VER=/);
+  assert.match(backSync, /USE_SIDE="--ours"/);
+  assert.match(backSync, /USE_SIDE="--theirs"/);
 
   const release = readWorkflow("release.yml");
   assert.match(release, /previous_tag_name/);
@@ -626,6 +679,12 @@ test("dual-channel workflows keep dev, promote-stable, and dev-latest pointer wi
   assert.match(release, /generate-release-notes\.mjs/);
   assert.match(release, /--promoted-from/);
   assert.match(release, /smoke-test-runner\.mjs/);
+  assert.match(release, /jq -sr --arg tag "\$RELEASE_TAG" '\[add\[\]/);
+  assert.match(
+    release,
+    /Start-Process -FilePath \$setup -ArgumentList "\/S" -Wait -PassThru/,
+  );
+  assert.match(release, /\$installProc\.ExitCode -ne 0/);
   assert.match(ci, /ci-frontend-dist/);
   assert.match(ci, /smoke-test-runner\.mjs/);
 
@@ -766,6 +825,37 @@ test("all details summaries hide native disclosure marker and render a Chevron v
   assert.deepEqual(violations, []);
 });
 
+function findJsxOpeningTags(source, tagName) {
+  const tags = [];
+  const startRegex = new RegExp(`<${tagName}\\b`, "g");
+  for (const match of source.matchAll(startRegex)) {
+    let i = match.index + match[0].length;
+    let braceDepth = 0;
+    let quote = null;
+    while (i < source.length) {
+      const ch = source[i];
+      if (quote) {
+        if (ch === "\\") {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'" || ch === "`") {
+        quote = ch;
+      } else if (ch === "{") {
+        braceDepth += 1;
+      } else if (ch === "}") {
+        if (braceDepth > 0) braceDepth -= 1;
+      } else if (ch === ">" && braceDepth === 0) {
+        tags.push(source.slice(match.index, i + 1));
+        break;
+      }
+      i += 1;
+    }
+  }
+  return tags;
+}
+
 test("UI controls outside ui/ use standardized Button, NativeSelect, Checkbox, and RadioGroup primitives", () => {
   const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
   const violations = [];
@@ -780,18 +870,28 @@ test("UI controls outside ui/ use standardized Button, NativeSelect, Checkbox, a
         for (const [pattern, label] of [
           [/<select\b/g, "raw <select> (use NativeSelect)"],
           [/<button\b/g, "raw <button> (use Button)"],
-          [
-            /<input\b[^>]*type=["']checkbox["'][^>]*>/g,
-            'raw <input type="checkbox"> (use Checkbox)',
-          ],
-          [
-            /<input\b[^>]*type=["']radio["'][^>]*>/g,
-            'raw <input type="radio"> (use RadioGroupItem)',
-          ],
         ]) {
           const count = Array.from(text.matchAll(pattern)).length;
           for (let i = 0; i < count; i += 1) {
             violations.push(`${full}: ${label}`);
+          }
+        }
+        for (const tag of findJsxOpeningTags(text, "input")) {
+          if (
+            /\btype\s*=\s*(?:["']checkbox["']|\{\s*["']checkbox["']\s*\})/.test(
+              tag,
+            )
+          ) {
+            violations.push(
+              `${full}: raw <input type="checkbox"> (use Checkbox)`,
+            );
+          }
+          if (
+            /\btype\s*=\s*(?:["']radio["']|\{\s*["']radio["']\s*\})/.test(tag)
+          ) {
+            violations.push(
+              `${full}: raw <input type="radio"> (use RadioGroupItem)`,
+            );
           }
         }
       }
@@ -904,4 +1004,45 @@ Short structured summary.
     "utf8",
   );
   assert.match(releaseWorkflow, /generate-whats-new\.mjs/);
+  const frontendJob = releaseWorkflow.slice(
+    releaseWorkflow.indexOf("  frontend:"),
+    releaseWorkflow.indexOf("  draft:"),
+  );
+  assert.match(frontendJob, /needs:\s*\[draft\]/);
+  assert.match(frontendJob, /repos\/\$GH_REPO\/releases\/\$RELEASE_ID/);
+  assert.doesNotMatch(frontendJob, /run:\s*npm run build\b/);
+  assert.match(frontendJob, /npx --no-install vite build/);
+});
+
+test("smoke-test-runner matches app.log error format across all scopes and validates timeout", (t) => {
+  const runnerSrc = readFileSync(
+    fileURLToPath(new URL("./smoke-test-runner.mjs", import.meta.url)),
+    "utf8",
+  );
+  for (const scope of [
+    "panic",
+    "unhandledrejection",
+    "smoke",
+    "react",
+    "window-error",
+    "preload-error",
+  ]) {
+    assert.ok(
+      runnerSrc.includes(`"[ERROR] [${scope}]"`),
+      `smoke-test-runner.mjs missing [ERROR] [${scope}]`,
+    );
+  }
+  const dir = tempDir(t);
+  for (const bad of ["abc", "0", "-5"]) {
+    const res = run(
+      dir,
+      "smoke-test-runner.mjs",
+      "--bin",
+      "fake",
+      "--timeout-ms",
+      bad,
+    );
+    assert.equal(res.status, 1);
+    assert.match(res.stderr, /Invalid --timeout-ms/);
+  }
 });
