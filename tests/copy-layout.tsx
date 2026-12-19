@@ -62,7 +62,7 @@ export function measureCopyLayout(container: HTMLElement) {
   const pairs = [
     [".selftest-kv-value", ".selftest-copy-value"],
     [".selftest-mono-item-text", ".selftest-mono-item-icon"],
-    ["button[aria-expanded]", '[data-slot="button"]'],
+    ["button[aria-expanded]", '[data-slot="button"]:not([aria-expanded])'],
     ["pre", ".selftest-pre-copy"],
   ];
   const failures: string[] = [];
