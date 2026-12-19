@@ -12,7 +12,8 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1430 --strictPort",
     "typecheck": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/tsbuildinfo",
-    "build": "npm run typecheck && vite build",
+    "build": "npm run generate:whats-new && npm run typecheck && vite build",
+    "generate:whats-new": "node scripts/generate-whats-new.mjs",
     "tauri": "tauri",
     "desktop:build": "npm run build && cargo build --locked --manifest-path src-tauri/Cargo.toml --bins",
     "desktop:package": "node scripts/package-desktop.mjs",

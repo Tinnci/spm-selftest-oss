@@ -7,6 +7,7 @@ import {
   Languages,
   Moon,
   Settings,
+  Sparkles,
   Sun,
   Upload,
   X,
@@ -39,6 +40,10 @@ import { SelfTestPlugin } from "./SelfTestPage";
 import { SettingsDialog } from "./SettingsDialog";
 import { DirectFlashDialog } from "./components/direct-flash-dialog";
 import { WelcomeGuide } from "./components/welcome-guide";
+import {
+  CURRENT_ANNOUNCEMENT_ID,
+  WhatsNewDialog,
+} from "./components/whats-new-dialog";
 import { importSelfTestBackup } from "./api/self_test";
 import {
   configureFlashToolPath,
@@ -110,9 +115,14 @@ function AppShell() {
     id: number;
   } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const [view, setView] = useState<"selftest" | "flash" | "guide">("selftest");
   const [currentTheme, setCurrentTheme] = useState(themePreference);
   const [preferences, setPreferences] = useState(readPreferences);
+  const onboardedBeforeLaunchRef = useRef(preferences.guideDismissed);
+  const autoShownAnnouncementRef = useRef(false);
+  const hasUnreadAnnouncement =
+    preferences.lastSeenAnnouncement !== CURRENT_ANNOUNCEMENT_ID;
   const [closePromptKey, setClosePromptKey] = useState<string | null>(null);
   const [version, setVersion] = useState("");
   const [busy, setBusy] = useState(false);
@@ -217,6 +227,44 @@ function AppShell() {
       .then(setVersion)
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (
+      autoShownAnnouncementRef.current ||
+      !onboardedBeforeLaunchRef.current ||
+      !hasUnreadAnnouncement ||
+      !version ||
+      view !== "selftest" ||
+      settings ||
+      shortcutsOpen ||
+      closePromptKey !== null ||
+      flashingBusy ||
+      busy
+    ) {
+      return;
+    }
+    autoShownAnnouncementRef.current = true;
+    setWhatsNewOpen(true);
+  }, [
+    hasUnreadAnnouncement,
+    version,
+    view,
+    settings,
+    shortcutsOpen,
+    closePromptKey,
+    flashingBusy,
+    busy,
+  ]);
+
+  const handleWhatsNewOpenChange = useCallback(
+    (next: boolean) => {
+      setWhatsNewOpen(next);
+      if (!next) {
+        updatePreferences({ lastSeenAnnouncement: CURRENT_ANNOUNCEMENT_ID });
+      }
+    },
+    [updatePreferences],
+  );
 
   const uiReadyLoggedRef = useRef(false);
   useEffect(() => {
@@ -555,6 +603,31 @@ function AppShell() {
             <TooltipTrigger
               render={
                 <Button
+                  variant={whatsNewOpen ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  className="whats-new-trigger"
+                  aria-label={t(
+                    hasUnreadAnnouncement
+                      ? "whatsNew.triggerUnread"
+                      : "whatsNew.trigger",
+                  )}
+                  aria-haspopup="dialog"
+                  aria-expanded={whatsNewOpen}
+                  onClick={() => setWhatsNewOpen(true)}
+                >
+                  <Sparkles aria-hidden="true" />
+                  {hasUnreadAnnouncement ? (
+                    <span className="whats-new-unread-dot" aria-hidden="true" />
+                  ) : null}
+                </Button>
+              }
+            />
+            <TooltipContent>{t("whatsNew.trigger")}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("selftest.shortcuts.title")}
@@ -768,6 +841,12 @@ function AppShell() {
           </div>
         </div>
       ) : null}
+
+      <WhatsNewDialog
+        open={whatsNewOpen}
+        onOpenChange={handleWhatsNewOpenChange}
+        version={version ? `v${version.replace(/^v/i, "")}` : undefined}
+      />
 
       <Dialog
         open={closePromptKey !== null}

@@ -75,6 +75,7 @@ export type AppPreferences = {
   sidebarDensity: "comfortable" | "compact";
   perfMode: HostPerfModePref;
   updateChannel: UpdateChannel | null;
+  lastSeenAnnouncement: string;
 };
 
 const DEFAULT: AppPreferences = {
@@ -88,6 +89,7 @@ const DEFAULT: AppPreferences = {
   sidebarDensity: "comfortable",
   perfMode: "auto",
   updateChannel: null,
+  lastSeenAnnouncement: "",
 };
 
 export function resolveUpdateChannel(
@@ -176,6 +178,10 @@ export function readPreferences(): AppPreferences {
         parsed.updateChannel === "stable" || parsed.updateChannel === "dev"
           ? parsed.updateChannel
           : null,
+      lastSeenAnnouncement:
+        typeof parsed.lastSeenAnnouncement === "string"
+          ? parsed.lastSeenAnnouncement
+          : "",
     };
   } catch {
     return DEFAULT;

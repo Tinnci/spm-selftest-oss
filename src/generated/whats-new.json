@@ -1,0 +1,74 @@
+{
+  "id": "v0.1.69",
+  "version": "v0.1.69",
+  "publishedAt": "2026-12-18",
+  "title": "What's new",
+  "titleZh": "新功能速览",
+  "subtitle": "Recent highlights in preflight checks, MADA lock evaluation, and flash safety.",
+  "subtitleZh": "交付物预检工作台、锁 MADA 范围管理与刷机安全加固的最新改进。",
+  "slides": [
+    {
+      "id": "preflight",
+      "badge": "Preflight",
+      "badgeZh": "发布预检",
+      "title": "Deliverable-checklist preflight workbench",
+      "titleZh": "交付物清单预检工作台",
+      "description": "Prescan release folders or a single target_files.zip with instant deliverable status and live progress.",
+      "descriptionZh": "快速预扫发布目录或单个 target_files.zip，实时展示交付物就绪状态与校验进度。",
+      "image": null,
+      "alt": null,
+      "altZh": null,
+      "visual": "preflight",
+      "points": [
+        "Lists required and platform-dependent files in matching preflight order and clears stale targets automatically.",
+        "Reports corrupt archives live during validation and cancels in-flight prescans when preflight starts."
+      ],
+      "pointsZh": [
+        "按与正式预检一致的顺序展示候选文件，并在目标包消失时自动清理失效复用提示。",
+        "校验失败时实时报告损坏状态，启动正式预检时自动取消未完成的预扫任务。"
+      ]
+    },
+    {
+      "id": "mada",
+      "badge": "Compliance",
+      "badgeZh": "合规评估",
+      "title": "3-state model MADA lock scope",
+      "titleZh": "三态机型锁 MADA 范围",
+      "description": "Confirm MADA applicability inline in Checks or Record Info without losing unsaved edits.",
+      "descriptionZh": "在检查面板或记录信息中直接确认是否锁 MADA，切换时保留未保存的编辑草稿。",
+      "image": null,
+      "alt": null,
+      "altZh": null,
+      "visual": "mada",
+      "points": [
+        "Persists by hardware key (model | device), propagates to unlocked siblings, and round-trips through backups.",
+        "Keeps non-MADA patch badges, metadata fields, and XLSX exports free of lock dates, while qualifying unconfirmed records."
+      ],
+      "pointsZh": [
+        "优先按硬件键（model | device）持久化，自动同步同机型未冻结记录并随备份导入导出。",
+        "不锁 MADA 机型隐藏锁 MADA 日与相关徽章/导出列，未确认机型明确标注条件提示。"
+      ]
+    },
+    {
+      "id": "safety",
+      "badge": "Reliability",
+      "badgeZh": "稳定性",
+      "title": "Stronger baseline matching and flash safety",
+      "titleZh": "基线匹配与刷机安全加固",
+      "description": "Tightened identity validation, encrypted-file detection, and index/cache durability across desktop and CLI.",
+      "descriptionZh": "加强机型身份校验、加密归档拦截及桌面端与 CLI 的索引和缓存可靠性。",
+      "image": null,
+      "alt": null,
+      "altZh": null,
+      "visual": "safety",
+      "points": [
+        "Prioritizes complete hardware baseline matches and preserves valid baselines across hydrated index updates.",
+        "Detects DLP/TSD-encrypted archives before flashing and guards cache locks and saved scope files from corruption."
+      ],
+      "pointsZh": [
+        "优先匹配完整硬件基线，并在重算检查时保留经过水合索引校验的有效基线。",
+        "刷机前检测 DLP/TSD 加密文件，并防止缓存锁冲突或损坏的配置覆盖已有数据。"
+      ]
+    }
+  ]
+}

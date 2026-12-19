@@ -809,3 +809,99 @@ test("select controls are styled and selftest.css avoids WebView2 content-visibi
   }
   assert.deepEqual(violations, []);
 });
+
+test("whats-new generator parses hidden HTML comments, structured Markdown fallback, and sanitizes image URLs", async (t) => {
+  const { generateWhatsNew, parseWhatsNewMarkdown, sanitizeImageUrl } =
+    await import("./generate-whats-new.mjs");
+  assert.equal(
+    sanitizeImageUrl("https://example.com/a.gif"),
+    "https://example.com/a.gif",
+  );
+  assert.equal(sanitizeImageUrl("/assets/demo.png"), "/assets/demo.png");
+  assert.equal(sanitizeImageUrl("//evil.example/a.png"), null);
+  assert.equal(sanitizeImageUrl("javascript:alert(1)"), null);
+  assert.equal(sanitizeImageUrl("data:image/svg+xml,<svg/>"), null);
+  assert.equal(sanitizeImageUrl("http://insecure.example/a.png"), null);
+
+  const manifest = parseWhatsNewMarkdown(
+    `
+## v0.2.0 (2026-12-20)
+<!-- whats-new:start -->
+<!-- slide:
+id: media-slide
+badge: Feature
+badge_zh: 新特性
+title: Slide title
+title_zh: 幻灯片标题
+description: Short description.
+description_zh: 简短描述。
+visual: mada
+-->
+![Demo GIF](https://example.com/demo.gif)
+- First point
+- Second point
+<!-- zh -->
+- 第一点
+- 第二点
+<!-- /slide -->
+<!-- whats-new:end -->
+`,
+    { tag: "v0.2.0" },
+  );
+  assert.equal(manifest.id, "v0.2.0");
+  assert.equal(manifest.publishedAt, "2026-12-20");
+  assert.equal(manifest.slides.length, 1);
+  assert.deepEqual(manifest.slides[0], {
+    id: "media-slide",
+    badge: "Feature",
+    badgeZh: "新特性",
+    title: "Slide title",
+    titleZh: "幻灯片标题",
+    description: "Short description.",
+    descriptionZh: "简短描述。",
+    image: "https://example.com/demo.gif",
+    alt: "Demo GIF",
+    altZh: "Demo GIF",
+    visual: "mada",
+    points: ["First point", "Second point"],
+    pointsZh: ["第一点", "第二点"],
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), "spm-whats-new-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const releaseFile = join(dir, "release.md");
+  const changelogPath = join(dir, "CHANGELOG.md");
+  const outPath = join(dir, "whats-new.json");
+  writeFileSync(releaseFile, "### Fixes\n- Minor bug fix\n", "utf8");
+  writeFileSync(
+    changelogPath,
+    `## v0.3.0 (2026-12-25)
+### What's New
+#### Structured Card
+![Preview](https://example.com/preview.png)
+Short structured summary.
+- Highlight one
+### Fixes
+- Should not become a slide
+`,
+    "utf8",
+  );
+  const generated = generateWhatsNew({
+    releaseFile,
+    changelogPath,
+    tag: "v0.3.0",
+    outPath,
+  });
+  assert.equal(generated.id, "v0.3.0");
+  assert.equal(generated.slides.length, 1);
+  assert.equal(generated.slides[0].title, "Structured Card");
+  assert.equal(generated.slides[0].image, "https://example.com/preview.png");
+  assert.deepEqual(generated.slides[0].points, ["Highlight one"]);
+  assert.equal(JSON.parse(readFileSync(outPath, "utf8")).id, "v0.3.0");
+
+  const releaseWorkflow = readFileSync(
+    fileURLToPath(new URL("../.github/workflows/release.yml", import.meta.url)),
+    "utf8",
+  );
+  assert.match(releaseWorkflow, /generate-whats-new\.mjs/);
+});

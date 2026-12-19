@@ -74,6 +74,19 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           test "$RELEASE_TAG" = "v$version"
 
+      - name: Generate bundled whats-new.json
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          notes_file="$RUNNER_TEMP/release-notes.md"
+          if gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG" --jq '.body // ""' > "$notes_file" 2>/dev/null && [ -s "$notes_file" ]; then
+            node scripts/generate-whats-new.mjs --tag "$RELEASE_TAG" --release-file "$notes_file" --changelog CHANGELOG.md --out src/generated/whats-new.json
+          else
+            node scripts/generate-whats-new.mjs --tag "$RELEASE_TAG" --changelog CHANGELOG.md --out src/generated/whats-new.json
+          fi
+
       - run: npm run build
       - name: Build and pack @tinnci/spm-selftest-ui
         run: |
