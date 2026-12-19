@@ -97,15 +97,13 @@ function renderFallbackVisual(
     return (
       <div className="whats-new-preview" aria-hidden="true">
         <div className="whats-new-chip-grid">
-          <span className="whats-new-state-chip">
-            {t("selftest.madaScope.unknown")}
-          </span>
-          <span className="whats-new-state-chip is-selected">
+          <Badge variant="outline">{t("selftest.madaScope.unknown")}</Badge>
+          <Badge variant="secondary">
             {t("selftest.madaScope.applicable")}
-          </span>
-          <span className="whats-new-state-chip">
+          </Badge>
+          <Badge variant="outline">
             {t("selftest.madaScope.notApplicable")}
-          </span>
+          </Badge>
         </div>
         <div className="whats-new-preview-row">
           <ShieldCheck size={15} className="whats-new-icon-primary" />
@@ -491,9 +489,11 @@ export function WhatsNewDialog({
               {slides.map((slide, index) => {
                 const current = activeIndex === index;
                 return (
-                  <button
+                  <Button
                     key={slide.id}
                     type="button"
+                    variant="plain"
+                    size="plain"
                     className="whats-new-marker"
                     aria-current={current ? "true" : undefined}
                     aria-label={t("whatsNew.goToSlide", {
@@ -504,7 +504,7 @@ export function WhatsNewDialog({
                     onClick={() => scrollToSlide(index)}
                   >
                     <span className="whats-new-marker-dot" aria-hidden="true" />
-                  </button>
+                  </Button>
                 );
               })}
             </nav>

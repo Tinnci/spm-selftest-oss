@@ -3,6 +3,7 @@ import type { ReactNode, Ref } from "react";
 import { Check, Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ContextTarget } from "@/components/context-menu";
+import { Button } from "@/components/ui/button";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
 
 export type KeyValueItem = {
@@ -73,8 +74,10 @@ export function KeyValueList({
                   {item.value}
                 </span>
                 {copyable ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="plain"
+                    size="plain"
                     className={`selftest-copy-value${isCopied ? " is-copied" : ""}`}
                     aria-label={`${t("selftest.ctxCopyValue")} ${item.label}`}
                     title={t("selftest.ctxCopyValue")}
@@ -85,7 +88,7 @@ export function KeyValueList({
                     ) : (
                       <Copy size={11} aria-hidden="true" />
                     )}
-                  </button>
+                  </Button>
                 ) : null}
               </div>
               {item.badge}

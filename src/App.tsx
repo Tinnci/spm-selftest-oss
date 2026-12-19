@@ -514,8 +514,10 @@ function AppShell() {
       />
 
       <header className="appbar" data-tauri-drag-region>
-        <button
+        <Button
           type="button"
+          variant="plain"
+          size="plain"
           className="wordmark"
           aria-label={t("app.name")}
           onClick={() => {
@@ -531,7 +533,7 @@ function AppShell() {
               {t("app.channel.devBadge")}
             </Badge>
           ) : null}
-        </button>
+        </Button>
         <div className="appbar-center" data-tauri-drag-region>
           <span className="appbar-scope">{t("app.scope")}</span>
         </div>

@@ -8,6 +8,7 @@ import { formatExitCode } from "@/selftest/flash-i18n";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/select";
 
 type Vendor = "mtk_v5" | "mtk_v6" | "unisoc";
 export type VendorEngines = Record<Vendor, boolean>;
@@ -147,8 +148,8 @@ export function VendorFlashPanel({
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="grid gap-1 text-sm">
           {t("vendorFlash.engine")}
-          <select
-            className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+          <NativeSelect
+            variant="field"
             value={vendor}
             disabled={running || blocked}
             onChange={(event) => setSelected(event.target.value as Vendor)}
@@ -158,7 +159,7 @@ export function VendorFlashPanel({
                 {formats[engine]}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
         <label className="grid gap-1 text-sm">
           {t("vendorFlash.port")}

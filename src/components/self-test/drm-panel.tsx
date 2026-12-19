@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { DrmSection } from "@/api/self_test";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { CopyPre } from "@/components/ui/copy-pre";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
 
@@ -45,9 +46,11 @@ export function DrmPanel({
             const key = `fact-${idx}`;
             const isCopied = copiedKey === key;
             return (
-              <button
+              <Button
                 key={idx}
                 type="button"
+                variant="plain"
+                size="plain"
                 className="selftest-drm-fact-btn"
                 title={t("selftest.ctxCopyValue")}
                 onClick={() => void handleCopyFact(key, fact)}
@@ -56,7 +59,7 @@ export function DrmPanel({
                   {fact}
                   {isCopied ? <Check size={11} aria-hidden="true" /> : null}
                 </Badge>
-              </button>
+              </Button>
             );
           })}
         </div>

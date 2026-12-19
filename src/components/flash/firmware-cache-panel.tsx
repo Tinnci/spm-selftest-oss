@@ -6,6 +6,7 @@ import {
   distinctCacheLabel,
 } from "@/selftest/firmware-path";
 import { useToast } from "@/components/ui/toast";
+import { NativeSelect } from "@/components/ui/select";
 import { useCallback, useEffect, useState } from "react";
 import {
   ChevronRight,
@@ -41,8 +42,6 @@ import { useAsyncAction } from "@/hooks/useAsyncAction";
 
 const GIB = 1024 * 1024 * 1024;
 const SIZE_OPTIONS_GB = [10, 20, 50, 100];
-const selectClass =
-  "h-8 rounded-md border border-input bg-background px-2 text-xs";
 
 function formatDuration(ms: number): string {
   if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
@@ -152,8 +151,8 @@ export function FirmwareCachePanel({
             />
             <span>{t("flashCache.enabled")}</span>
           </label>
-          <select
-            className={selectClass}
+          <NativeSelect
+            variant="compact"
             aria-label={t("flashCache.maxSize")}
             value={maxGb}
             disabled={effectiveBusy}
@@ -172,7 +171,7 @@ export function FirmwareCachePanel({
                 {gb} GB
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </div>
       </div>
 

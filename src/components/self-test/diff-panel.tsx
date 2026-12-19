@@ -11,6 +11,7 @@ import { isFrozenCddProp } from "@/selftest/cdd-taxonomy";
 import { Button } from "@/components/ui/button";
 import { HighlightText } from "@/components/ui/highlight-text";
 import { SearchInput } from "@/components/ui/search-input";
+import { NativeSelect } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
 import {
@@ -410,8 +411,7 @@ export function DiffPanel({
       </div>
 
       <div className="selftest-diff-controls">
-        <select
-          className="cal-model-select"
+        <NativeSelect
           aria-label={t("selftest.compareWith")}
           value={compareId}
           onChange={(e) => setCompareId(e.target.value)}
@@ -422,7 +422,7 @@ export function DiffPanel({
               {formatSelectBaselineOption(r)}
             </option>
           ))}
-        </select>
+        </NativeSelect>
         <span className="selftest-toolbar-sep" aria-hidden="true" />
         <Button
           variant="ghost"
@@ -497,7 +497,9 @@ export function DiffPanel({
                 },
               ] as const
             ).map((scope) => (
-              <button
+              <Button
+                variant="plain"
+                size="plain"
                 key={scope.key}
                 type="button"
                 className={diffScope === scope.key ? "is-active" : ""}
@@ -518,7 +520,7 @@ export function DiffPanel({
                   ) : null}
                   {scope.count}
                 </span>
-              </button>
+              </Button>
             ))}
           </div>
 

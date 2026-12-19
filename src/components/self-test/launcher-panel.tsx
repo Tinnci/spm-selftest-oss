@@ -411,7 +411,9 @@ export function LauncherLayoutPanel({
                         screen === screens[0]?.[0]);
                     const hasGemini = geminiPlacement?.screenIndex === screen;
                     return (
-                      <button
+                      <Button
+                        variant="plain"
+                        size="plain"
                         key={`switch-${screen}`}
                         type="button"
                         aria-pressed={isCurrent}
@@ -425,17 +427,19 @@ export function LauncherLayoutPanel({
                             aria-hidden="true"
                           />
                         ) : null}
-                      </button>
+                      </Button>
                     );
                   })}
-                  <button
+                  <Button
+                    variant="plain"
+                    size="plain"
                     type="button"
                     aria-pressed={activeScreen === "all"}
                     className={`selftest-launcher-pill${activeScreen === "all" ? " is-active" : ""}`}
                     onClick={() => setActiveScreen("all")}
                   >
                     {t("selftest.launcher.allScreens")}
-                  </button>
+                  </Button>
                 </div>
               ) : null}
 
@@ -499,7 +503,9 @@ export function LauncherLayoutPanel({
                           maxRows - rowStart + 1,
                         );
                         return (
-                          <button
+                          <Button
+                            variant="plain"
+                            size="plain"
                             key={key}
                             type="button"
                             className={`selftest-launcher-tile is-${item.item_type}${gemini ? " is-gemini" : ""}${selected ? " is-selected" : ""}`}
@@ -541,7 +547,7 @@ export function LauncherLayoutPanel({
                                 {children.length}
                               </span>
                             ) : null}
-                          </button>
+                          </Button>
                         );
                       })}
                     </div>
@@ -559,7 +565,9 @@ export function LauncherLayoutPanel({
                             const selected = selectedKey === key;
                             const gemini = isGeminiItem(item);
                             return (
-                              <button
+                              <Button
+                                variant="plain"
+                                size="plain"
                                 key={key}
                                 type="button"
                                 className={`selftest-launcher-tile is-hotseat${gemini ? " is-gemini" : ""}${selected ? " is-selected" : ""}`}
@@ -578,7 +586,7 @@ export function LauncherLayoutPanel({
                                 <span className="selftest-launcher-tile-title">
                                   {itemLabel(item)}
                                 </span>
-                              </button>
+                              </Button>
                             );
                           })}
                         </div>
@@ -620,7 +628,9 @@ export function LauncherLayoutPanel({
                       <>
                         <dt>{t("selftest.launcher.component")}</dt>
                         <dd className="selftest-launcher-mono">
-                          <button
+                          <Button
+                            variant="plain"
+                            size="plain"
                             type="button"
                             className="selftest-kv-value selftest-value-actions"
                             title={t("selftest.ctxCopyValue")}
@@ -639,7 +649,7 @@ export function LauncherLayoutPanel({
                             ) : (
                               <Copy size={12} aria-hidden="true" />
                             )}
-                          </button>
+                          </Button>
                         </dd>
                       </>
                     ) : null}
@@ -655,7 +665,9 @@ export function LauncherLayoutPanel({
                       <div className="selftest-launcher-child-chips">
                         {(folders.byId.get(selectedItem.id) ?? []).map(
                           (child, idx) => (
-                            <button
+                            <Button
+                              variant="plain"
+                              size="plain"
                               key={itemKey(child)}
                               type="button"
                               className={`selftest-launcher-child-chip${isGeminiItem(child) ? " is-gemini" : ""}`}
@@ -663,7 +675,7 @@ export function LauncherLayoutPanel({
                             >
                               <span>{idx + 1}.</span>
                               <span>{itemLabel(child)}</span>
-                            </button>
+                            </Button>
                           ),
                         )}
                       </div>
@@ -684,7 +696,9 @@ export function LauncherLayoutPanel({
                       </div>
                       <div className="selftest-launcher-child-chips">
                         {folders.headers.map((folder) => (
-                          <button
+                          <Button
+                            variant="plain"
+                            size="plain"
                             key={itemKey(folder)}
                             type="button"
                             className="selftest-launcher-child-chip"
@@ -695,7 +709,7 @@ export function LauncherLayoutPanel({
                             <span>
                               ({(folders.byId.get(folder.id) ?? []).length})
                             </span>
-                          </button>
+                          </Button>
                         ))}
                       </div>
                     </div>
@@ -718,7 +732,9 @@ export function LauncherLayoutPanel({
                       const key = itemKey(item);
                       return (
                         <li key={key}>
-                          <button
+                          <Button
+                            variant="plain"
+                            size="plain"
                             type="button"
                             className={`selftest-launcher-row${selectedKey === key ? " is-selected" : ""}`}
                             onClick={() => selectItem(item)}
@@ -750,7 +766,7 @@ export function LauncherLayoutPanel({
                                 query={filter}
                               />
                             </span>
-                          </button>
+                          </Button>
                         </li>
                       );
                     })}

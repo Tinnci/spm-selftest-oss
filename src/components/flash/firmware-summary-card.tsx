@@ -8,6 +8,7 @@ import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/select";
 
 export const FASTBOOT_PARTITIONS = [
   "boot",
@@ -21,9 +22,6 @@ export const FASTBOOT_PARTITIONS = [
   "product",
   "odm",
 ];
-
-const selectClass =
-  "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
 
 export function flashEngineLabel(engine: FlashEngine): string {
   return t(`directFlash.engine.${engine}`);
@@ -192,8 +190,8 @@ export function FirmwareSummaryCard({
       {resolved.candidates.length > 1 && (
         <label className="grid gap-1">
           {t("directFlash.candidateLabel")}
-          <select
-            className={selectClass}
+          <NativeSelect
+            variant="field"
             value={candidate}
             disabled={busy}
             onChange={(event) => onCandidateChange(event.target.value)}
@@ -204,7 +202,7 @@ export function FirmwareSummaryCard({
                 {item.relativePath} · {flashEngineLabel(item.engine)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </label>
       )}
       {resolved.engine === "mtk_v5" && (
@@ -273,8 +271,8 @@ export function FirmwareSummaryCard({
           {resolved.partitions.length === 1 && (
             <label className="grid gap-1">
               {t("flash.partition")}
-              <select
-                className={selectClass}
+              <NativeSelect
+                variant="field"
                 value={partition}
                 disabled={busy}
                 onChange={(event) => onPartitionChange(event.target.value)}
@@ -284,7 +282,7 @@ export function FirmwareSummaryCard({
                     {name}
                   </option>
                 ))}
-              </select>
+              </NativeSelect>
             </label>
           )}
         </div>

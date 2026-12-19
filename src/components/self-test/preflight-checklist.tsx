@@ -16,6 +16,7 @@ import type {
 } from "@/api/self_test";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Spinner } from "@/components/ui/spinner";
 import { formatElapsedDuration } from "@/selftest/flash-i18n";
 
@@ -99,7 +100,7 @@ export function PreflightChecklist({
   targets: string[];
   targetFile: string;
   onSelectTarget: (name: string) => void;
-  firstTargetRef: RefObject<HTMLInputElement | null>;
+  firstTargetRef: RefObject<HTMLElement | null>;
 }) {
   const { t } = useTranslation();
 
@@ -511,25 +512,25 @@ export function PreflightChecklist({
                 {renderRight()}
               </div>
               {!collecting && multiTargetList && (
-                <fieldset className="ml-6 grid max-h-40 gap-1 overflow-y-auto rounded-md border bg-muted/20 p-1.5">
-                  <legend className="sr-only">
-                    {t("selftest.pf.chooseTarget", {
-                      total: multiTargetList.length,
-                    })}
-                  </legend>
+                <RadioGroup
+                  name="preflight-target"
+                  value={targetFile}
+                  onValueChange={(value) => {
+                    if (typeof value === "string") onSelectTarget(value);
+                  }}
+                  aria-label={t("selftest.pf.chooseTarget", {
+                    total: multiTargetList.length,
+                  })}
+                  className="ml-6 max-h-40 overflow-y-auto rounded-md border bg-muted/20 p-1.5"
+                >
                   {multiTargetList.map((cand, idx) => (
                     <label
                       key={cand.file_name}
-                      className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 font-mono text-[11px] hover:bg-background has-checked:bg-primary/10 has-checked:text-foreground focus-within:ring-2 focus-within:ring-ring"
+                      className="flex cursor-pointer items-center gap-2 rounded px-2 py-1.5 font-mono text-[11px] hover:bg-background has-[[data-checked]]:bg-primary/10 has-[[data-checked]]:text-foreground focus-within:ring-2 focus-within:ring-ring"
                     >
-                      <input
-                        type="radio"
-                        name="preflight-target"
+                      <RadioGroupItem
                         ref={idx === 0 ? firstTargetRef : undefined}
                         value={cand.file_name}
-                        checked={targetFile === cand.file_name}
-                        onChange={() => onSelectTarget(cand.file_name)}
-                        className="shrink-0 accent-primary"
                       />
                       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                         {cand.file_name}
@@ -541,7 +542,7 @@ export function PreflightChecklist({
                       )}
                     </label>
                   ))}
-                </fieldset>
+                </RadioGroup>
               )}
             </li>
           );

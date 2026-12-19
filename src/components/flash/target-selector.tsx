@@ -22,10 +22,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/select";
 import { AdbEnableGuide } from "@/components/adb-enable-guide";
-
-const selectClass =
-  "h-8 rounded-md border border-input bg-background px-2 text-xs";
 
 function compatVariant(
   compat: TargetCompatibility,
@@ -250,7 +248,9 @@ export function TargetSelector({
             : "border-l-transparent hover:bg-muted/40"
         }`}
       >
-        <button
+        <Button
+          variant="plain"
+          size="plain"
           type="button"
           role={batchMode ? "checkbox" : "radio"}
           aria-checked={selected}
@@ -334,7 +334,7 @@ export function TargetSelector({
               </p>
             )}
           </div>
-        </button>
+        </Button>
         {canEnterDownload && (
           <Button
             type="button"
@@ -402,8 +402,8 @@ export function TargetSelector({
                 <span className="text-muted-foreground">
                   {t("directFlash.mtkFlashMode")}
                 </span>
-                <select
-                  className={selectClass}
+                <NativeSelect
+                  variant="compact"
                   aria-label={t("directFlash.mtkFlashMode")}
                   value={mtkFlashMode}
                   disabled={busy}
@@ -417,7 +417,7 @@ export function TargetSelector({
                   <option value="download_only">
                     {t("directFlash.mtkFlash.downloadOnly")}
                   </option>
-                </select>
+                </NativeSelect>
               </label>
               {mtkFlashModeFallbackReason && (
                 <p className="text-[11px] text-amber-600 dark:text-amber-400">
@@ -432,8 +432,8 @@ export function TargetSelector({
             <span className="text-muted-foreground">
               {t("directFlash.mtkRebootMode")}
             </span>
-            <select
-              className={selectClass}
+            <NativeSelect
+              variant="compact"
               aria-label={t("directFlash.mtkRebootMode")}
               value={mtkRebootMode}
               disabled={busy}
@@ -450,7 +450,7 @@ export function TargetSelector({
               <option value="manual">
                 {t("directFlash.mtkReboot.manual")}
               </option>
-            </select>
+            </NativeSelect>
           </label>
         </div>
       )}
@@ -583,7 +583,9 @@ export function TargetSelector({
           >
             {secondaryComTargets.map(renderTargetRow)}
             {hasAutoPortOption && (
-              <button
+              <Button
+                variant="plain"
+                size="plain"
                 type="button"
                 role="radio"
                 aria-checked={selectedTargetId === "auto"}
@@ -615,7 +617,7 @@ export function TargetSelector({
                     {t("directFlash.targetAutoHint")}
                   </span>
                 </div>
-              </button>
+              </Button>
             )}
           </div>
         </details>

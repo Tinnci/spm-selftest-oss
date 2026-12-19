@@ -17,6 +17,7 @@ const buttonVariants = cva(
         destructive:
           "border-destructive/40 bg-destructive/10 text-[var(--danger-strong)] hover:bg-destructive/15 focus-visible:border-destructive focus-visible:ring-destructive/20",
         link: "bg-primary/10 text-primary underline-offset-4 hover:underline",
+        plain: "",
       },
       size: {
         default:
@@ -30,6 +31,7 @@ const buttonVariants = cva(
         "icon-sm":
           "size-7 rounded-[min(var(--radius-md),12px)] in-data-[slot=button-group]:rounded-lg",
         "icon-lg": "size-9",
+        plain: "",
       },
     },
     defaultVariants: {
@@ -45,6 +47,18 @@ function Button({
   size = "default",
   ...props
 }: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+  if (variant === "plain") {
+    return (
+      <ButtonPrimitive
+        data-slot="button"
+        className={cn(
+          "outline-none focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50",
+          className,
+        )}
+        {...props}
+      />
+    );
+  }
   return (
     <ButtonPrimitive
       data-slot="button"

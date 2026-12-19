@@ -188,7 +188,9 @@ export function MonoList({
                 hasMore && index === visibleCount - 1 ? triggerRef : undefined
               }
             >
-              <button
+              <Button
+                variant="plain"
+                size="plain"
                 type="button"
                 className={`selftest-mono-item${isCopied ? " is-copied" : ""}`}
                 title={t("selftest.ctxCopyValue")}
@@ -201,7 +203,7 @@ export function MonoList({
                 <span className="selftest-mono-item-icon" aria-hidden="true">
                   {isCopied ? <Check size={12} /> : <Copy size={12} />}
                 </span>
-              </button>
+              </Button>
             </li>
           );
         })}

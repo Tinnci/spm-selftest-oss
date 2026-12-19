@@ -146,7 +146,9 @@ export function RecordDetailHeader({
     <DropdownMenu>
       <DropdownMenuTrigger
         render={
-          <button
+          <Button
+            variant="plain"
+            size="plain"
             ref={baselineRef}
             type="button"
             disabled={lockedBaseline || updatingBaseline}
@@ -188,7 +190,7 @@ export function RecordDetailHeader({
               t("selftest.noBaseline")
             )}
             <ChevronDown size={14} aria-hidden="true" />
-          </button>
+          </Button>
         }
       />
       <DropdownMenuContent align="start" className="selftest-baseline-menu">
@@ -297,16 +299,20 @@ export function RecordDetailHeader({
           <p className="quiet">
             {detail.test_type ? `${detail.test_type} · ` : ""}
             {detail.fields.model} ·{" "}
-            <button
+            <Button
+              variant="plain"
+              size="plain"
               type="button"
               className="selftest-meta-chip"
               title={t("selftest.ctxCopyValue")}
               onClick={() => onCopy(detail.fields.build)}
             >
               {detail.fields.build}
-            </button>{" "}
+            </Button>{" "}
             ·{" "}
-            <button
+            <Button
+              variant="plain"
+              size="plain"
               type="button"
               className="selftest-meta-chip max-w-64 truncate align-bottom"
               title={
@@ -317,7 +323,7 @@ export function RecordDetailHeader({
               }
             >
               {detail.preflight?.source_path ?? detail.serial}
-            </button>{" "}
+            </Button>{" "}
             ·{" "}
             <time className="whitespace-nowrap" dateTime={detail.collected_at}>
               {formatIsoTimestamp(detail.collected_at)}
@@ -384,7 +390,9 @@ export function RecordDetailHeader({
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
-                  <button
+                  <Button
+                    variant="plain"
+                    size="plain"
                     type="button"
                     disabled={lockedBaseline}
                     className={`selftest-verdict-pill is-${detail.verdict}`}
@@ -392,7 +400,7 @@ export function RecordDetailHeader({
                   >
                     <span>{t(`selftest.verdict.${detail.verdict}`)}</span>
                     <ChevronDown size={11} aria-hidden="true" />
-                  </button>
+                  </Button>
                 }
               />
               <DropdownMenuContent align="start">

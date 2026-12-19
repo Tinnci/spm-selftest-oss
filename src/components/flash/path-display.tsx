@@ -67,7 +67,9 @@ export function PathDisplay({
   return (
     <div className="flex min-w-0 flex-1 items-center gap-1 text-xs">
       {label && <span className="shrink-0 text-muted-foreground">{label}</span>}
-      <button
+      <Button
+        variant="plain"
+        size="plain"
         type="button"
         ref={text}
         title={path}
@@ -77,7 +79,7 @@ export function PathDisplay({
         className={`min-w-0 flex-initial cursor-pointer text-left font-mono hover:underline ${expanded ? "select-text break-all" : "truncate"}`}
       >
         {expanded ? path : compactPath(summary, width)}
-      </button>
+      </Button>
       <Button
         size="icon-xs"
         variant="ghost"

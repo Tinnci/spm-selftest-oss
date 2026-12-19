@@ -28,6 +28,7 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/select";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { useSelfTestCollection } from "@/hooks/useSelfTestCollection";
@@ -119,7 +120,7 @@ export function CollectionDialog({
     waitDevice,
   } = adb;
   const [more, setMore] = useState(false);
-  const firstTarget = useRef<HTMLInputElement>(null);
+  const firstTarget = useRef<HTMLElement>(null);
   const waitingForTarget = offline && targets.length > 0 && !targetFile;
   const hasDetails = [
     draft.name,
@@ -504,8 +505,7 @@ export function CollectionDialog({
                   className="selftest-field-device"
                   label={t("selftest.pf.baseline")}
                 >
-                  <select
-                    className="cal-model-select"
+                  <NativeSelect
                     aria-label={t("selftest.pf.baseline")}
                     value={baselineId}
                     onChange={(e) => setBaselineId(e.target.value)}
@@ -517,15 +517,14 @@ export function CollectionDialog({
                         {formatSelectBaselineOption(r)}
                       </option>
                     ))}
-                  </select>
+                  </NativeSelect>
                 </Field>
               ) : (
                 <Field
                   className="selftest-field-device"
                   label={t("selftest.deviceLabel")}
                 >
-                  <select
-                    className="cal-model-select"
+                  <NativeSelect
                     ref={device}
                     value={serial}
                     onChange={(e) => setSerial(e.target.value)}
@@ -545,15 +544,14 @@ export function CollectionDialog({
                         ))}
                       </>
                     )}
-                  </select>
+                  </NativeSelect>
                 </Field>
               )}
               <Field
                 className="selftest-field-type"
                 label={t("selftest.testType")}
               >
-                <select
-                  className="cal-model-select"
+                <NativeSelect
                   aria-label={t("selftest.testType")}
                   value={draft.testType}
                   onChange={(e) =>
@@ -565,11 +563,13 @@ export function CollectionDialog({
                       {t(`selftest.type.${type}`)}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </Field>
             </div>
             {offline && (
-              <button
+              <Button
+                variant="plain"
+                size="plain"
                 type="button"
                 className="flex items-center gap-2 rounded-md px-2 py-2 text-left text-sm"
                 aria-expanded={more}
@@ -589,7 +589,7 @@ export function CollectionDialog({
                       .join(" · ")}
                   </span>
                 )}
-              </button>
+              </Button>
             )}
             {open && (
               <ProjectAssociation

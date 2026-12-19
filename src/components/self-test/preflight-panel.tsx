@@ -192,7 +192,9 @@ export function PreflightPanel({
                   )}
                 </div>
                 {file && (
-                  <button
+                  <Button
+                    variant="plain"
+                    size="plain"
                     type="button"
                     className="inline-flex shrink-0 cursor-pointer bg-transparent! items-center gap-1 rounded text-xs font-medium text-primary hover:underline focus-visible:ring-2"
                     onClick={() => {
@@ -203,7 +205,7 @@ export function PreflightPanel({
                   >
                     {t("selftest.pf.locate")}
                     <ArrowDown size={13} aria-hidden="true" />
-                  </button>
+                  </Button>
                 )}
               </li>
             ))}
@@ -217,7 +219,9 @@ export function PreflightPanel({
           aria-label={t("selftest.pf.filter")}
         >
           {[false, true].map((filter) => (
-            <button
+            <Button
+              variant="plain"
+              size="plain"
               type="button"
               key={String(filter)}
               aria-pressed={onlyInvalid === filter}
@@ -227,7 +231,7 @@ export function PreflightPanel({
               {filter
                 ? t("selftest.pf.invalidFiles", { total: invalid.length })
                 : t("selftest.pf.allFiles", { total: files.length })}
-            </button>
+            </Button>
           ))}
         </div>
       )}

@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { Button } from "@/components/ui/button";
 import { t } from "../i18n";
 import { useEffect, useState } from "react";
 import {
@@ -27,8 +28,10 @@ export function WindowControls() {
   );
   return (
     <div className="window-controls">
-      <button
+      <Button
         type="button"
+        variant="plain"
+        size="plain"
         tabIndex={-1}
         aria-label={t("controls.minimize")}
         onClick={() => void minimizeWindow()}
@@ -36,9 +39,11 @@ export function WindowControls() {
         <svg viewBox="0 0 10 10" aria-hidden="true">
           <path d="M0 5.5h10" />
         </svg>
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="plain"
+        size="plain"
         tabIndex={-1}
         aria-label={maximized ? t("controls.restore") : t("controls.maximize")}
         className={maxState}
@@ -51,9 +56,11 @@ export function WindowControls() {
             <path d="M.5.5h9v9h-9z" />
           )}
         </svg>
-      </button>
-      <button
+      </Button>
+      <Button
         type="button"
+        variant="plain"
+        size="plain"
         tabIndex={-1}
         className="close"
         aria-label={t("controls.close")}
@@ -62,7 +69,7 @@ export function WindowControls() {
         <svg viewBox="0 0 10 10" aria-hidden="true">
           <path d="M.5.5l9 9M9.5.5l-9 9" />
         </svg>
-      </button>
+      </Button>
     </div>
   );
 }

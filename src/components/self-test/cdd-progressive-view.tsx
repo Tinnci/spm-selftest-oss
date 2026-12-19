@@ -176,7 +176,9 @@ export function CddProgressiveView({
         : `${row.key}=${row.right || row.left}`;
     return (
       <th scope="row">
-        <button
+        <Button
+          variant="plain"
+          size="plain"
           type="button"
           className="selftest-cdd-prop-btn"
           onClick={() => onCopy(copyText)}
@@ -205,7 +207,7 @@ export function CddProgressiveView({
               {t("selftest.legacy.cddFrozenBadge")}
             </span>
           ) : null}
-        </button>
+        </Button>
       </th>
     );
   };

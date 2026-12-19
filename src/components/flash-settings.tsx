@@ -17,6 +17,7 @@ import {
   type VendorEngines,
 } from "@/components/vendor-flash-panel";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/select";
 
 type Tools = {
   fastboot: string | null;
@@ -38,8 +39,6 @@ type FirmwareSource = {
 type AdbDevice = { serial: string; model: string };
 const commonRebootTargets = ["system", "bootloader", "fastbootd", "recovery"];
 type Bootloader = { product: string; unlocked: boolean; userspace: boolean };
-const selectClass =
-  "h-9 w-full rounded-md border border-input bg-background px-2 text-sm";
 
 export function FlashSettings({
   language,
@@ -336,8 +335,8 @@ export function FlashSettings({
         {sourceFiles && sourceFiles.files.length > 0 && (
           <label className="grid gap-1 text-sm">
             {t("flash.sourceFile")}
-            <select
-              className={selectClass}
+            <NativeSelect
+              variant="field"
               value={listedWithCmd ? sourceFileName : firmwareName}
               disabled={busy || vendorBusy || collecting}
               onChange={(event) => {
@@ -369,7 +368,7 @@ export function FlashSettings({
                   {error ? ` · ${error}` : ""}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           </label>
         )}
         {tools?.firmware_download && (
@@ -470,8 +469,8 @@ export function FlashSettings({
             <div className="flex flex-wrap items-end gap-2">
               <label className="grid flex-1 gap-1 text-sm">
                 {t("flash.rebootDevice")}
-                <select
-                  className={selectClass}
+                <NativeSelect
+                  variant="field"
                   value={rebootDevice}
                   disabled={busy || vendorBusy || collecting}
                   onChange={(event) => selectRebootDevice(event.target.value)}
@@ -488,12 +487,12 @@ export function FlashSettings({
                       Fastboot · {id}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </label>
               <label className="grid flex-1 gap-1 text-sm">
                 {t("flash.rebootTarget")}
-                <select
-                  className={selectClass}
+                <NativeSelect
+                  variant="field"
                   value={rebootTarget}
                   disabled={!rebootSerial || busy || vendorBusy || collecting}
                   onChange={(event) => setRebootTarget(event.target.value)}
@@ -518,7 +517,7 @@ export function FlashSettings({
                       </option>
                     </>
                   )}
-                </select>
+                </NativeSelect>
               </label>
               <Button
                 variant="outline"
@@ -557,8 +556,8 @@ export function FlashSettings({
                 <div className="flex flex-wrap items-end gap-2">
                   <label className="grid flex-1 gap-1 text-sm">
                     {t("flash.device")}
-                    <select
-                      className={selectClass}
+                    <NativeSelect
+                      variant="field"
                       value={serial}
                       disabled={busy || vendorBusy || collecting}
                       onChange={(event) => {
@@ -573,7 +572,7 @@ export function FlashSettings({
                           {id}
                         </option>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </label>
                   <Button
                     variant="outline"
@@ -609,8 +608,8 @@ export function FlashSettings({
                     </label>
                     <label className="grid gap-1 text-sm">
                       {t("flash.partition")}
-                      <select
-                        className={selectClass}
+                      <NativeSelect
+                        variant="field"
                         value={partition}
                         disabled={busy || vendorBusy || collecting}
                         onChange={(event) => setPartition(event.target.value)}
@@ -618,7 +617,7 @@ export function FlashSettings({
                         {tools.partitions.map((name) => (
                           <option key={name}>{name}</option>
                         ))}
-                      </select>
+                      </NativeSelect>
                     </label>
                     <label className="flex items-center gap-2 text-sm sm:col-span-2">
                       <Checkbox

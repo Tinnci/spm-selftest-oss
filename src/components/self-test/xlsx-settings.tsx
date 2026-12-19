@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { SettingsGroup } from "@/components/settings-group";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { t } from "@/i18n";
 import {
@@ -36,19 +37,18 @@ function OrderedFields<T extends string>({
         return (
           <li key={key}>
             <label className="settings-check">
-              <input
-                type="checkbox"
+              <Checkbox
                 checked={enabled}
-                onChange={(event) => {
-                  const checked = event.target.checked;
+                onCheckedChange={(checked) => {
+                  const isChecked = checked === true;
                   onChange(
                     fields.map((field) =>
-                      field.key === key ? { key, enabled: checked } : field,
+                      field.key === key ? { key, enabled: isChecked } : field,
                     ),
                   );
                 }}
               />
-              {label}
+              <span>{label}</span>
             </label>
             <div className="settings-order-actions">
               <Button

@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { NativeSelect } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { TEST_TYPES } from "@/selftest/constants";
 import { ProjectAssociation } from "./project-association";
@@ -168,9 +169,13 @@ export function RecordMetaForm({
                 className="selftest-field-type"
                 label={t("selftest.testType")}
               >
-                <select
+                <NativeSelect
                   ref={testTypeSelectRef}
-                  className={`cal-model-select${testTypeHighlighted ? " is-jump-highlight is-warn" : ""}`}
+                  className={
+                    testTypeHighlighted
+                      ? "is-jump-highlight is-warn"
+                      : undefined
+                  }
                   aria-label={t("selftest.testType")}
                   value={editTestType}
                   onChange={(e) => setEditTestType(e.target.value as TestType)}
@@ -181,14 +186,13 @@ export function RecordMetaForm({
                       {t(`selftest.type.${type}`)}
                     </option>
                   ))}
-                </select>
+                </NativeSelect>
               </Field>
               <Field
                 className="selftest-field-verdict"
                 label={t("selftest.verdictLabel")}
               >
-                <select
-                  className="cal-model-select"
+                <NativeSelect
                   aria-label={t("selftest.verdictLabel")}
                   value={editVerdict}
                   onChange={(e) =>
@@ -200,7 +204,7 @@ export function RecordMetaForm({
                   </option>
                   <option value="pass">{t("selftest.verdict.pass")}</option>
                   <option value="fail">{t("selftest.verdict.fail")}</option>
-                </select>
+                </NativeSelect>
               </Field>
             </div>
             <div className="selftest-meta-row">
@@ -285,8 +289,7 @@ export function RecordMetaForm({
                   className="selftest-field-short"
                   label={t("selftest.madaScope.label")}
                 >
-                  <select
-                    className="cal-model-select"
+                  <NativeSelect
                     aria-label={t("selftest.madaScope.label")}
                     disabled={updatingMadaScope || lockedBaseline}
                     value={detail.mada_lock_scope || ""}
@@ -301,7 +304,7 @@ export function RecordMetaForm({
                     <option value="not_applicable">
                       {t("selftest.madaScope.notApplicable")}
                     </option>
-                  </select>
+                  </NativeSelect>
                 </Field>
               ) : null}
               <Field className="selftest-field-note" label={t("selftest.note")}>

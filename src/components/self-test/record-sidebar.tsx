@@ -28,6 +28,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/empty-state";
 import { HighlightText } from "@/components/ui/highlight-text";
+import { NativeSelect } from "@/components/ui/select";
 import { SearchInput } from "@/components/ui/search-input";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -300,7 +301,9 @@ export function RecordSidebar({
             aria-label={t("selftest.activeFiltersRegion")}
           >
             {activeFilters.map((filter) => (
-              <button
+              <Button
+                variant="plain"
+                size="plain"
                 key={filter.key}
                 type="button"
                 className="selftest-filter-pill"
@@ -311,10 +314,12 @@ export function RecordSidebar({
               >
                 <span>{filter.label}</span>
                 <X size={11} aria-hidden="true" />
-              </button>
+              </Button>
             ))}
             {activeFilters.length >= 2 && (
-              <button
+              <Button
+                variant="plain"
+                size="plain"
                 type="button"
                 className="selftest-filter-pill"
                 onClick={() => {
@@ -323,7 +328,7 @@ export function RecordSidebar({
                 }}
               >
                 <span>{t("selftest.clearAllFilters")}</span>
-              </button>
+              </Button>
             )}
           </div>
         ) : null}
@@ -332,8 +337,7 @@ export function RecordSidebar({
           className="selftest-filters"
           data-expanded={filtersOpen}
         >
-          <select
-            className="cal-model-select"
+          <NativeSelect
             aria-label={t("selftest.filterType")}
             value={typeFilter}
             onChange={(e) => setTypeFilter(e.target.value)}
@@ -344,9 +348,8 @@ export function RecordSidebar({
                 {t(`selftest.type.${type}`)}
               </option>
             ))}
-          </select>
-          <select
-            className="cal-model-select"
+          </NativeSelect>
+          <NativeSelect
             aria-label={t("selftest.filterResult")}
             value={resultFilter}
             onChange={(e) => setResultFilter(e.target.value)}
@@ -357,9 +360,8 @@ export function RecordSidebar({
                 {t(`selftest.checkStatus.${status}`)}
               </option>
             ))}
-          </select>
-          <select
-            className="cal-model-select"
+          </NativeSelect>
+          <NativeSelect
             aria-label={t("selftest.review.filter")}
             value={reviewFilter}
             onChange={(e) => setReviewFilter(e.target.value)}
@@ -370,10 +372,9 @@ export function RecordSidebar({
                 {t(`selftest.review.state.${state}`)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
           {setModelFilter && availableModels.length > 0 && (
-            <select
-              className="cal-model-select"
+            <NativeSelect
               aria-label={t("selftest.filterModel")}
               value={modelFilter}
               onChange={(e) => setModelFilter(e.target.value)}
@@ -384,10 +385,9 @@ export function RecordSidebar({
                   {model.label}
                 </option>
               ))}
-            </select>
+            </NativeSelect>
           )}
-          <select
-            className="cal-model-select"
+          <NativeSelect
             aria-label={t("selftest.sortRecords")}
             value={recordSort}
             onChange={(e) => setRecordSort(e.target.value as RecordSort)}
@@ -397,7 +397,7 @@ export function RecordSidebar({
             <option value="severity">{t("selftest.sort.severity")}</option>
             <option value="model">{t("selftest.sort.model")}</option>
             <option value="name">{t("selftest.sort.name")}</option>
-          </select>
+          </NativeSelect>
         </div>
         {filteredRecords.length ? (
           <div className="selftest-list-tools">
@@ -590,7 +590,9 @@ export function RecordSidebar({
                             aria-label={`${t("selftest.selectRecordCheckbox")}: ${rec.name || rec.model_code || rec.model}`}
                           />
                         </span>
-                        <button
+                        <Button
+                          variant="plain"
+                          size="plain"
                           type="button"
                           className="selftest-record-btn"
                           aria-current={
@@ -791,13 +793,15 @@ export function RecordSidebar({
                           {sidebarDensity !== "compact" && rec.note ? (
                             <p className="selftest-record-note">{rec.note}</p>
                           ) : null}
-                        </button>
+                        </Button>
                         <div className="selftest-card-actions">
                           {onTogglePin ? (
                             <Tooltip>
                               <TooltipTrigger
                                 render={
-                                  <button
+                                  <Button
+                                    variant="plain"
+                                    size="plain"
                                     type="button"
                                     className={`selftest-pin-btn${isPinned ? " is-pinned" : ""}`}
                                     aria-label={
@@ -809,7 +813,7 @@ export function RecordSidebar({
                                     onClick={() => onTogglePin(rec.id)}
                                   >
                                     <Pin size={12} aria-hidden="true" />
-                                  </button>
+                                  </Button>
                                 }
                               />
                               <TooltipContent>
@@ -823,7 +827,9 @@ export function RecordSidebar({
                             <Tooltip>
                               <TooltipTrigger
                                 render={
-                                  <button
+                                  <Button
+                                    variant="plain"
+                                    size="plain"
                                     type="button"
                                     className="selftest-quick-compare"
                                     aria-label={t(
@@ -835,7 +841,7 @@ export function RecordSidebar({
                                     }}
                                   >
                                     <GitCompare size={13} aria-hidden="true" />
-                                  </button>
+                                  </Button>
                                 }
                               />
                               <TooltipContent>

@@ -1495,7 +1495,9 @@ export function DirectFlashDialog({
       role="group"
       aria-label={t("directFlash.modeLabel", { defaultValue: "Flashing mode" })}
     >
-      <button
+      <Button
+        variant="plain"
+        size="plain"
         type="button"
         className="flash-mode-toggle-btn"
         aria-pressed={flashMode === "standard"}
@@ -1503,8 +1505,10 @@ export function DirectFlashDialog({
         onClick={() => setFlashMode("standard")}
       >
         {t("directFlash.mode.standard", { defaultValue: "Standard" })}
-      </button>
-      <button
+      </Button>
+      <Button
+        variant="plain"
+        size="plain"
         type="button"
         className="flash-mode-toggle-btn"
         aria-pressed={flashMode === "expert"}
@@ -1512,7 +1516,7 @@ export function DirectFlashDialog({
         onClick={() => setFlashMode("expert")}
       >
         {t("directFlash.mode.expert", { defaultValue: "Expert" })}
-      </button>
+      </Button>
     </div>
   );
 

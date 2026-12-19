@@ -133,7 +133,9 @@ describe("PreflightChecklist", () => {
     expect(screen.getByText("发现 2 个候选文件")).toBeTruthy();
     expect(screen.getByText("未找到")).toBeTruthy();
 
-    fireEvent.click(screen.getByLabelText(/DEMO-A1-V12-target_files\.zip/));
+    fireEvent.click(
+      screen.getByRole("radio", { name: /DEMO-A1-V12-target_files\.zip/ }),
+    );
     expect(onSelectTarget).toHaveBeenCalledWith("DEMO-A1-V12-target_files.zip");
   });
 

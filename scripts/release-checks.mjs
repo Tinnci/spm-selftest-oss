@@ -766,7 +766,7 @@ test("all details summaries hide native disclosure marker and render a Chevron v
   assert.deepEqual(violations, []);
 });
 
-test("select controls are styled and selftest.css avoids WebView2 content-visibility tear", () => {
+test("UI controls outside ui/ use standardized Button, NativeSelect, Checkbox, and RadioGroup primitives", () => {
   const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
   const violations = [];
   const walk = (dir) => {
@@ -775,23 +775,23 @@ test("select controls are styled and selftest.css avoids WebView2 content-visibi
       if (entry.isDirectory()) {
         walk(full);
       } else if (entry.name.endsWith(".tsx")) {
+        if (full.includes(`${join("components", "ui")}`)) continue;
         const text = readFileSync(full, "utf8");
-        for (const match of text.matchAll(/<select\b([^>]*)>/g)) {
-          if (!match[1].includes("className=")) {
-            violations.push(`${full}: unstyled <select> missing className`);
-          }
-        }
-        if (!full.includes(`${join("components", "ui")}`)) {
-          for (const match of text.matchAll(
+        for (const [pattern, label] of [
+          [/<select\b/g, "raw <select> (use NativeSelect)"],
+          [/<button\b/g, "raw <button> (use Button)"],
+          [
             /<input\b[^>]*type=["']checkbox["'][^>]*>/g,
-          )) {
-            const idx = match.index ?? 0;
-            const before = text.slice(Math.max(0, idx - 120), idx);
-            if (!before.includes("settings-check")) {
-              violations.push(
-                `${full}: raw <input type="checkbox"> outside ui/Checkbox or .settings-check`,
-              );
-            }
+            'raw <input type="checkbox"> (use Checkbox)',
+          ],
+          [
+            /<input\b[^>]*type=["']radio["'][^>]*>/g,
+            'raw <input type="radio"> (use RadioGroupItem)',
+          ],
+        ]) {
+          const count = Array.from(text.matchAll(pattern)).length;
+          for (let i = 0; i < count; i += 1) {
+            violations.push(`${full}: ${label}`);
           }
         }
       }
