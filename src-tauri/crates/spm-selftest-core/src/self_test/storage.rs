@@ -576,7 +576,40 @@ pub fn read_json_blob_from_dir<T: serde::de::DeserializeOwned>(
     serde_json::from_slice::<T>(&bytes).ok()
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct BlobHashes {
+    pub packages_hash: Option<String>,
+    pub features_hash: Option<String>,
+    pub hardware_hash: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct StoredSummaryFields {
+    #[serde(default)]
+    pub model_code: String,
+    #[serde(default)]
+    pub locked_baseline: bool,
+    #[serde(default)]
+    pub evaluation_mode: String,
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cdd_props: BTreeMap<String, String>,
+    #[serde(default)]
+    pub preflight: Option<PreflightEvidence>,
+    #[serde(default)]
+    pub artifacts: Artifacts,
+}
+
 impl StoredSelfTestRecord {
+    pub(crate) fn blob_hashes(&self) -> BlobHashes {
+        BlobHashes {
+            packages_hash: self.packages_hash.clone(),
+            features_hash: self.features_hash.clone(),
+            hardware_hash: self.hardware_hash.clone(),
+        }
+    }
+
     pub fn into_record(self, blobs_dir: &Path) -> SelfTestRecord {
         self.into_record_with_options(blobs_dir, true)
     }
@@ -586,12 +619,26 @@ impl StoredSelfTestRecord {
         blobs_dir: &Path,
         hydrate_hardware: bool,
     ) -> SelfTestRecord {
+        self.into_record_with_blob_loader(blobs_dir, hydrate_hardware, |dir, hash| {
+            read_blob_from_dir(dir, hash)
+        })
+    }
+
+    pub(crate) fn into_record_with_blob_loader<F>(
+        self,
+        blobs_dir: &Path,
+        hydrate_hardware: bool,
+        mut load_blob: F,
+    ) -> SelfTestRecord
+    where
+        F: FnMut(&Path, &str) -> Option<Vec<String>>,
+    {
         let packages = match &self.packages_hash {
-            Some(hash) => read_blob_from_dir(blobs_dir, hash).unwrap_or(self.packages),
+            Some(hash) => load_blob(blobs_dir, hash).unwrap_or(self.packages),
             None => self.packages,
         };
         let features = match &self.features_hash {
-            Some(hash) => read_blob_from_dir(blobs_dir, hash).unwrap_or(self.features),
+            Some(hash) => load_blob(blobs_dir, hash).unwrap_or(self.features),
             None => self.features,
         };
         let hardware = if hydrate_hardware {
@@ -870,7 +917,7 @@ pub fn upgrade_summaries(items: &mut [SelfTestSummary]) -> bool {
     dirty
 }
 
-fn read_index_unlocked(root: &Path) -> Result<Vec<SelfTestSummary>, SelfTestError> {
+pub(crate) fn read_index_unlocked(root: &Path) -> Result<Vec<SelfTestSummary>, SelfTestError> {
     let idx = root.join("index.json");
     if idx.exists() {
         let bytes = std::fs::read(&idx).map_err(|_| SelfTestError::new("io_failed"))?;
@@ -960,15 +1007,24 @@ pub fn mutate_index<F>(mutate: F) -> Result<Vec<SelfTestSummary>, SelfTestError>
 where
     F: FnOnce(&mut Vec<SelfTestSummary>),
 {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!("storage.mutate_index").entered();
     let root = data_dir()?;
     with_index_lock(&root, || {
         let mut items = read_index_unlocked(&root)?;
         mutate(&mut items);
         items.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
-        let json = serde_json::to_vec(&items).map_err(|_| SelfTestError::new("io_failed"))?;
-        write_atomic(&root.join("index.json"), &json)?;
+        write_index_unlocked(&root, &items)?;
         Ok(items)
     })
+}
+
+pub(crate) fn write_index_unlocked(
+    root: &Path,
+    items: &[SelfTestSummary],
+) -> Result<(), SelfTestError> {
+    let json = serde_json::to_vec(items).map_err(|_| SelfTestError::new("io_failed"))?;
+    write_atomic(&root.join("index.json"), &json)
 }
 
 pub fn write_index(items: &[SelfTestSummary]) -> Result<(), SelfTestError> {
@@ -978,12 +1034,28 @@ pub fn write_index(items: &[SelfTestSummary]) -> Result<(), SelfTestError> {
     with_index_lock(&root, || write_atomic(&idx, &json))
 }
 
-fn save_record_unlocked(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
-    let packages_hash = Some(write_blob(&rec.packages)?);
-    let features_hash = Some(write_blob(&rec.features)?);
-    let hardware_hash = match &rec.hardware {
-        Some(hw) => Some(write_json_blob("hw", hw)?),
-        None => None,
+pub(crate) fn save_record_unlocked(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
+    save_record_unlocked_with_hashes(rec, None)
+}
+
+pub(crate) fn save_record_unlocked_with_hashes(
+    rec: &SelfTestRecord,
+    preserved: Option<&BlobHashes>,
+) -> Result<(), SelfTestError> {
+    let packages_hash = match preserved.and_then(|h| h.packages_hash.as_ref()) {
+        Some(hash) => Some(hash.clone()),
+        None => Some(write_blob(&rec.packages)?),
+    };
+    let features_hash = match preserved.and_then(|h| h.features_hash.as_ref()) {
+        Some(hash) => Some(hash.clone()),
+        None => Some(write_blob(&rec.features)?),
+    };
+    let hardware_hash = match preserved.and_then(|h| h.hardware_hash.as_ref()) {
+        Some(hash) => Some(hash.clone()),
+        None => match &rec.hardware {
+            Some(hw) => Some(write_json_blob("hw", hw)?),
+            None => None,
+        },
     };
     let stored = StoredSelfTestRecord {
         id: rec.id.clone(),
@@ -1123,22 +1195,51 @@ pub fn lookup_model_mada_scope(rec: &SelfTestRecord) -> String {
     String::new()
 }
 
+pub(crate) fn save_model_mada_scope_unlocked(
+    path: &Path,
+    key: &str,
+    scope: &str,
+) -> Result<Option<Vec<u8>>, SelfTestError> {
+    let prev_bytes = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(SelfTestError::with_message(
+                "io_failed",
+                format!("failed reading {MADA_SCOPES_FILE}: {err}"),
+            ));
+        }
+    };
+    let mut map = match &prev_bytes {
+        Some(bytes) => {
+            serde_json::from_slice::<BTreeMap<String, String>>(bytes).map_err(|err| {
+                SelfTestError::with_message(
+                    "io_failed",
+                    format!("invalid {MADA_SCOPES_FILE}: {err}"),
+                )
+            })?
+        }
+        None => BTreeMap::new(),
+    };
+    let normalized = normalize_mada_lock_scope(scope);
+    if normalized.is_empty() {
+        map.remove(key);
+    } else {
+        map.insert(key.to_owned(), normalized);
+    }
+    let json = serde_json::to_vec_pretty(&map).map_err(|_| SelfTestError::new("io_failed"))?;
+    write_atomic(path, &json)?;
+    Ok(prev_bytes)
+}
+
 pub fn save_model_mada_scope(rec: &SelfTestRecord, scope: &str) -> Result<(), SelfTestError> {
     let Some(key) = primary_mada_scope_key(rec) else {
         return Ok(());
     };
     let root = data_dir()?;
     let path = root.join(MADA_SCOPES_FILE);
-    let normalized = normalize_mada_lock_scope(scope);
     with_index_lock(&root, || {
-        let mut map = read_mada_scopes_map(&path)?;
-        if normalized.is_empty() {
-            map.remove(&key);
-        } else {
-            map.insert(key, normalized);
-        }
-        let json = serde_json::to_vec_pretty(&map).map_err(|_| SelfTestError::new("io_failed"))?;
-        write_atomic(&path, &json)
+        save_model_mada_scope_unlocked(&path, &key, scope).map(|_| ())
     })
 }
 

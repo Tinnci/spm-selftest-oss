@@ -172,9 +172,8 @@ pub fn self_test_prescan_release(
         if let Some(role) = classify_file_role(p) {
             let file_name = p
                 .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_owned();
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             if file_name.is_empty() {
                 continue;
             }
@@ -230,6 +229,310 @@ pub fn self_test_preflight_release(
     self_test_preflight_release_with_events(input, progress, |_| {})
 }
 
+#[derive(Debug)]
+struct ResolvedPreflightSource {
+    source_kind: String,
+    target_files_path: Option<PathBuf>,
+    dir_files: Vec<PathBuf>,
+    deliverables: Vec<ReleaseDeliverable>,
+    checks: Vec<SelfTestCheck>,
+    target_files_error: Option<(String, String)>,
+}
+
+struct PreflightMetadata {
+    props: BTreeMap<String, String>,
+    kernel_release: Option<String>,
+    vintf_level: Option<String>,
+    features: Vec<String>,
+    packages: Vec<String>,
+    apex_count: usize,
+    target_files_zip_entries: Option<usize>,
+    target_files_error: Option<(String, String)>,
+}
+
+struct PreflightRecordInput {
+    note: Option<String>,
+    name: Option<String>,
+    test_type: Option<String>,
+    model_code: Option<String>,
+    ota_version: Option<String>,
+    patch_reference: Option<String>,
+    baseline_id: Option<String>,
+}
+
+fn resolve_preflight_source(
+    root: &Path,
+    directory: bool,
+    target_file: Option<String>,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<ResolvedPreflightSource, SelfTestError> {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!("preflight.resolve_source", directory).entered();
+    if !directory {
+        let size = fs::metadata(root).map(|m| m.len()).unwrap_or(0);
+        let file_name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "target_files.zip".to_owned());
+        let (status, detail) = if size == 0 {
+            ("corrupt".to_owned(), "empty archive".to_owned())
+        } else {
+            ("ok".to_owned(), String::new())
+        };
+        let mut checks = Vec::new();
+        let mut target_files_error = None;
+        if status == "corrupt" {
+            checks.push(preflight_check(
+                "error",
+                "preflight_archive_corrupt",
+                [("file", file_name.clone()), ("detail", detail.clone())],
+            ));
+            target_files_error = Some((file_name.clone(), detail.clone()));
+        }
+        let deliverables = vec![ReleaseDeliverable {
+            role: "target_files".to_owned(),
+            status,
+            file_name,
+            size_bytes: size,
+            zip_entries: None,
+            detail,
+        }];
+        return Ok(ResolvedPreflightSource {
+            source_kind: "target_files_zip".to_owned(),
+            target_files_path: Some(root.to_path_buf()),
+            dir_files: Vec::new(),
+            deliverables,
+            checks,
+            target_files_error,
+        });
+    }
+
+    let mut files = collect_release_dir_files(root, progress)?;
+    let candidates: Vec<_> = files
+        .iter()
+        .filter(|p| classify_file_role(p) == Some("target_files"))
+        .cloned()
+        .collect();
+    let tf = if let Some(selection) = target_file {
+        Some(
+            candidates
+                .iter()
+                .find(|p| {
+                    p.file_name()
+                        .is_some_and(|v| v.to_string_lossy() == selection)
+                })
+                .cloned()
+                .ok_or_else(|| SelfTestError::new("invalid_target_file"))?,
+        )
+    } else if candidates.len() > 1 {
+        let names: Vec<String> = candidates
+            .iter()
+            .filter_map(|p| {
+                p.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .collect();
+        let payload = serde_json::to_string(&names).map_err(|err| {
+            SelfTestError::with_message("io_failed", format!("serialize target_files list: {err}"))
+        })?;
+        return Err(SelfTestError::with_message(
+            "multiple_target_files",
+            payload,
+        ));
+    } else {
+        candidates.into_iter().next()
+    };
+    files.retain(|p| classify_file_role(p) != Some("target_files") || Some(p) == tf.as_ref());
+    Ok(ResolvedPreflightSource {
+        source_kind: "directory".to_owned(),
+        target_files_path: tf,
+        dir_files: files,
+        deliverables: Vec::new(),
+        checks: Vec::new(),
+        target_files_error: None,
+    })
+}
+
+fn extract_preflight_metadata(
+    source: &ResolvedPreflightSource,
+    checks: &mut Vec<SelfTestCheck>,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+    on_deliverable: &impl Fn(PreflightProgressEvent),
+) -> Result<PreflightMetadata, SelfTestError> {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!(
+        "preflight.extract_metadata",
+        source_kind = source.source_kind.as_str()
+    )
+    .entered();
+    let mut metadata = PreflightMetadata {
+        props: BTreeMap::new(),
+        kernel_release: None,
+        vintf_level: None,
+        features: Vec::new(),
+        packages: Vec::new(),
+        apex_count: 0,
+        target_files_zip_entries: None,
+        target_files_error: source.target_files_error.clone(),
+    };
+    let Some(tf_path) = &source.target_files_path else {
+        return Ok(metadata);
+    };
+    let tf_name = tf_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "target_files.zip".to_owned());
+    on_deliverable(PreflightProgressEvent {
+        role: "target_files".to_owned(),
+        status: "checking".to_owned(),
+        file_name: tf_name.clone(),
+        detail: String::new(),
+        completed: 0,
+        total: if source.source_kind == "directory" {
+            CHECKLIST_ROLES.len() as u32
+        } else {
+            1
+        },
+        percent: 15,
+    });
+    if metadata.target_files_error.is_some() {
+        return Ok(metadata);
+    }
+    match extract_target_files_metadata(tf_path, progress) {
+        Ok(extracted) => {
+            metadata.props = extracted.props;
+            metadata.kernel_release = extracted.kernel_release;
+            metadata.vintf_level = extracted.vintf_level;
+            metadata.features = extracted.features;
+            metadata.packages = extracted.packages;
+            metadata.apex_count = extracted.apex_count;
+            metadata.target_files_zip_entries = Some(extracted.zip_entries);
+            if metadata.props.is_empty() {
+                checks.push(preflight_check("error", "preflight_no_properties", []));
+            } else if metadata.kernel_release.is_none() {
+                checks.push(preflight_check("warn", "preflight_kernel_unknown", []));
+            }
+        }
+        Err(e) if e.code == "cancelled" || e.code == "preflight_timeout" => return Err(e),
+        Err(e) => {
+            let detail = e.message.unwrap_or(e.code);
+            checks.push(preflight_check(
+                "error",
+                "preflight_archive_corrupt",
+                [("file", tf_name.clone()), ("detail", detail.clone())],
+            ));
+            metadata.target_files_error = Some((tf_name, detail));
+        }
+    }
+    Ok(metadata)
+}
+
+fn unique_preflight_id(now: chrono::DateTime<chrono::Local>, index: &[SelfTestSummary]) -> String {
+    let base = now.format("%Y%m%d-%H%M%S-%3f").to_string();
+    if !index.iter().any(|item| item.id == base) {
+        return base;
+    }
+    let mut seq = 2usize;
+    loop {
+        let candidate = format!("{base}-{seq}");
+        if !index.iter().any(|item| item.id == candidate) {
+            return candidate;
+        }
+        seq += 1;
+    }
+}
+
+fn build_preflight_record(
+    input: PreflightRecordInput,
+    root: &Path,
+    evidence: PreflightEvidence,
+    metadata: PreflightMetadata,
+    mut fields: BTreeMap<String, String>,
+    now: chrono::DateTime<chrono::Local>,
+    index: &[SelfTestSummary],
+) -> Result<SelfTestRecord, SelfTestError> {
+    let mut cdd_props = extract_cdd_props(&metadata.props);
+    if let Some(kernel) = &metadata.kernel_release {
+        fields
+            .entry("kernel".to_owned())
+            .or_insert_with(|| kernel.clone());
+        cdd_props.insert("cdd.kernel.release".to_owned(), kernel.clone());
+    }
+    if let Some(level) = &metadata.vintf_level {
+        fields
+            .entry("vintf_fcm".to_owned())
+            .or_insert_with(|| level.clone());
+        cdd_props.insert("cdd.vintf.target_fcm_level".to_owned(), level.clone());
+    }
+    if metadata.apex_count > 0 {
+        cdd_props.insert("cdd.apex.count".to_owned(), metadata.apex_count.to_string());
+    }
+    let build_date_utc = metadata
+        .props
+        .get("ro.build.date.utc")
+        .and_then(|value| value.trim().parse::<i64>().ok());
+    let id = unique_preflight_id(now, index);
+    let label = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "release".to_owned());
+    let mut record = SelfTestRecord {
+        id,
+        collected_at: now.to_rfc3339(),
+        name: String::new(),
+        serial: format!("offline:{label}"),
+        adb_path: String::new(),
+        adb_version: "offline-preflight".to_owned(),
+        note: input.note.unwrap_or_default().trim().into(),
+        test_type: normalize_test_type(&input.test_type.unwrap_or_else(|| "SMR".to_owned())),
+        tags: vec!["preflight".into()],
+        model_code: input.model_code.unwrap_or_default().trim().to_owned(),
+        ota_version: input.ota_version.unwrap_or_default().trim().to_uppercase(),
+        verdict: default_verdict(),
+        baseline_id: input.baseline_id.unwrap_or_default(),
+        locked_baseline: false,
+        evaluation_mode: String::new(),
+        mada_lock_scope: String::new(),
+        build_date_utc,
+        patch_reference: input
+            .patch_reference
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| now.format("%Y-%m-%d").to_string()),
+        patch_valid_days: crate::checks::DEFAULT_PATCH_VALID_DAYS,
+        rules_version: 0,
+        checks: Vec::new(),
+        fields,
+        cdd_props,
+        drm_facts: Vec::new(),
+        drm_sections: Vec::new(),
+        packages: metadata.packages,
+        features: metadata.features,
+        launcher_layout: None,
+        preflight: Some(evidence),
+        hardware: None,
+        review: ReviewLedger::default(),
+        artifacts: Artifacts::default(),
+    };
+    if !matches!(record.baseline_id.trim(), "" | "__none__" | "__auto__") {
+        super::diff::checked_baseline(&record, record.baseline_id.trim(), index)?;
+    }
+    if record.mada_lock_scope.is_empty() {
+        record.mada_lock_scope = super::storage::lookup_model_mada_scope(&record);
+    }
+    recompute_checks(&mut record, index);
+    let wanted = input
+        .name
+        .map(|value| sanitize_name(&value))
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| default_name(&record));
+    record.name = unique_name(index, &wanted, &record.id);
+    Ok(record)
+}
+
 pub fn self_test_preflight_release_with_events(
     input: PreflightInput,
     progress: impl Fn(u8) -> Result<(), SelfTestError>,
@@ -257,176 +560,55 @@ pub fn self_test_preflight_release_with_events(
     }
     let root = PathBuf::from(&normalized);
     let directory = validate_release_source(&root)?;
-    let mut deliverables = Vec::new();
-    let mut preflight_checks = Vec::new();
-    let (source_kind, target_files_path, dir_files) = if !directory {
-        let size = fs::metadata(&root).map(|m| m.len()).unwrap_or(0);
-        let file_name = root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("target_files.zip")
-            .to_owned();
-        let entries = inspect_zip_central_dir(&root);
-        let (status, detail, zip_entries) = match entries {
-            Ok(count) if size > 0 && count > 0 => {
-                ("ok".to_owned(), format!("{count} entries"), Some(count))
-            }
-            Ok(_) => ("corrupt".to_owned(), "empty archive".to_owned(), None),
-            Err(err) => ("corrupt".to_owned(), err, None),
-        };
-        if status == "corrupt" {
-            preflight_checks.push(preflight_check(
-                "error",
-                "preflight_archive_corrupt",
-                [("file", file_name.clone()), ("detail", detail.clone())],
-            ));
-        }
-        deliverables.push(ReleaseDeliverable {
-            role: "target_files".to_owned(),
-            status,
-            file_name,
-            size_bytes: size,
-            zip_entries,
-            detail,
-        });
-        (
-            "target_files_zip".to_owned(),
-            Some(root.clone()),
-            Vec::new(),
-        )
-    } else {
-        let mut files = collect_release_dir_files(&root, &progress)?;
-        let candidates: Vec<_> = files
-            .iter()
-            .filter(|p| classify_file_role(p) == Some("target_files"))
-            .cloned()
-            .collect();
-        let tf = if let Some(selection) = target_file {
-            Some(
-                candidates
-                    .iter()
-                    .find(|p| p.file_name().and_then(|v| v.to_str()) == Some(selection.as_str()))
-                    .cloned()
-                    .ok_or_else(|| SelfTestError::new("invalid_target_file"))?,
-            )
-        } else if candidates.len() > 1 {
-            let names: Vec<_> = candidates
-                .iter()
-                .filter_map(|p| p.file_name()?.to_str())
-                .collect();
-            return Err(SelfTestError::with_message(
-                "multiple_target_files",
-                serde_json::to_string(&names).unwrap_or_default(),
-            ));
-        } else {
-            candidates.into_iter().next()
-        };
-        files.retain(|p| classify_file_role(p) != Some("target_files") || Some(p) == tf.as_ref());
-        ("directory".to_owned(), tf, files)
-    };
-
-    let mut prop_map = BTreeMap::new();
-    let mut kernel_release: Option<String> = None;
-    let mut vintf_level: Option<String> = None;
-    let mut features = Vec::new();
-    let mut packages = Vec::new();
-    let mut apex_count = 0usize;
+    let mut source = resolve_preflight_source(&root, directory, target_file, &progress)?;
+    let mut deliverables = std::mem::take(&mut source.deliverables);
+    let mut preflight_checks = std::mem::take(&mut source.checks);
 
     progress(2)?;
-    if let Some(tf_path) = &target_files_path {
-        let tf_name = tf_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("target_files.zip")
-            .to_owned();
-        on_deliverable(PreflightProgressEvent {
-            role: "target_files".to_owned(),
-            status: "checking".to_owned(),
-            file_name: tf_name.clone(),
-            detail: String::new(),
-            completed: 0,
-            total: if source_kind == "directory" { 6 } else { 1 },
-            percent: 15,
-        });
-        match extract_target_files_metadata(tf_path, &progress) {
-            Ok(extracted) => {
-                prop_map = extracted.props;
-                kernel_release = extracted.kernel_release;
-                vintf_level = extracted.vintf_level;
-                features = extracted.features;
-                packages = extracted.packages;
-                apex_count = extracted.apex_count;
-                if prop_map.is_empty() {
-                    preflight_checks.push(preflight_check("error", "preflight_no_properties", []));
-                } else if kernel_release.is_none() {
-                    preflight_checks.push(preflight_check("warn", "preflight_kernel_unknown", []));
-                }
-            }
-            Err(e) if e.code == "cancelled" || e.code == "preflight_timeout" => return Err(e),
-            Err(e) => {
-                if preflight_checks.is_empty() {
-                    preflight_checks.push(preflight_check(
-                        "error",
-                        "preflight_archive_corrupt",
-                        [
-                            (
-                                "file",
-                                tf_path
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned(),
-                            ),
-                            ("detail", e.message.unwrap_or(e.code)),
-                        ],
-                    ));
-                }
-            }
-        }
-    }
+    let metadata =
+        extract_preflight_metadata(&source, &mut preflight_checks, &progress, &on_deliverable)?;
 
-    let mut fields = extract_key_fields(&prop_map);
-    let mut cdd_props = extract_cdd_props(&prop_map);
-    if let Some(kernel) = &kernel_release {
+    let mut fields = extract_key_fields(&metadata.props);
+    if let Some(kernel) = &metadata.kernel_release {
         fields.insert("kernel".to_owned(), kernel.clone());
-        cdd_props.insert("cdd.kernel.release".to_owned(), kernel.clone());
     }
-    if let Some(level) = &vintf_level {
+    if let Some(level) = &metadata.vintf_level {
         fields.insert("vintf_fcm".to_owned(), level.clone());
-        cdd_props.insert("cdd.vintf.target_fcm_level".to_owned(), level.clone());
-    }
-    if apex_count > 0 {
-        cdd_props.insert("cdd.apex.count".to_owned(), apex_count.to_string());
     }
 
     progress(3)?;
-    let platform_hint = detect_platform_hint(&dir_files, &fields, &prop_map);
+    let platform_hint = detect_platform_hint(&source.dir_files, &fields, &metadata.props);
 
-    if source_kind == "directory" {
+    if source.source_kind == "directory" {
         evaluate_directory_deliverables(
-            &dir_files,
+            &source.dir_files,
             &platform_hint,
-            &prop_map,
+            &metadata.props,
+            metadata.target_files_error.as_ref(),
+            metadata.target_files_zip_entries,
             &mut deliverables,
             &mut preflight_checks,
             &progress,
             &on_deliverable,
         )?;
-    }
-    for item in &mut deliverables {
-        if item.role == "target_files"
-            && let Some(error) = preflight_checks.iter().find(|c| {
-                c.code == "preflight_archive_corrupt"
-                    && c.params.get("file") == Some(&item.file_name)
-            })
+    } else if let Some(tf_item) = deliverables.first_mut() {
+        if let Some((err_file, err_detail)) = &metadata.target_files_error
+            && err_file == &tf_item.file_name
         {
-            item.status = "corrupt".into();
-            item.detail = error.params.get("detail").cloned().unwrap_or_default();
+            tf_item.status = "corrupt".to_owned();
+            tf_item.detail = err_detail.clone();
+            tf_item.zip_entries = None;
+        } else if let Some(count) = metadata.target_files_zip_entries {
+            if count == 0 {
+                tf_item.status = "corrupt".to_owned();
+                tf_item.detail = "empty archive".to_owned();
+                tf_item.zip_entries = Some(0);
+            } else {
+                tf_item.status = "ok".to_owned();
+                tf_item.detail = format!("{count} entries");
+                tf_item.zip_entries = Some(count);
+            }
         }
-    }
-    if source_kind != "directory"
-        && let Some(tf_item) = deliverables.first()
-    {
         on_deliverable(PreflightProgressEvent {
             role: "target_files".to_owned(),
             status: tf_item.status.clone(),
@@ -438,76 +620,32 @@ pub fn self_test_preflight_release_with_events(
         });
     }
 
-    let build_date_utc = prop_map
-        .get("ro.build.date.utc")
-        .and_then(|value| value.trim().parse::<i64>().ok());
-    let now = chrono::Local::now();
-    let id = now.format("%Y%m%d-%H%M%S-%3f").to_string();
-    let collected_at = now.to_rfc3339();
-    let label = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("release")
-        .to_owned();
     let evidence = PreflightEvidence {
         source_path: normalized,
-        source_kind,
+        source_kind: source.source_kind,
         platform_hint,
         deliverables,
         checks: preflight_checks,
-        metadata_ready: !prop_map.is_empty(),
+        metadata_ready: !metadata.props.is_empty(),
     };
-    let mut record = SelfTestRecord {
-        id: id.clone(),
-        collected_at,
-        name: String::new(),
-        serial: format!("offline:{label}"),
-        adb_path: String::new(),
-        adb_version: "offline-preflight".to_owned(),
-        note: note.unwrap_or_default().trim().into(),
-        test_type: normalize_test_type(&test_type.unwrap_or_else(|| "SMR".to_owned())),
-        tags: vec!["preflight".into()],
-        model_code: model_code.unwrap_or_default().trim().to_owned(),
-        ota_version: ota_version.unwrap_or_default().trim().to_uppercase(),
-        verdict: default_verdict(),
-        baseline_id: baseline_id.unwrap_or_default(),
-        locked_baseline: false,
-        evaluation_mode: String::new(),
-        mada_lock_scope: String::new(),
-        build_date_utc,
-        patch_reference: patch_reference
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| now.format("%Y-%m-%d").to_string()),
-        patch_valid_days: crate::checks::DEFAULT_PATCH_VALID_DAYS,
-        rules_version: 0,
-        checks: Vec::new(),
-        fields,
-        cdd_props,
-        drm_facts: Vec::new(),
-        drm_sections: Vec::new(),
-        packages,
-        features,
-        launcher_layout: None,
-        preflight: Some(evidence),
-        hardware: None,
-        review: ReviewLedger::default(),
-        artifacts: Artifacts::default(),
-    };
-
     let index = read_hydrated_index()?;
-    if !matches!(record.baseline_id.trim(), "" | "__none__" | "__auto__") {
-        super::diff::checked_baseline(&record, record.baseline_id.trim(), &index)?;
-    }
-    if record.mada_lock_scope.is_empty() {
-        record.mada_lock_scope = super::storage::lookup_model_mada_scope(&record);
-    }
-    recompute_checks(&mut record, &index);
-    let wanted = name
-        .map(|value| sanitize_name(&value))
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| default_name(&record));
-    record.name = unique_name(&index, &wanted, &record.id);
+    let record = build_preflight_record(
+        PreflightRecordInput {
+            note,
+            name,
+            test_type,
+            model_code,
+            ota_version,
+            patch_reference,
+            baseline_id,
+        },
+        &root,
+        evidence,
+        metadata,
+        fields,
+        chrono::Local::now(),
+        &index,
+    )?;
     progress(0)?;
     Ok(record)
 }
@@ -517,7 +655,7 @@ pub fn save_preflight(record: &mut SelfTestRecord) -> Result<(), SelfTestError> 
     record.name = unique_name(&index, &record.name, &record.id);
     save_record_internal(record)?;
     let summary = summary_of(record);
-    let _ = super::storage::mutate_index(|items| {
+    super::storage::mutate_index(|items| {
         items.retain(|item| item.id != summary.id);
         items.insert(0, summary);
     })?;
@@ -579,7 +717,7 @@ fn collect_release_dir_files(
 }
 
 fn classify_file_role(path: &Path) -> Option<&'static str> {
-    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
     if name == "vendor_boot-debug.img" || name == "vendor_boot_debug.img" {
         return Some("vendor_boot_debug");
     }
@@ -657,9 +795,8 @@ fn detect_platform_hint(
     for p in files {
         let lower = p
             .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
         if lower.ends_with(".pac") || lower.starts_with("ums") || lower.contains("unisoc") {
             return "unisoc".to_owned();
         }
@@ -670,15 +807,25 @@ fn detect_platform_hint(
     "unknown".to_owned()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_directory_deliverables(
     files: &[PathBuf],
     platform_hint: &str,
     prop_map: &BTreeMap<String, String>,
+    target_files_error: Option<&(String, String)>,
+    target_files_zip_entries: Option<usize>,
     deliverables: &mut Vec<ReleaseDeliverable>,
     checks: &mut Vec<SelfTestCheck>,
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
     on_deliverable: &impl Fn(PreflightProgressEvent),
 ) -> Result<(), SelfTestError> {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!(
+        "preflight.evaluate_directory_deliverables",
+        file_count = files.len(),
+        platform_hint
+    )
+    .entered();
     let mut by_role: BTreeMap<&'static str, PathBuf> = BTreeMap::new();
     for p in files {
         if let Some(role) = classify_file_role(p) {
@@ -728,9 +875,8 @@ fn evaluate_directory_deliverables(
             let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
             let file_name = path
                 .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_owned();
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             if is_checklist_role {
                 let percent = ((completed_checklist * 100) / total_checklist).clamp(15, 95) as u8;
                 on_deliverable(PreflightProgressEvent {
@@ -745,17 +891,20 @@ fn evaluate_directory_deliverables(
             }
             let is_zip = file_name.to_ascii_lowercase().ends_with(".zip");
             let (status, detail, zip_entries) = if role == "target_files"
-                && let Some(error) = checks.iter().find(|c| {
-                    c.code == "preflight_archive_corrupt"
-                        && c.params.get("file") == Some(&file_name)
-                }) {
-                (
-                    "corrupt".to_owned(),
-                    error.params.get("detail").cloned().unwrap_or_default(),
-                    None,
-                )
+                && let Some((err_file, err_detail)) = target_files_error
+                && err_file == &file_name
+            {
+                ("corrupt".to_owned(), err_detail.clone(), None)
             } else if size == 0 {
                 ("corrupt".to_owned(), "0 bytes".to_owned(), None)
+            } else if role == "target_files"
+                && let Some(count) = target_files_zip_entries
+            {
+                if count == 0 {
+                    ("corrupt".into(), "empty archive".into(), Some(0))
+                } else {
+                    ("ok".to_owned(), format!("{count} entries"), Some(count))
+                }
             } else if is_zip {
                 match inspect_zip_central_dir(path) {
                     Ok(0) => ("corrupt".into(), "empty archive".into(), Some(0)),
@@ -1001,6 +1150,7 @@ struct ExtractedTargetFiles {
     features: Vec<String>,
     packages: Vec<String>,
     apex_count: usize,
+    zip_entries: usize,
 }
 
 fn extract_target_files_metadata(
@@ -1148,6 +1298,7 @@ fn extract_target_files_metadata(
         features: feature_set.into_iter().collect(),
         packages: pkg_set.into_iter().collect(),
         apex_count: apex_set.len(),
+        zip_entries: names.len(),
     })
 }
 
@@ -1604,6 +1755,119 @@ mod tests {
             .collect();
         assert_eq!(single_tf.len(), 1);
         assert_eq!(single_tf[0].status, "corrupt");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_preflight_id_appends_suffix_on_collision() {
+        let make_summary = |id: &str| -> SelfTestSummary {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "collected_at": "2026-12-19T12:00:00Z",
+                "serial": "offline:demo",
+                "model": "DEMO",
+                "build": "B1",
+                "android": "15",
+                "gms": "15_r1",
+                "patch": "2026-11-05",
+                "package_count": 0,
+                "feature_count": 0
+            }))
+            .unwrap()
+        };
+        let now = chrono::Local::now();
+        let base = now.format("%Y%m%d-%H%M%S-%3f").to_string();
+        assert_eq!(unique_preflight_id(now, &[]), base);
+
+        let first = make_summary(&base);
+        assert_eq!(
+            unique_preflight_id(now, std::slice::from_ref(&first)),
+            format!("{base}-2")
+        );
+
+        let second = make_summary(&format!("{base}-2"));
+        assert_eq!(
+            unique_preflight_id(now, &[first, second]),
+            format!("{base}-3")
+        );
+    }
+
+    #[test]
+    fn metadata_extraction_returns_entry_count_for_directory_deliverables() {
+        let _store = super::super::storage::test_storage("preflight_single_open");
+        let dir = std::env::temp_dir().join(format!(
+            "spm-preflight-entries-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let tf_path = dir.join("DEMO-target_files.zip");
+        write_zip(
+            &tf_path,
+            &[
+                ("SYSTEM/build.prop", b"ro.product.model=DEMO\n"),
+                ("VENDOR/build.prop", b"ro.board.platform=mt6765\n"),
+            ],
+        );
+
+        let source = resolve_preflight_source(&dir, true, None, &|_| Ok(())).unwrap();
+        let mut checks = Vec::new();
+        let meta = extract_preflight_metadata(&source, &mut checks, &|_| Ok(()), &|_| {}).unwrap();
+        assert_eq!(meta.target_files_zip_entries, Some(2));
+        assert!(meta.target_files_error.is_none());
+
+        let mut deliverables = Vec::new();
+        evaluate_directory_deliverables(
+            &source.dir_files,
+            "mtk",
+            &meta.props,
+            meta.target_files_error.as_ref(),
+            meta.target_files_zip_entries,
+            &mut deliverables,
+            &mut checks,
+            &|_| Ok(()),
+            &|_| {},
+        )
+        .unwrap();
+        let tf = deliverables
+            .iter()
+            .find(|item| item.role == "target_files")
+            .unwrap();
+        assert_eq!(tf.status, "ok");
+        assert_eq!(tf.zip_entries, Some(2));
+        assert_eq!(tf.detail, "2 entries");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_preflight_source_preserves_non_utf8_multiple_target_names() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "spm-preflight-nonutf8-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("A-target_files.zip");
+        let second = dir.join(OsString::from_vec(b"B-\xff-target_files.zip".to_vec()));
+        fs::write(&first, b"zip-a").unwrap();
+        fs::write(&second, b"zip-b").unwrap();
+
+        let err = resolve_preflight_source(&dir, true, None, &|_| Ok(())).unwrap_err();
+        assert_eq!(err.code, "multiple_target_files");
+        let names: Vec<String> = serde_json::from_str(err.message.as_deref().unwrap()).unwrap();
+        assert_eq!(names.len(), 2);
+        assert!(names.contains(&"A-target_files.zip".to_owned()));
+        assert!(
+            names
+                .iter()
+                .any(|name| name.contains("B-\u{fffd}-target_files.zip"))
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -489,16 +489,72 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     }
 }
 
-fn load_record_with_options(
+fn load_record_with_hashes(
     id: &str,
     hydrate_hardware: bool,
-) -> Result<SelfTestRecord, SelfTestError> {
+) -> Result<(SelfTestRecord, storage::BlobHashes), SelfTestError> {
     let clean = sanitize_id(id).ok_or_else(|| SelfTestError::new("invalid_id"))?;
     let path = records_dir()?.join(format!("{clean}.json"));
     let bytes = std::fs::read(&path).map_err(|_| SelfTestError::new("record_missing"))?;
     let stored = serde_json::from_slice::<StoredSelfTestRecord>(&bytes)
         .map_err(|_| SelfTestError::new("record_missing"))?;
-    Ok(stored.into_record_with_options(&blobs_dir()?, hydrate_hardware))
+    let hashes = stored.blob_hashes();
+    let rec = stored.into_record_with_options(&blobs_dir()?, hydrate_hardware);
+    Ok((rec, hashes))
+}
+
+fn load_record_with_options(
+    id: &str,
+    hydrate_hardware: bool,
+) -> Result<SelfTestRecord, SelfTestError> {
+    load_record_with_hashes(id, hydrate_hardware).map(|(rec, _)| rec)
+}
+
+fn load_summary_fields(
+    records_root: &std::path::Path,
+    id: &str,
+) -> Result<storage::StoredSummaryFields, SelfTestError> {
+    let clean = sanitize_id(id).ok_or_else(|| SelfTestError::new("invalid_id"))?;
+    let path = records_root.join(format!("{clean}.json"));
+    let bytes = std::fs::read(&path).map_err(|_| SelfTestError::new("record_missing"))?;
+    serde_json::from_slice::<storage::StoredSummaryFields>(&bytes)
+        .map_err(|_| SelfTestError::new("record_missing"))
+}
+
+fn load_stored_records_parallel(
+    records_root: &std::path::Path,
+    ids: &[String],
+) -> Vec<Option<StoredSelfTestRecord>> {
+    let load_one = |id: &str| {
+        let clean = sanitize_id(id)?;
+        let path = records_root.join(format!("{clean}.json"));
+        let bytes = std::fs::read(&path).ok()?;
+        serde_json::from_slice::<StoredSelfTestRecord>(&bytes).ok()
+    };
+    if ids.len() <= 4 {
+        return ids.iter().map(|id| load_one(id)).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(2, 6)
+        .min(ids.len());
+    let chunk_size = ids.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = ids
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || chunk.iter().map(|id| load_one(id)).collect::<Vec<_>>())
+            })
+            .collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for handle in handles {
+            if let Ok(mut part) = handle.join() {
+                out.append(&mut part);
+            }
+        }
+        out
+    })
 }
 
 fn load_record_raw(id: &str) -> Result<SelfTestRecord, SelfTestError> {
@@ -641,6 +697,46 @@ pub fn is_record_frozen(rec: &SelfTestRecord) -> bool {
         || !rec.verdict.eq_ignore_ascii_case("pending")
         || !rec.review.decisions.is_empty()
         || !rec.review.updated_at.trim().is_empty()
+}
+
+fn recompute_checks_indexed(
+    record: &mut SelfTestRecord,
+    lookup: &diff::IndexLookup<'_>,
+    baseline_cache: &mut std::collections::HashMap<String, Option<SelfTestRecord>>,
+) {
+    normalize_record(record);
+    let candidate_id = diff::resolve_baseline_id_indexed(record, None, lookup);
+    let baseline = match candidate_id {
+        Some(base_id) => {
+            let loaded = baseline_cache
+                .entry(base_id.clone())
+                .or_insert_with(|| load_record_with_options(&base_id, false).ok());
+            match loaded {
+                Some(base) if diff::valid_baseline_indexed(record, base, lookup) => {
+                    record.baseline_id = base.id.clone();
+                    Some(base)
+                }
+                Some(_) => {
+                    record.baseline_id = "__none__".into();
+                    None
+                }
+                None => {
+                    if record.baseline_id.trim() == "__auto__" {
+                        record.baseline_id.clear();
+                    }
+                    None
+                }
+            }
+        }
+        None => {
+            if record.baseline_id.trim() == "__auto__" {
+                record.baseline_id.clear();
+            }
+            None
+        }
+    };
+    record.checks = crate::checks::evaluate(record, baseline.as_deref());
+    record.rules_version = crate::checks::CHECK_RULES_VERSION;
 }
 
 fn recompute_checks(record: &mut SelfTestRecord, index: &[SelfTestSummary]) {
@@ -1155,74 +1251,372 @@ fn record_build_type(record: &SelfTestRecord) -> String {
         .unwrap_or_else(|| field_or_cdd(record, "build_type", "ro.build.type"))
 }
 
-fn hydrate_summary_identity(item: &mut SelfTestSummary, record: &SelfTestRecord) {
-    item.model = field_or_cdd(record, "model", "ro.product.model");
-    item.model_code = record.model_code.clone();
-    item.is_preflight = record.preflight.is_some();
-    item.vendor_boot_debug = record.artifacts.vendor_boot_debug.path.clone();
-    item.soc_vendor = record
-        .fields
+fn field_or_cdd_maps(
+    fields: &BTreeMap<String, String>,
+    cdd_props: &BTreeMap<String, String>,
+    field: &str,
+    prop: &str,
+) -> String {
+    fields
+        .get(field)
+        .filter(|value| !value.trim().is_empty() && value.as_str() != "(not set)")
+        .or_else(|| {
+            cdd_props
+                .get(prop)
+                .filter(|value| !value.trim().is_empty() && value.as_str() != "(not set)")
+        })
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hydrate_summary_from_parts(
+    item: &mut SelfTestSummary,
+    model_code: &str,
+    is_preflight: bool,
+    vendor_boot_debug: &str,
+    locked_baseline: bool,
+    evaluation_mode: &str,
+    fields: &BTreeMap<String, String>,
+    cdd_props: &BTreeMap<String, String>,
+) {
+    item.model = field_or_cdd_maps(fields, cdd_props, "model", "ro.product.model");
+    item.model_code = model_code.to_owned();
+    item.is_preflight = is_preflight;
+    item.vendor_boot_debug = vendor_boot_debug.to_owned();
+    item.soc_vendor = fields
         .get("soc_vendor")
         .filter(|value| value.trim() != "(not set)")
         .cloned()
         .unwrap_or_default();
-    item.soc_model = record
-        .fields
+    item.soc_model = fields
         .get("soc_model")
         .filter(|value| value.trim() != "(not set)")
         .cloned()
         .unwrap_or_default();
-    item.locked_baseline = record.locked_baseline;
-    item.evaluation_mode = record.evaluation_mode.clone();
-    item.fingerprint = field_or_cdd(record, "fingerprint", "ro.build.fingerprint");
-    item.base_os = field_or_cdd(record, "base_os", "ro.build.version.base_os");
-    item.device = field_or_cdd(record, "device", "ro.product.device");
-    item.build_type = record_build_type(record);
+    item.locked_baseline = locked_baseline;
+    item.evaluation_mode = evaluation_mode.to_owned();
+    item.fingerprint = field_or_cdd_maps(fields, cdd_props, "fingerprint", "ro.build.fingerprint");
+    item.base_os = field_or_cdd_maps(fields, cdd_props, "base_os", "ro.build.version.base_os");
+    item.device = field_or_cdd_maps(fields, cdd_props, "device", "ro.product.device");
+    item.build_type = fields
+        .get("buildtype")
+        .filter(|v| !v.trim().is_empty() && v.as_str() != "(not set)")
+        .cloned()
+        .unwrap_or_else(|| field_or_cdd_maps(fields, cdd_props, "build_type", "ro.build.type"));
 }
 
-fn read_hydrated_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
-    let mut items = read_index()?;
-    for item in &mut items {
-        if [
-            &item.fingerprint,
-            &item.device,
-            &item.soc_model,
-            &item.model,
-        ]
+fn hydrate_summary_identity(item: &mut SelfTestSummary, record: &SelfTestRecord) {
+    hydrate_summary_from_parts(
+        item,
+        &record.model_code,
+        record.preflight.is_some(),
+        &record.artifacts.vendor_boot_debug.path,
+        record.locked_baseline,
+        &record.evaluation_mode,
+        &record.fields,
+        &record.cdd_props,
+    );
+}
+
+fn hydrate_summaries(items: &mut [SelfTestSummary]) {
+    let missing: Vec<(usize, String)> = items
         .iter()
-        .any(|s| s.trim().is_empty() || s.trim() == "(not set)")
-            && let Ok(record) = load_record_for_analysis(&item.id)
-        {
-            hydrate_summary_identity(item, &record);
+        .enumerate()
+        .filter(|(_, item)| {
+            [
+                &item.fingerprint,
+                &item.device,
+                &item.soc_model,
+                &item.model,
+            ]
+            .iter()
+            .any(|s| s.trim().is_empty() || s.trim() == "(not set)")
+        })
+        .map(|(idx, item)| (idx, item.id.clone()))
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let Ok(root) = records_dir() else {
+        return;
+    };
+    let loaded: Vec<(usize, Option<storage::StoredSummaryFields>)> = if missing.len() <= 4 {
+        missing
+            .into_iter()
+            .map(|(idx, id)| (idx, load_summary_fields(&root, &id).ok()))
+            .collect()
+    } else {
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 6)
+            .min(missing.len());
+        let chunk_size = missing.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = missing
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    let root_ref = &root;
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|(idx, id)| (*idx, load_summary_fields(root_ref, id).ok()))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut out = Vec::with_capacity(missing.len());
+            for handle in handles {
+                if let Ok(mut part) = handle.join() {
+                    out.append(&mut part);
+                }
+            }
+            out
+        })
+    };
+    for (idx, maybe_fields) in loaded {
+        if let Some(fields) = maybe_fields {
+            hydrate_summary_from_parts(
+                &mut items[idx],
+                &fields.model_code,
+                fields.preflight.is_some(),
+                &fields.artifacts.vendor_boot_debug.path,
+                fields.locked_baseline,
+                &fields.evaluation_mode,
+                &fields.fields,
+                &fields.cdd_props,
+            );
         }
     }
+}
+
+pub fn read_hydrated_index() -> Result<Vec<SelfTestSummary>, SelfTestError> {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!("index.read_hydrated").entered();
+    let mut items = read_index()?;
+    hydrate_summaries(&mut items);
     Ok(items)
 }
 
 pub fn self_test_list() -> Result<Vec<SelfTestSummary>, SelfTestError> {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!("self_test.list").entered();
     let mut items = read_index()?;
+    if items.is_empty() {
+        return Ok(items);
+    }
+    let rec_dir = records_dir()?;
+    let blob_dir = blobs_dir()?;
     let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
-    let loaded: Vec<Option<SelfTestRecord>> = load_records_for_analysis_parallel(&ids)
-        .into_iter()
-        .zip(items.iter_mut())
-        .map(|(maybe_record, item)| {
-            let record = maybe_record?;
-            item.rules_frozen = is_record_frozen(&record);
-            item.rules_version = record.rules_version;
-            let record = record_with_checks(record);
-            hydrate_summary_identity(item, &record);
-            Some(record)
-        })
-        .collect();
-    let snapshot = items.clone();
-    for (item, maybe_record) in items.iter_mut().zip(loaded) {
+    let stored_list = load_stored_records_parallel(&rec_dir, &ids);
+    let mut id_to_idx: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::with_capacity(items.len());
+    let mut records: Vec<Option<SelfTestRecord>> = Vec::with_capacity(items.len());
+    let mut pending_hashes: Vec<Option<(Option<String>, Option<String>)>> =
+        Vec::with_capacity(items.len());
+
+    for (idx, (maybe_stored, item)) in stored_list.into_iter().zip(items.iter_mut()).enumerate() {
+        let Some(stored) = maybe_stored else {
+            records.push(None);
+            pending_hashes.push(None);
+            continue;
+        };
+        let hashes = (stored.packages_hash.clone(), stored.features_hash.clone());
+        let mut record = stored.into_record_with_blob_loader(&blob_dir, false, |_, _| None);
+        normalize_record(&mut record);
+        item.rules_frozen = is_record_frozen(&record);
+        item.rules_version = record.rules_version;
+        hydrate_summary_identity(item, &record);
+        id_to_idx.insert(item.id.clone(), idx);
+        records.push(Some(record));
+        pending_hashes.push(Some(hashes));
+    }
+
+    let lookup = diff::IndexLookup::new(&items);
+    let mut baseline_ids: Vec<Option<String>> = vec![None; records.len()];
+    let mut invalid_explicit_baseline = vec![false; records.len()];
+    for (idx, maybe_record) in records.iter().enumerate() {
         let Some(record) = maybe_record else {
             continue;
         };
-        let plan = review_plan_for(&record, None, &snapshot);
-        let status = review::status_of(&plan);
-        item.review_status = status.state;
-        item.review_pending = status.pending;
+        if let Some(base_id) = diff::resolve_baseline_id_indexed(record, None, &lookup) {
+            if let Some(&base_idx) = id_to_idx.get(&base_id)
+                && let Some(base_rec) = records[base_idx].as_ref()
+                && diff::valid_baseline_indexed(record, base_rec, &lookup)
+            {
+                baseline_ids[idx] = Some(base_id);
+            } else if !matches!(record.baseline_id.trim(), "" | "__auto__" | "__none__") {
+                invalid_explicit_baseline[idx] = true;
+            }
+        }
+    }
+
+    let load_blob_arc =
+        |cache: &mut std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>>,
+         hash: &str|
+         -> Option<std::sync::Arc<Vec<String>>> {
+            if let Some(cached) = cache.get(hash) {
+                return cached.clone();
+            }
+            let loaded = storage::read_blob_from_dir(&blob_dir, hash).map(std::sync::Arc::new);
+            cache.insert(hash.to_owned(), loaded.clone());
+            loaded
+        };
+    let hydrate_clone =
+        |cache: &mut std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>>,
+         record: &SelfTestRecord,
+         hashes: Option<&(Option<String>, Option<String>)>|
+         -> SelfTestRecord {
+            let mut full = record.clone();
+            if let Some((pkg_hash, feat_hash)) = hashes {
+                if let Some(hash) = pkg_hash
+                    && let Some(pkgs) = load_blob_arc(cache, hash)
+                {
+                    full.packages = (*pkgs).clone();
+                }
+                if let Some(hash) = feat_hash
+                    && let Some(feats) = load_blob_arc(cache, hash)
+                {
+                    full.features = (*feats).clone();
+                }
+            }
+            full
+        };
+    let mut blob_cache: std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>> =
+        std::collections::HashMap::new();
+    let mut sym_diff_cache: std::collections::HashMap<(String, String), usize> =
+        std::collections::HashMap::new();
+    let mut cached_sym_diff =
+        |cache: &mut std::collections::HashMap<String, Option<std::sync::Arc<Vec<String>>>>,
+         left_hash: Option<&str>,
+         left_inline: &[String],
+         right_hash: Option<&str>,
+         right_inline: &[String]|
+         -> usize {
+            if let (Some(lh), Some(rh)) = (left_hash, right_hash) {
+                if lh == rh {
+                    return 0;
+                }
+                let key = if lh <= rh {
+                    (lh.to_owned(), rh.to_owned())
+                } else {
+                    (rh.to_owned(), lh.to_owned())
+                };
+                if let Some(&count) = sym_diff_cache.get(&key) {
+                    return count;
+                }
+                let larc = load_blob_arc(cache, lh);
+                let rarc = load_blob_arc(cache, rh);
+                let lslice = larc.as_deref().map(Vec::as_slice).unwrap_or(left_inline);
+                let rslice = rarc.as_deref().map(Vec::as_slice).unwrap_or(right_inline);
+                let count = diff::slice_sym_diff_count(lslice, rslice);
+                if larc.is_some() && rarc.is_some() {
+                    sym_diff_cache.insert(key, count);
+                }
+                return count;
+            }
+            let larc = left_hash.and_then(|h| load_blob_arc(cache, h));
+            let rarc = right_hash.and_then(|h| load_blob_arc(cache, h));
+            let lslice = larc.as_deref().map(Vec::as_slice).unwrap_or(left_inline);
+            let rslice = rarc.as_deref().map(Vec::as_slice).unwrap_or(right_inline);
+            diff::slice_sym_diff_count(lslice, rslice)
+        };
+
+    for idx in 0..records.len() {
+        let needs_checks = records[idx]
+            .as_ref()
+            .is_some_and(|rec| rec.checks.is_empty() && !is_record_frozen(rec));
+        if !needs_checks {
+            continue;
+        }
+        let baseline_idx = baseline_ids[idx]
+            .as_deref()
+            .and_then(|id| id_to_idx.get(id))
+            .copied();
+        let base_full = baseline_idx.and_then(|bidx| {
+            records[bidx]
+                .as_ref()
+                .map(|b| hydrate_clone(&mut blob_cache, b, pending_hashes[bidx].as_ref()))
+        });
+        let Some(rec_ref) = records[idx].as_ref() else {
+            continue;
+        };
+        let mut rec_full = hydrate_clone(&mut blob_cache, rec_ref, pending_hashes[idx].as_ref());
+        if let Some(base) = base_full.as_ref() {
+            rec_full.baseline_id = base.id.clone();
+        } else if invalid_explicit_baseline[idx] {
+            rec_full.baseline_id = "__none__".into();
+        } else if rec_full.baseline_id.trim() == "__auto__" {
+            rec_full.baseline_id.clear();
+        }
+        let evaluated = crate::checks::evaluate(&rec_full, base_full.as_ref());
+        if let Some(rec_mut) = records[idx].as_mut() {
+            rec_mut.baseline_id = rec_full.baseline_id;
+            rec_mut.checks = evaluated;
+            rec_mut.rules_version = crate::checks::CHECK_RULES_VERSION;
+        }
+    }
+
+    for (idx, item) in items.iter_mut().enumerate() {
+        let Some(record) = records[idx].as_ref() else {
+            continue;
+        };
+        let baseline_idx = baseline_ids[idx]
+            .as_deref()
+            .and_then(|id| id_to_idx.get(id))
+            .copied();
+        let baseline = baseline_idx.and_then(|bidx| records[bidx].as_ref());
+        let (state, pending) =
+            if !record.review.fingerprint.is_empty() || !record.review.decisions.is_empty() {
+                let rec_full = hydrate_clone(&mut blob_cache, record, pending_hashes[idx].as_ref());
+                let base_full = baseline_idx.and_then(|bidx| {
+                    records[bidx]
+                        .as_ref()
+                        .map(|b| hydrate_clone(&mut blob_cache, b, pending_hashes[bidx].as_ref()))
+                });
+                let diff_res = base_full.as_ref().map(|base| compute_diff(base, &rec_full));
+                let plan = review::build_plan(&rec_full, base_full.as_ref(), diff_res.as_ref());
+                let status = review::status_of(&plan);
+                (status.state, status.pending)
+            } else {
+                let diff_count = match (baseline_idx, baseline) {
+                    (Some(bidx), Some(base)) => {
+                        let mixed = base.preflight.is_some() != record.preflight.is_some();
+                        let mut total = diff::field_change_count(base, record, mixed);
+                        if !mixed {
+                            let (b_pkg_h, b_feat_h) = pending_hashes[bidx]
+                                .as_ref()
+                                .map(|(p, f)| (p.as_deref(), f.as_deref()))
+                                .unwrap_or((None, None));
+                            let (r_pkg_h, r_feat_h) = pending_hashes[idx]
+                                .as_ref()
+                                .map(|(p, f)| (p.as_deref(), f.as_deref()))
+                                .unwrap_or((None, None));
+                            total += diff::slice_sym_diff_count(&base.drm_facts, &record.drm_facts);
+                            total += cached_sym_diff(
+                                &mut blob_cache,
+                                b_pkg_h,
+                                &base.packages,
+                                r_pkg_h,
+                                &record.packages,
+                            );
+                            total += cached_sym_diff(
+                                &mut blob_cache,
+                                b_feat_h,
+                                &base.features,
+                                r_feat_h,
+                                &record.features,
+                            );
+                        }
+                        total
+                    }
+                    _ => 0,
+                };
+                review::status_fast_from_diff_count(record, diff_count)
+            };
+        item.review_status = state;
+        item.review_pending = pending;
         item.reviewer = record.review.reviewer.clone();
         item.reviewed_at = record.review.updated_at.clone();
     }
@@ -1340,62 +1734,152 @@ pub fn effective_mada_lock_scope(record: &SelfTestRecord) -> &'static str {
     }
 }
 
+fn should_propagate_mada_scope(
+    target_key: &str,
+    normalized_scope: &str,
+    other: &SelfTestRecord,
+) -> bool {
+    !is_record_frozen(other)
+        && storage::primary_mada_scope_key(other).as_deref() == Some(target_key)
+        && normalize_mada_lock_scope(&other.mada_lock_scope) != normalized_scope
+}
+
+fn propagate_model_mada_scope(
+    rec: &SelfTestRecord,
+    target_key: &str,
+    normalized: &str,
+    snapshot: &[SelfTestSummary],
+) -> (
+    std::collections::HashMap<String, SelfTestSummary>,
+    Vec<String>,
+) {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!(
+        "mada_scope.propagate_model",
+        target_key,
+        index_len = snapshot.len()
+    )
+    .entered();
+    let lookup = diff::IndexLookup::new(snapshot);
+    let mut baseline_cache = std::collections::HashMap::new();
+    baseline_cache.insert(rec.id.clone(), Some(rec.clone()));
+    let mut updated_summaries = std::collections::HashMap::new();
+    let mut failures = Vec::new();
+    for item in snapshot {
+        if item.id == rec.id
+            || storage::summary_primary_mada_scope_key(item).as_deref() != Some(target_key)
+        {
+            continue;
+        }
+        let (mut other, hashes) = match load_record_with_hashes(&item.id, false) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                failures.push(format!("{}: {}", item.id, err.message.unwrap_or(err.code)));
+                continue;
+            }
+        };
+        normalize_record(&mut other);
+        if !should_propagate_mada_scope(target_key, normalized, &other) {
+            continue;
+        }
+        other.mada_lock_scope = normalized.to_owned();
+        recompute_checks_indexed(&mut other, &lookup, &mut baseline_cache);
+        match storage::save_record_unlocked_with_hashes(&other, Some(&hashes)) {
+            Ok(()) => {
+                let summary = summary_of(&other);
+                updated_summaries.insert(summary.id.clone(), summary);
+            }
+            Err(err) => {
+                failures.push(format!("{}: {}", other.id, err.message.unwrap_or(err.code)));
+            }
+        }
+    }
+    (updated_summaries, failures)
+}
+
 pub fn self_test_set_mada_lock_scope(
     id: String,
     scope: String,
     apply_to_model: bool,
 ) -> Result<SelfTestRecord, SelfTestError> {
-    let mut rec = record_with_checks(load_record_raw(&id)?);
-    guard_unlocked(&rec)?;
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!("mada_scope.set", apply_to_model).entered();
+    let root = storage::data_dir()?;
+    let scopes_path = root.join(storage::MADA_SCOPES_FILE);
     let normalized = normalize_mada_lock_scope(&scope);
-    let mut index = read_hydrated_index()?;
-    let snapshot = index.clone();
-    rec.mada_lock_scope = normalized.clone();
-    recompute_checks(&mut rec, &snapshot);
-    save_record_internal(&rec)?;
-    upsert_index_summary(&mut index, summary_of(&rec), true)?;
-    if apply_to_model {
-        storage::save_model_mada_scope(&rec, &normalized)?;
-        if let Some(target_key) = storage::primary_mada_scope_key(&rec) {
-            let mut updated_summaries = Vec::new();
-            for item in &snapshot {
-                if item.id == rec.id {
-                    continue;
-                }
-                if storage::summary_primary_mada_scope_key(item).as_deref()
-                    != Some(target_key.as_str())
-                {
-                    continue;
-                }
-                let Ok(mut other) = load_record_raw(&item.id) else {
-                    continue;
-                };
-                normalize_record(&mut other);
-                if is_record_frozen(&other)
-                    || storage::primary_mada_scope_key(&other).as_deref()
-                        != Some(target_key.as_str())
-                    || normalize_mada_lock_scope(&other.mada_lock_scope) == normalized
-                {
-                    continue;
-                }
-                other.mada_lock_scope = normalized.clone();
-                recompute_checks(&mut other, &snapshot);
-                if save_record_internal(&other).is_ok() {
-                    updated_summaries.push(summary_of(&other));
-                }
-            }
-            if !updated_summaries.is_empty() {
-                let _ = storage::mutate_index(|items| {
-                    for summary in updated_summaries {
-                        if let Some(slot) = items.iter_mut().find(|item| item.id == summary.id) {
-                            *slot = summary;
-                        }
+
+    storage::with_index_lock(&root, || {
+        let (raw_rec, hashes) = load_record_with_hashes(&id, false)?;
+        let mut rec = record_with_checks(raw_rec);
+        guard_unlocked(&rec)?;
+        let target_key = if apply_to_model {
+            storage::primary_mada_scope_key(&rec)
+        } else {
+            None
+        };
+        let mut index = storage::read_index_unlocked(&root)?;
+        hydrate_summaries(&mut index);
+        rec.mada_lock_scope = normalized.clone();
+        recompute_checks(&mut rec, &index);
+        let primary_summary = summary_of(&rec);
+
+        let prev_scopes = if let Some(key) = target_key.as_deref() {
+            Some(storage::save_model_mada_scope_unlocked(
+                &scopes_path,
+                key,
+                &normalized,
+            )?)
+        } else {
+            None
+        };
+        if let Err(err) = storage::save_record_unlocked_with_hashes(&rec, Some(&hashes)) {
+            if let Some(prev) = prev_scopes {
+                match prev {
+                    Some(bytes) => {
+                        let _ = storage::write_atomic(&scopes_path, &bytes);
                     }
-                });
+                    None => {
+                        let _ = std::fs::remove_file(&scopes_path);
+                    }
+                }
             }
+            return Err(err);
         }
-    }
-    Ok(rec)
+
+        if let Some(slot) = index.iter_mut().find(|item| item.id == primary_summary.id) {
+            *slot = primary_summary;
+        } else {
+            index.insert(0, primary_summary);
+        }
+
+        let failures = if let Some(key) = target_key.as_deref() {
+            let snapshot = index.clone();
+            let (mut updated_summaries, failures) =
+                propagate_model_mada_scope(&rec, key, &normalized, &snapshot);
+            for item in &mut index {
+                if let Some(summary) = updated_summaries.remove(&item.id) {
+                    *item = summary;
+                }
+            }
+            failures
+        } else {
+            Vec::new()
+        };
+
+        index.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+        storage::write_index_unlocked(&root, &index)?;
+
+        if !failures.is_empty() {
+            return Err(SelfTestError::with_message(
+                "io_failed",
+                format!(
+                    "Failed propagating MADA lock scope to sibling records: {}",
+                    failures.join("; ")
+                ),
+            ));
+        }
+        Ok(rec)
+    })
 }
 
 pub fn baseline_dependents(id: &str, index: &[SelfTestSummary]) -> Vec<String> {
@@ -1662,51 +2146,60 @@ pub fn self_test_preview_recheck_outdated() -> Result<PreviewOutdatedResult, Sel
 }
 
 pub fn self_test_recheck_outdated() -> Result<RecheckOutdatedResult, SelfTestError> {
+    #[cfg(feature = "perf-tracing")]
+    let _span = tracing::info_span!("self_test.recheck_outdated").entered();
     let current = crate::checks::CHECK_RULES_VERSION;
-    let mut index = read_hydrated_index()?;
-    let snapshot = index.clone();
-    let mut updated_ids = Vec::new();
-    let mut failed_ids = Vec::new();
-    let mut dirty = false;
-    let mut skipped_frozen = 0_usize;
+    let root = storage::data_dir()?;
+    storage::with_index_lock(&root, || {
+        let mut index = storage::read_index_unlocked(&root)?;
+        hydrate_summaries(&mut index);
+        let snapshot = index.clone();
+        let lookup = diff::IndexLookup::new(&snapshot);
+        let mut baseline_cache = std::collections::HashMap::new();
+        let mut updated_ids = Vec::new();
+        let mut failed_ids = Vec::new();
+        let mut dirty = false;
+        let mut skipped_frozen = 0_usize;
 
-    for item in &mut index {
-        if item.rules_version >= current {
-            continue;
-        }
-        let Ok(mut rec) = load_record_raw(&item.id) else {
-            failed_ids.push(item.id.clone());
-            continue;
-        };
-        normalize_record(&mut rec);
-        if rec.rules_version >= current {
+        for item in &mut index {
+            if item.rules_version >= current {
+                continue;
+            }
+            let Ok((mut rec, hashes)) = load_record_with_hashes(&item.id, false) else {
+                failed_ids.push(item.id.clone());
+                continue;
+            };
+            normalize_record(&mut rec);
+            if rec.rules_version >= current {
+                *item = summary_of(&rec);
+                dirty = true;
+                continue;
+            }
+            if is_record_frozen(&rec) {
+                skipped_frozen += 1;
+                continue;
+            }
+            recompute_checks_indexed(&mut rec, &lookup, &mut baseline_cache);
+            if storage::save_record_unlocked_with_hashes(&rec, Some(&hashes)).is_err() {
+                failed_ids.push(item.id.clone());
+                continue;
+            }
             *item = summary_of(&rec);
             dirty = true;
-            continue;
+            updated_ids.push(rec.id);
         }
-        if is_record_frozen(&rec) {
-            skipped_frozen += 1;
-            continue;
-        }
-        recompute_checks(&mut rec, &snapshot);
-        if save_record_internal(&rec).is_err() {
-            failed_ids.push(item.id.clone());
-            continue;
-        }
-        *item = summary_of(&rec);
-        dirty = true;
-        updated_ids.push(rec.id);
-    }
 
-    if dirty {
-        write_index(&index)?;
-    }
+        if dirty {
+            index.sort_by(|a, b| b.collected_at.cmp(&a.collected_at));
+            storage::write_index_unlocked(&root, &index)?;
+        }
 
-    Ok(RecheckOutdatedResult {
-        updated_ids,
-        failed_ids,
-        skipped_frozen,
-        current_rules_version: current,
+        Ok(RecheckOutdatedResult {
+            updated_ids,
+            failed_ids,
+            skipped_frozen,
+            current_rules_version: current,
+        })
     })
 }
 
@@ -2468,5 +2961,164 @@ mod tests {
         );
         assert_eq!(diff.newly_tracked_overlays[1].left, "");
         assert_eq!(diff.newly_tracked_overlays[1].right, "dual");
+    }
+
+    #[test]
+    fn should_propagate_mada_scope_respects_key_freeze_and_existing_scope() {
+        let mut other = sample_record();
+        other.verdict = "pending".into();
+        other.locked_baseline = false;
+        other.fields.insert("model".into(), "Demo A".into());
+        other.fields.insert("device".into(), "dev_gms".into());
+        other.mada_lock_scope = "applicable".into();
+        let key = "hw:demo a|dev_gms";
+
+        assert!(should_propagate_mada_scope(key, "not_applicable", &other));
+        assert!(!should_propagate_mada_scope(key, "applicable", &other));
+        assert!(!should_propagate_mada_scope(
+            "hw:other|dev_gms",
+            "not_applicable",
+            &other
+        ));
+
+        other.verdict = "pass".into();
+        assert!(!should_propagate_mada_scope(key, "not_applicable", &other));
+
+        other.verdict = "pending".into();
+        other.locked_baseline = true;
+        assert!(!should_propagate_mada_scope(key, "not_applicable", &other));
+    }
+
+    #[test]
+    fn fast_review_status_and_indexed_baseline_match_reference() {
+        let mut base = sample_record();
+        base.id = "base".into();
+        base.collected_at = "2026-11-01T10:00:00Z".into();
+        base.locked_baseline = true;
+        base.verdict = "pending".into();
+        base.fields.insert("soc_vendor".into(), "Unisoc".into());
+        base.fields.insert("soc_model".into(), "UMS9230".into());
+
+        let mut rec = sample_record();
+        rec.id = "cur".into();
+        rec.collected_at = "2026-11-10T10:00:00Z".into();
+        rec.verdict = "pending".into();
+        rec.fields.insert("soc_vendor".into(), "Unisoc".into());
+        rec.fields.insert("soc_model".into(), "UMS9230".into());
+        rec.packages.push("com.example.extra".into());
+        rec.checks = vec![SelfTestCheck {
+            level: "warn".into(),
+            code: "sample_warn".into(),
+            params: BTreeMap::new(),
+        }];
+
+        let index = vec![summary_of(&base), summary_of(&rec)];
+        let lookup = diff::IndexLookup::new(&index);
+        assert_eq!(
+            diff::select_auto_baseline_id_indexed(&rec, &lookup),
+            diff::select_auto_baseline_id(&rec, &index)
+        );
+        assert!(diff::valid_baseline_indexed(&rec, &base, &lookup));
+
+        let d = compute_diff(&base, &rec);
+        let plan = review::build_plan(&rec, Some(&base), Some(&d));
+        let full = review::status_of(&plan);
+        let fast_diff_count = diff::field_change_count(&base, &rec, false)
+            + diff::slice_sym_diff_count(&base.drm_facts, &rec.drm_facts)
+            + diff::slice_sym_diff_count(&base.packages, &rec.packages)
+            + diff::slice_sym_diff_count(&base.features, &rec.features);
+        assert_eq!(
+            review::status_fast_from_diff_count(&rec, fast_diff_count),
+            (full.state.clone(), full.pending)
+        );
+        assert_eq!(
+            review::status_fast(&rec, Some(&base), Some(&d)),
+            (full.state, full.pending)
+        );
+
+        rec.checks.push(SelfTestCheck {
+            level: "error".into(),
+            code: "blocking_err".into(),
+            params: BTreeMap::new(),
+        });
+        let plan_blk = review::build_plan(&rec, Some(&base), Some(&d));
+        let full_blk = review::status_of(&plan_blk);
+        assert_eq!(
+            review::status_fast(&rec, Some(&base), Some(&d)),
+            (full_blk.state, full_blk.pending)
+        );
+    }
+
+    #[test]
+    fn self_test_list_evaluates_smr_checks_on_empty_checks_blob_records() {
+        let _store = storage::test_storage("list_smr_empty_checks");
+
+        let mut base = sample_record();
+        base.id = "base-smr".into();
+        base.collected_at = "2026-11-01T10:00:00Z".into();
+        base.test_type = "IR".into();
+        base.locked_baseline = true;
+        base.verdict = "pass".into();
+        base.fields.insert("soc_vendor".into(), "Unisoc".into());
+        base.fields.insert("soc_model".into(), "UMS9230".into());
+        base.packages = vec!["com.demo.base".into()];
+        base.features = vec!["android.hardware.camera".into()];
+
+        let mut cur = sample_record();
+        cur.id = "cur-smr".into();
+        cur.collected_at = "2026-11-10T10:00:00Z".into();
+        cur.test_type = "SMR".into();
+        cur.verdict = "pending".into();
+        cur.checks = Vec::new();
+        cur.fields.insert("soc_vendor".into(), "Unisoc".into());
+        cur.fields.insert("soc_model".into(), "UMS9230".into());
+        cur.packages = vec!["com.demo.base".into(), "com.demo.added".into()];
+        cur.features = vec![
+            "android.hardware.camera".into(),
+            "android.hardware.nfc".into(),
+        ];
+
+        save_record_internal(&base).unwrap();
+        save_record_internal(&cur).unwrap();
+        write_index(&[summary_of(&cur), summary_of(&base)]).unwrap();
+
+        let listed = self_test_list().unwrap();
+        let cur_item = listed.iter().find(|item| item.id == "cur-smr").unwrap();
+
+        let hydrated_index = read_hydrated_index().unwrap();
+        let cur_ref = record_with_checks(load_record_raw("cur-smr").unwrap());
+        assert!(
+            cur_ref
+                .checks
+                .iter()
+                .any(|c| c.code == "smr_features_changed")
+        );
+        assert!(
+            cur_ref
+                .checks
+                .iter()
+                .any(|c| c.code == "smr_packages_changed")
+        );
+        let ref_plan = review_plan_for(&cur_ref, None, &hydrated_index);
+        let ref_status = review::status_of(&ref_plan);
+        assert_eq!(cur_item.review_status, ref_status.state);
+        assert_eq!(cur_item.review_pending, ref_status.pending);
+
+        let cur_path = records_dir().unwrap().join("cur-smr.json");
+        let mut stored: StoredSelfTestRecord =
+            serde_json::from_slice(&std::fs::read(&cur_path).unwrap()).unwrap();
+        stored.packages_hash = Some("missing-pkg-hash".into());
+        stored.features_hash = Some("missing-feat-hash".into());
+        stored.packages = cur.packages.clone();
+        stored.features = cur.features.clone();
+        storage::write_atomic(&cur_path, &serde_json::to_vec(&stored).unwrap()).unwrap();
+
+        let listed_fallback = self_test_list().unwrap();
+        let cur_fallback = listed_fallback
+            .iter()
+            .find(|item| item.id == "cur-smr")
+            .unwrap();
+        assert_eq!(cur_fallback.review_status, ref_status.state);
+        assert_eq!(cur_fallback.review_pending, ref_status.pending);
     }
 }

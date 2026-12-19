@@ -140,5 +140,24 @@ fn mada_scope_uses_hw_key_propagates_to_unlocked_siblings_guards_corrupt_file_an
     assert_eq!(corrupt_err.code, "io_failed");
     assert_eq!(fs::read(&scopes_path).unwrap(), b"{not-json");
 
+    let before_scope = self_test_get("cur".into()).unwrap().mada_lock_scope;
+    let sib_before = self_test_get("sib-unlocked".into())
+        .unwrap()
+        .mada_lock_scope;
+    let set_err =
+        self_test_set_mada_lock_scope("cur".into(), "applicable".into(), true).unwrap_err();
+    assert_eq!(set_err.code, "io_failed");
+    assert_eq!(
+        self_test_get("cur".into()).unwrap().mada_lock_scope,
+        before_scope
+    );
+    assert_eq!(
+        self_test_get("sib-unlocked".into())
+            .unwrap()
+            .mada_lock_scope,
+        sib_before
+    );
+    assert_eq!(fs::read(&scopes_path).unwrap(), b"{not-json");
+
     let _ = fs::remove_dir_all(&home);
 }

@@ -8,10 +8,10 @@ use spm_selftest::flash_core::{
 };
 use spm_selftest::self_test::{
     SelfTestError, SelfTestRecord, XlsxOptions, compute_diff, data_dir, encode_text,
-    export_backup_zip, import_backup_zip, render_csv_ledger, render_markdown_report,
-    review_plan_for, self_test_env, self_test_get, self_test_launcher_layout, self_test_list,
-    self_test_rename, self_test_run, summary_of, write_txt4_bundle, write_xlsx_report,
-    xlsx_file_name,
+    export_backup_zip, import_backup_zip, read_hydrated_index, render_csv_ledger,
+    render_markdown_report, review_plan_for, self_test_env, self_test_get,
+    self_test_launcher_layout, self_test_list, self_test_rename, self_test_run, summary_of,
+    write_txt4_bundle, write_xlsx_report, xlsx_file_name,
 };
 
 const EXIT_OK: u8 = 0;
@@ -366,6 +366,42 @@ fn parse_cli() -> Result<Cli, ExitCode> {
     }
 }
 
+fn emit_cli_perf(op: &str, started: std::time::Instant, error_code: Option<&str>) {
+    let enabled = std::env::var_os("SPM_SELFTEST_PERF")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if !enabled {
+        return;
+    }
+    let payload = serde_json::json!({
+        "op": op,
+        "durationMs": started.elapsed().as_secs_f64() * 1000.0,
+        "errorCode": error_code,
+        "meta": {},
+    });
+    eprintln!("[SPM_PERF] {payload}");
+}
+
+fn command_perf_op(command: &Commands) -> &'static str {
+    match command {
+        Commands::Doctor { .. } => "doctor",
+        Commands::Capabilities { .. } => "capabilities",
+        Commands::Capture { .. } => "capture",
+        Commands::List { .. } => "self_test_list",
+        Commands::Diff { .. } => "self_test_diff",
+        Commands::Rename { .. } => "self_test_rename",
+        Commands::Review { .. } => "self_test_review_plan",
+        Commands::Export { .. } => "self_test_export_file",
+        Commands::Launcher { .. } => "self_test_launcher_layout",
+        Commands::Backup { .. } => "self_test_backup_export",
+        Commands::Import { .. } => "self_test_backup_import",
+        Commands::Preflight { .. } => "self_test_preflight",
+        Commands::ImportCts { .. } => "self_test_import_cts_device_info",
+        Commands::Flash { .. } => "flash",
+        Commands::FlashHistory { .. } => "flash_history",
+        Commands::Tools { .. } => "tools",
+    }
+}
+
 fn run() -> ExitCode {
     spm_selftest::self_test::set_adb_resolver(std::sync::Arc::new(
         spm_selftest::device_probe::resolve_adb,
@@ -386,8 +422,20 @@ fn run() -> ExitCode {
             );
         }
     };
+    let perf_op = command_perf_op(&cli.command);
+    let perf_started = std::time::Instant::now();
+    let code = run_command(cli.command, &runtime);
+    let err_tag = if code == ExitCode::from(EXIT_OK) {
+        None
+    } else {
+        Some("nonzero_exit")
+    };
+    emit_cli_perf(perf_op, perf_started, err_tag);
+    code
+}
 
-    match cli.command {
+fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode {
+    match command {
         Commands::Doctor { adb, json } => {
             let env = runtime.block_on(self_test_env(adb));
             let code = if env.adb_found && env.error.is_none() {
@@ -603,7 +651,7 @@ fn run() -> ExitCode {
                 Ok(record) => record,
                 Err(error) => return fail(error, EXIT_USAGE),
             };
-            let list = match self_test_list() {
+            let list = match read_hydrated_index() {
                 Ok(list) => list,
                 Err(error) => return fail(error, EXIT_USAGE),
             };
@@ -643,7 +691,7 @@ fn run() -> ExitCode {
                 Err(error) => return fail(error, EXIT_USAGE),
             };
             if !force {
-                let list = self_test_list().unwrap_or_default();
+                let list = read_hydrated_index().unwrap_or_default();
                 let plan = review_plan_for(&record, None, &list);
                 if !plan.ready {
                     return fail(SelfTestError::new("review_incomplete"), EXIT_BLOCKED);

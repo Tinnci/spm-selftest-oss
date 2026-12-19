@@ -408,6 +408,37 @@ pub fn normalize_artifacts(mut artifacts: Artifacts) -> Artifacts {
     artifacts
 }
 
+pub fn status_fast_from_diff_count(record: &SelfTestRecord, diff_count: usize) -> (String, usize) {
+    let has_blocking = record.checks.iter().any(|check| check.level == "error");
+    let pending = 1 + record.checks.len() + diff_count + usize::from(vendor_boot_required(record));
+    let state = if has_blocking { "blocked" } else { "pending" };
+    (state.to_owned(), pending)
+}
+
+pub fn status_fast(
+    record: &SelfTestRecord,
+    baseline: Option<&SelfTestRecord>,
+    diff: Option<&SelfTestDiff>,
+) -> (String, usize) {
+    if !record.review.fingerprint.is_empty() || !record.review.decisions.is_empty() {
+        let plan = build_plan(record, baseline, diff);
+        let status = status_of(&plan);
+        return (status.state, status.pending);
+    }
+    let diff_count = diff
+        .map(|d| {
+            d.field_changes.len()
+                + d.packages_added.len()
+                + d.packages_removed.len()
+                + d.features_added.len()
+                + d.features_removed.len()
+                + d.drm_facts_added.len()
+                + d.drm_facts_removed.len()
+        })
+        .unwrap_or(0);
+    status_fast_from_diff_count(record, diff_count)
+}
+
 pub fn status_of(plan: &ReviewPlan) -> ReviewStatusSummary {
     let state = if plan.ready {
         "ready"

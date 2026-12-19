@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use super::*;
 
@@ -78,6 +78,51 @@ struct IdentityContext {
     projects: BTreeSet<String>,
 }
 
+struct NormalizedSummary {
+    model: Option<String>,
+    device: Option<String>,
+    soc_model: Option<String>,
+    model_code: Option<String>,
+    preflight_metadata_missing: bool,
+    fingerprint_non_empty: Option<String>,
+}
+
+pub(super) struct IndexLookup<'a> {
+    index: &'a [SelfTestSummary],
+    entries: Vec<NormalizedSummary>,
+    by_model: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> IndexLookup<'a> {
+    pub(super) fn new(index: &'a [SelfTestSummary]) -> Self {
+        let mut entries = Vec::with_capacity(index.len());
+        let mut by_model: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, item) in index.iter().enumerate() {
+            let model = summary_model_key(item);
+            if let Some(key) = &model {
+                by_model.entry(key.clone()).or_default().push(idx);
+            }
+            let preflight_metadata_missing = item.is_preflight
+                && non_empty_value(Some(&item.build)).is_none()
+                && non_empty_value(Some(&item.fingerprint)).is_none();
+            let fingerprint_non_empty = non_empty_value(Some(&item.fingerprint)).map(str::to_owned);
+            entries.push(NormalizedSummary {
+                model,
+                device: code_key(Some(&item.device)),
+                soc_model: code_key(Some(&item.soc_model)),
+                model_code: code_key(Some(&item.model_code)),
+                preflight_metadata_missing,
+                fingerprint_non_empty,
+            });
+        }
+        Self {
+            index,
+            entries,
+            by_model,
+        }
+    }
+}
+
 fn eligible_summary_candidate(record: &SelfTestRecord, item: &SelfTestSummary) -> bool {
     if item.id == record.id || item.is_preflight != record.preflight.is_some() {
         return false;
@@ -92,6 +137,62 @@ fn eligible_summary_candidate(record: &SelfTestRecord, item: &SelfTestSummary) -
         return false;
     }
     true
+}
+
+fn build_identity_context_indexed(
+    record: &SelfTestRecord,
+    rec_model: Option<&str>,
+    rec_device: Option<&str>,
+    rec_chip: Option<&str>,
+    lookup: &IndexLookup<'_>,
+) -> IdentityContext {
+    let mut devices = BTreeSet::new();
+    let mut chips = BTreeSet::new();
+    let mut projects = BTreeSet::new();
+    let rec_is_preflight = record.preflight.is_some();
+    let rec_metadata_ready = record.preflight.as_ref().is_none_or(|p| p.metadata_ready);
+
+    if rec_metadata_ready
+        && let Some(rm) = rec_model
+        && let Some(indices) = lookup.by_model.get(rm)
+    {
+        for &idx in indices {
+            let item = &lookup.index[idx];
+            let norm = &lookup.entries[idx];
+            if item.id == record.id
+                || item.is_preflight != rec_is_preflight
+                || norm.preflight_metadata_missing
+            {
+                continue;
+            }
+            if opt_conflict(rec_device, norm.device.as_deref()) {
+                continue;
+            }
+            if let Some(device) = &norm.device {
+                devices.insert(device.clone());
+            }
+            if let Some(chip) = &norm.soc_model {
+                chips.insert(chip.clone());
+            }
+            if opt_conflict(rec_chip, norm.soc_model.as_deref()) {
+                continue;
+            }
+            if let Some(project) = &norm.model_code {
+                projects.insert(project.clone());
+            }
+        }
+    }
+    if let Some(chip) = rec_chip {
+        chips.insert(chip.to_owned());
+    }
+    if let Some(project) = code_key(Some(&record.model_code)) {
+        projects.insert(project);
+    }
+    IdentityContext {
+        devices,
+        chips,
+        projects,
+    }
 }
 
 fn build_identity_context(record: &SelfTestRecord, index: &[SelfTestSummary]) -> IdentityContext {
@@ -142,6 +243,52 @@ fn build_identity_context(record: &SelfTestRecord, index: &[SelfTestSummary]) ->
     }
 }
 
+struct IdentityParts<'a> {
+    model: Option<&'a str>,
+    device: Option<&'a str>,
+    soc_model: Option<&'a str>,
+    model_code: Option<&'a str>,
+}
+
+fn match_grade_parts(
+    rec: &IdentityParts<'_>,
+    item: &IdentityParts<'_>,
+    context: Option<&IdentityContext>,
+) -> MatchGrade {
+    if opt_conflict(rec.model, item.model)
+        || opt_conflict(rec.device, item.device)
+        || opt_conflict(rec.soc_model, item.soc_model)
+        || opt_conflict(rec.model_code, item.model_code)
+    {
+        return MatchGrade::Conflict;
+    }
+    if rec.model.is_none() || item.model.is_none() {
+        return MatchGrade::Weak;
+    }
+
+    let known_chip = rec.soc_model.is_some() && item.soc_model.is_some();
+    let confirmed = rec.model_code.is_some() && item.model_code.is_some();
+    if let Some(ctx) = context
+        && ((rec.device.is_none() && ctx.devices.len() > 1)
+            || (!known_chip && ctx.chips.len() > 1)
+            || (!confirmed && ctx.projects.len() > 1))
+    {
+        return MatchGrade::Ambiguous;
+    }
+    let both_devices = rec.device.is_some() && item.device.is_some();
+    if !both_devices && !confirmed {
+        return MatchGrade::Weak;
+    }
+    if !both_devices || !known_chip {
+        return MatchGrade::Compatible;
+    }
+    if confirmed {
+        MatchGrade::Confirmed
+    } else {
+        MatchGrade::Exact
+    }
+}
+
 fn match_grade(
     record: &SelfTestRecord,
     item: &SelfTestSummary,
@@ -158,39 +305,71 @@ fn match_grade(
     let item_chip = code_key(Some(&item.soc_model));
     let rec_code = code_key(Some(&record.model_code));
     let item_code = code_key(Some(&item.model_code));
+    match_grade_parts(
+        &IdentityParts {
+            model: rec_model.as_deref(),
+            device: rec_device.as_deref(),
+            soc_model: rec_chip.as_deref(),
+            model_code: rec_code.as_deref(),
+        },
+        &IdentityParts {
+            model: item_model.as_deref(),
+            device: item_device.as_deref(),
+            soc_model: item_chip.as_deref(),
+            model_code: item_code.as_deref(),
+        },
+        context,
+    )
+}
 
-    if opt_conflict(rec_model.as_deref(), item_model.as_deref())
-        || opt_conflict(rec_device.as_deref(), item_device.as_deref())
-        || opt_conflict(rec_chip.as_deref(), item_chip.as_deref())
-        || opt_conflict(rec_code.as_deref(), item_code.as_deref())
+pub(super) fn valid_baseline_indexed(
+    record: &SelfTestRecord,
+    baseline: &SelfTestRecord,
+    lookup: &IndexLookup<'_>,
+) -> bool {
+    if baseline
+        .preflight
+        .as_ref()
+        .is_some_and(|p| !p.metadata_ready)
     {
-        return MatchGrade::Conflict;
+        return false;
     }
-    if rec_model.is_none() || item_model.is_none() {
-        return MatchGrade::Weak;
+    let item = summary_of(baseline);
+    if !eligible_summary_candidate(record, &item) {
+        return false;
     }
-
-    let known_chip = rec_chip.is_some() && item_chip.is_some();
-    let confirmed = rec_code.is_some() && item_code.is_some();
-    if let Some(ctx) = context
-        && ((rec_device.is_none() && ctx.devices.len() > 1)
-            || (!known_chip && ctx.chips.len() > 1)
-            || (!confirmed && ctx.projects.len() > 1))
-    {
-        return MatchGrade::Ambiguous;
-    }
-    let both_devices = rec_device.is_some() && item_device.is_some();
-    if !both_devices && !confirmed {
-        return MatchGrade::Weak;
-    }
-    if !both_devices || !known_chip {
-        return MatchGrade::Compatible;
-    }
-    if confirmed {
-        MatchGrade::Confirmed
-    } else {
-        MatchGrade::Exact
-    }
+    let rec_model = record_model_key(record);
+    let rec_device = record_device_key(record);
+    let rec_chip = record_soc_key(record);
+    let rec_code = code_key(Some(&record.model_code));
+    let context = build_identity_context_indexed(
+        record,
+        rec_model.as_deref(),
+        rec_device.as_deref(),
+        rec_chip.as_deref(),
+        lookup,
+    );
+    let item_model = summary_model_key(&item);
+    let item_device = code_key(Some(&item.device));
+    let item_chip = code_key(Some(&item.soc_model));
+    let item_code = code_key(Some(&item.model_code));
+    match_grade_parts(
+        &IdentityParts {
+            model: rec_model.as_deref(),
+            device: rec_device.as_deref(),
+            soc_model: rec_chip.as_deref(),
+            model_code: rec_code.as_deref(),
+        },
+        &IdentityParts {
+            model: item_model.as_deref(),
+            device: item_device.as_deref(),
+            soc_model: item_chip.as_deref(),
+            model_code: item_code.as_deref(),
+        },
+        Some(&context),
+    )
+    .rank()
+        > 0
 }
 
 pub(super) fn valid_baseline(
@@ -220,6 +399,125 @@ pub(super) fn checked_baseline(
         Ok(base)
     } else {
         Err(SelfTestError::new("invalid_baseline"))
+    }
+}
+
+pub(super) fn select_auto_baseline_id_indexed<'a>(
+    record: &SelfTestRecord,
+    lookup: &IndexLookup<'a>,
+) -> Option<&'a str> {
+    if record.preflight.as_ref().is_some_and(|p| !p.metadata_ready) {
+        return None;
+    }
+    let rec_model = record_model_key(record)?;
+    let indices = lookup.by_model.get(&rec_model)?;
+    let rec_device = record_device_key(record);
+    let rec_chip = record_soc_key(record);
+    let rec_code = code_key(Some(&record.model_code));
+    let rec_is_preflight = record.preflight.is_some();
+    let context = build_identity_context_indexed(
+        record,
+        Some(&rec_model),
+        rec_device.as_deref(),
+        rec_chip.as_deref(),
+        lookup,
+    );
+    let mut scored: Vec<(&SelfTestSummary, &NormalizedSummary, u8)> = Vec::new();
+    for &idx in indices {
+        let item = &lookup.index[idx];
+        let norm = &lookup.entries[idx];
+        if item.id == record.id
+            || item.is_preflight != rec_is_preflight
+            || norm.preflight_metadata_missing
+        {
+            continue;
+        }
+        let rank = match_grade_parts(
+            &IdentityParts {
+                model: Some(&rec_model),
+                device: rec_device.as_deref(),
+                soc_model: rec_chip.as_deref(),
+                model_code: rec_code.as_deref(),
+            },
+            &IdentityParts {
+                model: norm.model.as_deref(),
+                device: norm.device.as_deref(),
+                soc_model: norm.soc_model.as_deref(),
+                model_code: norm.model_code.as_deref(),
+            },
+            Some(&context),
+        )
+        .rank();
+        if rank > 0 {
+            scored.push((item, norm, rank));
+        }
+    }
+    if scored.is_empty() {
+        return None;
+    }
+
+    let record_base_os = [
+        record.fields.get("base_os"),
+        record.fields.get("baseos"),
+        record.cdd_props.get("ro.build.version.base_os"),
+    ]
+    .into_iter()
+    .find_map(|v| non_empty_value(v.map(String::as_str)));
+    if let Some(base_os) = record_base_os {
+        let base_os_match = scored
+            .iter()
+            .filter(|(_, norm, _)| norm.fingerprint_non_empty.as_deref() == Some(base_os))
+            .max_by(|(a, _, a_rank), (b, _, b_rank)| {
+                (
+                    a_rank,
+                    a.locked_baseline,
+                    a.build_type.eq_ignore_ascii_case("user"),
+                    a.collected_at.as_str(),
+                    &a.id,
+                )
+                    .cmp(&(
+                        b_rank,
+                        b.locked_baseline,
+                        b.build_type.eq_ignore_ascii_case("user"),
+                        b.collected_at.as_str(),
+                        &b.id,
+                    ))
+            });
+        if let Some((chosen, _, _)) = base_os_match {
+            return Some(chosen.id.as_str());
+        }
+    }
+
+    scored
+        .into_iter()
+        .filter(|(item, _, _)| {
+            item.collected_at < record.collected_at
+                || (item.locked_baseline && item.collected_at == record.collected_at)
+        })
+        .max_by(|(a, _, a_rank), (b, _, b_rank)| {
+            (a_rank, a.locked_baseline, &a.collected_at, &a.id).cmp(&(
+                b_rank,
+                b.locked_baseline,
+                &b.collected_at,
+                &b.id,
+            ))
+        })
+        .map(|(item, _, _)| item.id.as_str())
+}
+
+pub(super) fn resolve_baseline_id_indexed<'a>(
+    record: &SelfTestRecord,
+    requested: Option<&str>,
+    lookup: &IndexLookup<'a>,
+) -> Option<String> {
+    let explicit = requested
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| record.baseline_id.trim());
+    match explicit {
+        "__none__" => None,
+        "" | "__auto__" => select_auto_baseline_id_indexed(record, lookup).map(str::to_owned),
+        id => Some(id.to_owned()),
     }
 }
 
@@ -333,6 +631,43 @@ fn inventory(values: &[String], mixed: bool) -> BTreeSet<&str> {
     } else {
         values.iter().map(String::as_str).collect()
     }
+}
+
+pub(super) fn slice_sym_diff_count(left: &[String], right: &[String]) -> usize {
+    let left_set: std::collections::HashSet<&str> = left.iter().map(String::as_str).collect();
+    let right_set: std::collections::HashSet<&str> = right.iter().map(String::as_str).collect();
+    let removed = left_set
+        .iter()
+        .filter(|item| !right_set.contains(**item))
+        .count();
+    let added = right_set
+        .iter()
+        .filter(|item| !left_set.contains(**item))
+        .count();
+    removed + added
+}
+
+pub(super) fn field_change_count(
+    left: &SelfTestRecord,
+    right: &SelfTestRecord,
+    mixed: bool,
+) -> usize {
+    let mut count = 0usize;
+    for (key, lval) in &left.fields {
+        let Some(rval) = right.fields.get(key) else {
+            continue;
+        };
+        if mixed
+            && (non_empty_value(Some(lval.as_str())).is_none()
+                || non_empty_value(Some(rval.as_str())).is_none())
+        {
+            continue;
+        }
+        if lval != rval {
+            count += 1;
+        }
+    }
+    count
 }
 
 pub fn compute_diff(left: &SelfTestRecord, right: &SelfTestRecord) -> SelfTestDiff {
