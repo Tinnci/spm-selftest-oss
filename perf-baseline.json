@@ -1,0 +1,332 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-19T09:52:34.436Z",
+  "gitSha": "5f2986e",
+  "environment": {
+    "platform": "linux",
+    "release": "6.18.58.1-microsoft-standard-WSL2",
+    "arch": "x64",
+    "cpuModel": "AMD Ryzen 5 5600U with Radeon Graphics",
+    "cpuCount": 8,
+    "totalMemMb": 5928,
+    "nodeVersion": "v26.15.1",
+    "rssMethod": "python3_wait4"
+  },
+  "config": {
+    "warmup": 1,
+    "runs": 9,
+    "thresholdPct": 15,
+    "cliProfile": "debug"
+  },
+  "cli": {
+    "small": {
+      "workload": {
+        "label": "Smoke",
+        "recordCount": 5,
+        "packagesPerRecord": 120,
+        "featuresPerRecord": 40,
+        "targetZipBytes": 65536,
+        "pacBytes": 65536,
+        "zipEntryCount": 12,
+        "fullSize": false
+      },
+      "commands": {
+        "list": {
+          "wallMs": {
+            "p50": 170.78,
+            "p95": 188.23,
+            "p99": 188.23
+          },
+          "peakRssKb": {
+            "p50": 58020,
+            "p95": 58340,
+            "max": 58340
+          },
+          "peakRssMb": {
+            "p50": 56.66,
+            "p95": 56.97,
+            "max": 56.97
+          }
+        },
+        "diff": {
+          "wallMs": {
+            "p50": 168.57,
+            "p95": 180.88,
+            "p99": 180.88
+          },
+          "peakRssKb": {
+            "p50": 57572,
+            "p95": 57988,
+            "max": 57988
+          },
+          "peakRssMb": {
+            "p50": 56.22,
+            "p95": 56.63,
+            "max": 56.63
+          }
+        },
+        "preflight": {
+          "wallMs": {
+            "p50": 169.33,
+            "p95": 198.94,
+            "p99": 198.94
+          },
+          "peakRssKb": {
+            "p50": 59240,
+            "p95": 59576,
+            "max": 59576
+          },
+          "peakRssMb": {
+            "p50": 57.85,
+            "p95": 58.18,
+            "max": 58.18
+          }
+        },
+        "review": {
+          "wallMs": {
+            "p50": 165.09,
+            "p95": 174.25,
+            "p99": 174.25
+          },
+          "peakRssKb": {
+            "p50": 57716,
+            "p95": 57980,
+            "max": 57980
+          },
+          "peakRssMb": {
+            "p50": 56.36,
+            "p95": 56.62,
+            "max": 56.62
+          }
+        },
+        "export_md": {
+          "wallMs": {
+            "p50": 162.8,
+            "p95": 192.01,
+            "p99": 192.01
+          },
+          "peakRssKb": {
+            "p50": 57680,
+            "p95": 57944,
+            "max": 57944
+          },
+          "peakRssMb": {
+            "p50": 56.33,
+            "p95": 56.59,
+            "max": 56.59
+          }
+        }
+      }
+    },
+    "medium": {
+      "workload": {
+        "label": "Typical",
+        "recordCount": 250,
+        "packagesPerRecord": 500,
+        "featuresPerRecord": 150,
+        "targetZipBytes": 4194304,
+        "pacBytes": 4194304,
+        "zipEntryCount": 120,
+        "fullSize": false
+      },
+      "commands": {
+        "list": {
+          "wallMs": {
+            "p50": 441.73,
+            "p95": 475.05,
+            "p99": 475.05
+          },
+          "peakRssKb": {
+            "p50": 62116,
+            "p95": 62524,
+            "max": 62524
+          },
+          "peakRssMb": {
+            "p50": 60.66,
+            "p95": 61.06,
+            "max": 61.06
+          }
+        },
+        "diff": {
+          "wallMs": {
+            "p50": 177.3,
+            "p95": 235.96,
+            "p99": 235.96
+          },
+          "peakRssKb": {
+            "p50": 57444,
+            "p95": 57792,
+            "max": 57792
+          },
+          "peakRssMb": {
+            "p50": 56.1,
+            "p95": 56.44,
+            "max": 56.44
+          }
+        },
+        "preflight": {
+          "wallMs": {
+            "p50": 189.26,
+            "p95": 214.99,
+            "p99": 214.99
+          },
+          "peakRssKb": {
+            "p50": 59844,
+            "p95": 59980,
+            "max": 59980
+          },
+          "peakRssMb": {
+            "p50": 58.44,
+            "p95": 58.57,
+            "max": 58.57
+          }
+        },
+        "review": {
+          "wallMs": {
+            "p50": 182.05,
+            "p95": 216.09,
+            "p99": 216.09
+          },
+          "peakRssKb": {
+            "p50": 57752,
+            "p95": 58140,
+            "max": 58140
+          },
+          "peakRssMb": {
+            "p50": 56.4,
+            "p95": 56.78,
+            "max": 56.78
+          }
+        },
+        "export_md": {
+          "wallMs": {
+            "p50": 171.75,
+            "p95": 192.91,
+            "p99": 192.91
+          },
+          "peakRssKb": {
+            "p50": 57548,
+            "p95": 57668,
+            "max": 57668
+          },
+          "peakRssMb": {
+            "p50": 56.2,
+            "p95": 56.32,
+            "max": 56.32
+          }
+        },
+        "export_xlsx": {
+          "wallMs": {
+            "p50": 182.24,
+            "p95": 211.63,
+            "p99": 211.63
+          },
+          "peakRssKb": {
+            "p50": 58832,
+            "p95": 59336,
+            "max": 59336
+          },
+          "peakRssMb": {
+            "p50": 57.45,
+            "p95": 57.95,
+            "max": 57.95
+          }
+        }
+      }
+    }
+  },
+  "ui": {
+    "small": {
+      "recordCount": 5,
+      "mode": "profiling",
+      "profilerActive": true,
+      "scenarios": {
+        "whats_new_carousel": {
+          "wallTimeMs": 4656.442,
+          "estimatedFps": 13.55,
+          "longTasks": {
+            "count": 2,
+            "maxDurationMs": 171
+          },
+          "cdp": {
+            "jsHeapUsedMb": 16.051,
+            "scriptDurationMs": 160.57,
+            "layoutDurationMs": 112.343
+          }
+        },
+        "record_sidebar_filter": {
+          "wallTimeMs": 2031.795,
+          "estimatedFps": 34.71,
+          "longTasks": {
+            "count": 8,
+            "maxDurationMs": 98
+          },
+          "cdp": {
+            "jsHeapUsedMb": 24.785,
+            "scriptDurationMs": 1182.963,
+            "layoutDurationMs": 24.863
+          }
+        },
+        "diff_panel_render": {
+          "wallTimeMs": 3220.428,
+          "estimatedFps": 31.71,
+          "longTasks": {
+            "count": 11,
+            "maxDurationMs": 248
+          },
+          "cdp": {
+            "jsHeapUsedMb": 13.773,
+            "scriptDurationMs": 1035.156,
+            "layoutDurationMs": 129.14
+          }
+        }
+      }
+    },
+    "medium": {
+      "recordCount": 250,
+      "mode": "profiling",
+      "profilerActive": true,
+      "scenarios": {
+        "whats_new_carousel": {
+          "wallTimeMs": 4151.669,
+          "estimatedFps": 13.01,
+          "longTasks": {
+            "count": 2,
+            "maxDurationMs": 220
+          },
+          "cdp": {
+            "jsHeapUsedMb": 16.273,
+            "scriptDurationMs": 168.803,
+            "layoutDurationMs": 164.283
+          }
+        },
+        "record_sidebar_filter": {
+          "wallTimeMs": 2402.849,
+          "estimatedFps": 34.17,
+          "longTasks": {
+            "count": 11,
+            "maxDurationMs": 140
+          },
+          "cdp": {
+            "jsHeapUsedMb": 18.296,
+            "scriptDurationMs": 1409.514,
+            "layoutDurationMs": 29.833
+          }
+        },
+        "diff_panel_render": {
+          "wallTimeMs": 3669.349,
+          "estimatedFps": 27,
+          "longTasks": {
+            "count": 10,
+            "maxDurationMs": 379
+          },
+          "cdp": {
+            "jsHeapUsedMb": 30.955,
+            "scriptDurationMs": 1372.971,
+            "layoutDurationMs": 208.487
+          }
+        }
+      }
+    }
+  }
+}

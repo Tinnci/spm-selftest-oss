@@ -34,6 +34,7 @@
     "test:rust": "cargo test --workspace --locked --manifest-path src-tauri/Cargo.toml",
     "check": "node scripts/check-all.mjs",
     "check:changed": "node scripts/check-changed.mjs",
+    "perf:eval": "node scripts/perf-eval.mjs",
     "prepare": "node scripts/install-hooks.mjs"
   },
   "dependencies": {
