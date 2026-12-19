@@ -1032,58 +1032,84 @@ pub fn save_record_internal(rec: &SelfTestRecord) -> Result<(), SelfTestError> {
     with_index_lock(&root, || save_record_unlocked(rec))
 }
 
-const MADA_SCOPES_FILE: &str = "mada-scopes.json";
+pub const MADA_SCOPES_FILE: &str = "mada-scopes.json";
 
-fn mada_scope_keys(rec: &SelfTestRecord) -> Vec<String> {
+fn normalize_mada_model(raw: &str) -> Option<String> {
+    let normalized = raw
+        .trim()
+        .to_ascii_lowercase()
+        .split([' ', '_'])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!normalized.is_empty() && normalized != "(not set)").then_some(normalized)
+}
+
+fn normalize_mada_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty() && trimmed != "(not set)").then(|| trimmed.to_ascii_lowercase())
+}
+
+fn mada_scope_keys_from_parts(
+    model: Option<&str>,
+    device: Option<&str>,
+    model_code: &str,
+) -> Vec<String> {
     let mut keys = Vec::new();
-    let code = rec.model_code.trim().to_ascii_lowercase();
-    if !code.is_empty() && code != "(not set)" {
+    let model = model.and_then(normalize_mada_model);
+    let device = device.and_then(normalize_mada_token);
+    if let (Some(m), Some(d)) = (model, device) {
+        keys.push(format!("hw:{m}|{d}"));
+    }
+    if let Some(code) = normalize_mada_token(model_code) {
         keys.push(format!("code:{code}"));
     }
-    let model = rec
-        .fields
-        .get("model")
-        .map(|v| {
-            v.trim()
-                .to_ascii_lowercase()
-                .split([' ', '_'])
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .filter(|v| !v.is_empty() && v != "(not set)");
+    keys
+}
+
+fn mada_scope_keys(rec: &SelfTestRecord) -> Vec<String> {
+    let model = rec.fields.get("model").map(String::as_str);
     let device = rec
         .fields
         .get("device")
         .map(String::as_str)
-        .filter(|v| {
-            let trimmed = v.trim();
-            !trimmed.is_empty() && trimmed != "(not set)"
-        })
-        .or_else(|| {
-            rec.cdd_props
-                .get("ro.product.device")
-                .map(String::as_str)
-                .filter(|v| {
-                    let trimmed = v.trim();
-                    !trimmed.is_empty() && trimmed != "(not set)"
-                })
-        })
-        .map(|v| v.trim().to_ascii_lowercase());
-    if let (Some(m), Some(d)) = (model, device) {
-        keys.push(format!("hw:{m}|{d}"));
+        .filter(|v| normalize_mada_token(v).is_some())
+        .or_else(|| rec.cdd_props.get("ro.product.device").map(String::as_str));
+    mada_scope_keys_from_parts(model, device, &rec.model_code)
+}
+
+pub fn primary_mada_scope_key(rec: &SelfTestRecord) -> Option<String> {
+    mada_scope_keys(rec).into_iter().next()
+}
+
+pub fn summary_primary_mada_scope_key(summary: &SelfTestSummary) -> Option<String> {
+    mada_scope_keys_from_parts(
+        Some(&summary.model),
+        Some(&summary.device),
+        &summary.model_code,
+    )
+    .into_iter()
+    .next()
+}
+
+pub fn read_mada_scopes_map(path: &Path) -> Result<BTreeMap<String, String>, SelfTestError> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<BTreeMap<String, String>>(&bytes).map_err(|err| {
+            SelfTestError::with_message("io_failed", format!("invalid {MADA_SCOPES_FILE}: {err}"))
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(err) => Err(SelfTestError::with_message(
+            "io_failed",
+            format!("failed reading {MADA_SCOPES_FILE}: {err}"),
+        )),
     }
-    keys
 }
 
 pub fn lookup_model_mada_scope(rec: &SelfTestRecord) -> String {
     let Ok(root) = data_dir() else {
         return String::new();
     };
-    let Ok(bytes) = std::fs::read(root.join(MADA_SCOPES_FILE)) else {
-        return String::new();
-    };
-    let Ok(map) = serde_json::from_slice::<BTreeMap<String, String>>(&bytes) else {
+    let Ok(map) = read_mada_scopes_map(&root.join(MADA_SCOPES_FILE)) else {
         return String::new();
     };
     for key in mada_scope_keys(rec) {
@@ -1098,24 +1124,18 @@ pub fn lookup_model_mada_scope(rec: &SelfTestRecord) -> String {
 }
 
 pub fn save_model_mada_scope(rec: &SelfTestRecord, scope: &str) -> Result<(), SelfTestError> {
-    let keys = mada_scope_keys(rec);
-    if keys.is_empty() {
+    let Some(key) = primary_mada_scope_key(rec) else {
         return Ok(());
-    }
+    };
     let root = data_dir()?;
     let path = root.join(MADA_SCOPES_FILE);
     let normalized = normalize_mada_lock_scope(scope);
     with_index_lock(&root, || {
-        let mut map = std::fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
-            .unwrap_or_default();
-        for key in &keys {
-            if normalized.is_empty() {
-                map.remove(key);
-            } else {
-                map.insert(key.clone(), normalized.clone());
-            }
+        let mut map = read_mada_scopes_map(&path)?;
+        if normalized.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, normalized);
         }
         let json = serde_json::to_vec_pretty(&map).map_err(|_| SelfTestError::new("io_failed"))?;
         write_atomic(&path, &json)

@@ -235,7 +235,7 @@ export function RecordMetaForm({
                   />
                 </Field>
               )}
-              {dates && (
+              {dates && detail.mada_lock_scope !== "not_applicable" && (
                 <Field
                   className="selftest-field-date"
                   label={t("settings.xlsx.field.patch_lock_date")}

@@ -185,8 +185,10 @@ pub fn self_test_prescan_release(
             });
         }
     }
-    for list in by_role.values_mut() {
-        list.sort_by(|a, b| b.file_name.cmp(&a.file_name));
+    for (role, list) in &mut by_role {
+        if *role == "target_files" {
+            list.sort_by(|a, b| b.file_name.cmp(&a.file_name));
+        }
     }
     let has_vendor_boot = by_role
         .get("vendor_boot")
@@ -410,7 +412,21 @@ pub fn self_test_preflight_release_with_events(
             &progress,
             &on_deliverable,
         )?;
-    } else if let Some(tf_item) = deliverables.first() {
+    }
+    for item in &mut deliverables {
+        if item.role == "target_files"
+            && let Some(error) = preflight_checks.iter().find(|c| {
+                c.code == "preflight_archive_corrupt"
+                    && c.params.get("file") == Some(&item.file_name)
+            })
+        {
+            item.status = "corrupt".into();
+            item.detail = error.params.get("detail").cloned().unwrap_or_default();
+        }
+    }
+    if source_kind != "directory"
+        && let Some(tf_item) = deliverables.first()
+    {
         on_deliverable(PreflightProgressEvent {
             role: "target_files".to_owned(),
             status: tf_item.status.clone(),
@@ -433,17 +449,6 @@ pub fn self_test_preflight_release_with_events(
         .and_then(|n| n.to_str())
         .unwrap_or("release")
         .to_owned();
-    for item in &mut deliverables {
-        if item.role == "target_files"
-            && let Some(error) = preflight_checks.iter().find(|c| {
-                c.code == "preflight_archive_corrupt"
-                    && c.params.get("file") == Some(&item.file_name)
-            })
-        {
-            item.status = "corrupt".into();
-            item.detail = error.params.get("detail").cloned().unwrap_or_default();
-        }
-    }
     let evidence = PreflightEvidence {
         source_path: normalized,
         source_kind,
@@ -739,7 +744,17 @@ fn evaluate_directory_deliverables(
                 });
             }
             let is_zip = file_name.to_ascii_lowercase().ends_with(".zip");
-            let (status, detail, zip_entries) = if size == 0 {
+            let (status, detail, zip_entries) = if role == "target_files"
+                && let Some(error) = checks.iter().find(|c| {
+                    c.code == "preflight_archive_corrupt"
+                        && c.params.get("file") == Some(&file_name)
+                }) {
+                (
+                    "corrupt".to_owned(),
+                    error.params.get("detail").cloned().unwrap_or_default(),
+                    None,
+                )
+            } else if size == 0 {
                 ("corrupt".to_owned(), "0 bytes".to_owned(), None)
             } else if is_zip {
                 match inspect_zip_central_dir(path) {
@@ -1500,6 +1515,93 @@ mod tests {
 
         let cancelled = self_test_prescan_release(dir.to_str().unwrap(), || true).unwrap_err();
         assert_eq!(cancelled.code, "cancelled");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prescan_keeps_ascending_order_for_non_target_duplicates_and_corrupt_target_emits_corrupt() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-prescan-order-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("A-user.zip"), b"not-a-zip-a").unwrap();
+        fs::write(dir.join("Z-user.zip"), b"not-a-zip-z").unwrap();
+        fs::write(dir.join("DEMO-target_files.zip"), b"not-a-zip").unwrap();
+        fs::write(dir.join("DEMO-symbols.zip"), b"not-a-zip").unwrap();
+
+        let scan = self_test_prescan_release(dir.to_str().unwrap(), || false).unwrap();
+        let user = scan
+            .deliverables
+            .iter()
+            .find(|d| d.role == "user_package")
+            .unwrap();
+        assert_eq!(user.candidates[0].file_name, "A-user.zip");
+        assert_eq!(user.candidates[1].file_name, "Z-user.zip");
+
+        let events = std::cell::RefCell::new(Vec::new());
+        let record = self_test_preflight_release_with_events(
+            PreflightInput {
+                path: dir.to_string_lossy().into_owned(),
+                target_file: None,
+                note: None,
+                name: None,
+                test_type: None,
+                model_code: None,
+                ota_version: None,
+                patch_reference: None,
+                patch_valid_days: None,
+                baseline_id: None,
+            },
+            |_| Ok(()),
+            |evt| events.borrow_mut().push(evt),
+        )
+        .unwrap();
+        let events = events.into_inner();
+        let tf_events: Vec<_> = events
+            .iter()
+            .filter(|e| e.role == "target_files" && e.status != "checking")
+            .collect();
+        assert!(!tf_events.is_empty());
+        assert!(tf_events.iter().all(|e| e.status == "corrupt"));
+        let report = record.preflight.unwrap();
+        let user_item = report
+            .deliverables
+            .iter()
+            .find(|d| d.role == "user_package")
+            .unwrap();
+        assert_eq!(user_item.file_name, "A-user.zip");
+
+        let single_events = std::cell::RefCell::new(Vec::new());
+        self_test_preflight_release_with_events(
+            PreflightInput {
+                path: dir
+                    .join("DEMO-target_files.zip")
+                    .to_string_lossy()
+                    .into_owned(),
+                target_file: None,
+                note: None,
+                name: None,
+                test_type: None,
+                model_code: None,
+                ota_version: None,
+                patch_reference: None,
+                patch_valid_days: None,
+                baseline_id: None,
+            },
+            |_| Ok(()),
+            |evt| single_events.borrow_mut().push(evt),
+        )
+        .unwrap();
+        let single_events = single_events.into_inner();
+        let single_tf: Vec<_> = single_events
+            .iter()
+            .filter(|e| e.role == "target_files" && e.status != "checking")
+            .collect();
+        assert_eq!(single_tf.len(), 1);
+        assert_eq!(single_tf[0].status, "corrupt");
 
         let _ = fs::remove_dir_all(&dir);
     }

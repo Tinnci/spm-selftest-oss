@@ -805,6 +805,11 @@ pub async fn self_test_preflight<R: Runtime>(
         }
         *slot = Some(cancel.clone());
     }
+    if let Ok(mut prescan_slot) = state.prescan.lock()
+        && let Some(prev) = prescan_slot.take()
+    {
+        prev.store(true, Ordering::Relaxed);
+    }
     let started = Instant::now();
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();

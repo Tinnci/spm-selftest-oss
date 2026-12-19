@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -99,6 +99,7 @@ fn write_zip_entries(
     records: &[(String, PathBuf)],
     blobs: &[(String, PathBuf)],
     reviews: &[(String, PathBuf)],
+    mada_scopes: Option<&Path>,
 ) -> Result<(), SelfTestError> {
     let file = File::create(tmp_path)
         .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
@@ -123,6 +124,15 @@ fn write_zip_entries(
                 .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
         }
     }
+    if let Some(path) = mada_scopes {
+        writer
+            .start_file(super::storage::MADA_SCOPES_FILE, opts)
+            .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
+        let mut src = File::open(path)
+            .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
+        io::copy(&mut src, &mut writer)
+            .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
+    }
     writer
         .finish()
         .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
@@ -142,6 +152,10 @@ pub fn export_backup_zip(
     let records = collect_json_paths(&root_dir.join("records"))?;
     let blobs = collect_json_paths(&root_dir.join("blobs"))?;
     let reviews = collect_json_paths(&root_dir.join("reviews"))?;
+    let mada_scopes_path = root_dir.join(super::storage::MADA_SCOPES_FILE);
+    let mada_scopes = mada_scopes_path
+        .is_file()
+        .then_some(mada_scopes_path.as_path());
     let manifest = ArchiveManifest {
         schema_version: 1,
         app: "spm-selftest".to_owned(),
@@ -158,7 +172,14 @@ pub fn export_backup_zip(
         .and_then(|n| n.to_str())
         .unwrap_or("backup.zip");
     let tmp_path = out_path.with_file_name(format!(".{base_name}.tmp-{}", std::process::id()));
-    if let Err(err) = write_zip_entries(&tmp_path, &manifest_bytes, &records, &blobs, &reviews) {
+    if let Err(err) = write_zip_entries(
+        &tmp_path,
+        &manifest_bytes,
+        &records,
+        &blobs,
+        &reviews,
+        mada_scopes,
+    ) {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
@@ -192,6 +213,9 @@ fn validate_entry_target(name: &str) -> Result<Option<(&'static str, String)>, S
     }
     if name == "manifest.json" {
         return Ok(None);
+    }
+    if name == super::storage::MADA_SCOPES_FILE {
+        return Ok(Some(("root", name.to_owned())));
     }
     let (folder, file_name) = if let Some(rest) = name.strip_prefix("records/") {
         ("records", rest)
@@ -234,6 +258,7 @@ pub fn import_backup_zip(
     let mut records_count = 0usize;
     let mut blobs_count = 0usize;
     let mut reviews_count = 0usize;
+    let mut imported_mada_scopes: Option<BTreeMap<String, String>> = None;
 
     for i in 0..archive.len() {
         let entry = archive
@@ -290,6 +315,7 @@ pub fn import_backup_zip(
                     )
                 })?;
                 records_count += 1;
+                staged.push((folder, file_name, buf));
             }
             "blobs" => {
                 let validation = if file_name.starts_with("hw-") {
@@ -304,6 +330,17 @@ pub fn import_backup_zip(
                     )
                 })?;
                 blobs_count += 1;
+                staged.push((folder, file_name, buf));
+            }
+            "root" => {
+                let parsed =
+                    serde_json::from_slice::<BTreeMap<String, String>>(&buf).map_err(|e| {
+                        SelfTestError::with_message(
+                            "invalid_archive",
+                            format!("invalid {file_name}: {e}"),
+                        )
+                    })?;
+                imported_mada_scopes = Some(parsed);
             }
             _ => {
                 serde_json::from_slice::<serde_json::Value>(&buf).map_err(|e| {
@@ -313,9 +350,9 @@ pub fn import_backup_zip(
                     )
                 })?;
                 reviews_count += 1;
+                staged.push((folder, file_name, buf));
             }
         }
-        staged.push((folder, file_name, buf));
     }
 
     fs::create_dir_all(root_dir.join("records"))
@@ -340,6 +377,25 @@ pub fn import_backup_zip(
         }
         write_atomic(&dest, &bytes)?;
         imported += 1;
+    }
+
+    if let Some(incoming_scopes) = imported_mada_scopes {
+        let scopes_path = root_dir.join(super::storage::MADA_SCOPES_FILE);
+        super::with_index_lock(root_dir, || {
+            let mut merged = super::storage::read_mada_scopes_map(&scopes_path)?;
+            for (key, value) in incoming_scopes {
+                let normalized = super::normalize_mada_lock_scope(&value);
+                if normalized.is_empty() {
+                    continue;
+                }
+                if overwrite || !merged.contains_key(&key) {
+                    merged.insert(key, normalized);
+                }
+            }
+            let json =
+                serde_json::to_vec_pretty(&merged).map_err(|_| SelfTestError::new("io_failed"))?;
+            write_atomic(&scopes_path, &json)
+        })?;
     }
 
     rebuild_index(root_dir)?;
@@ -542,5 +598,76 @@ mod tests {
         let res = import_backup_zip(&dir, &zip_path, true);
         assert!(res.is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mada_scopes_round_trip_and_respect_overwrite() {
+        let src = temp_dir("mada-src");
+        let dst = temp_dir("mada-dst");
+        fs::create_dir_all(src.join("records")).unwrap();
+        let rec = sample_record("rec-1", "Original");
+        fs::write(
+            src.join("records/rec-1.json"),
+            serde_json::to_vec_pretty(&rec).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            src.join(super::super::storage::MADA_SCOPES_FILE),
+            br#"{"hw:demo|dev1":"not_applicable","code:old":"applicable"}"#,
+        )
+        .unwrap();
+
+        let zip_path = src.join("backup.zip");
+        export_backup_zip(&src, &zip_path).unwrap();
+
+        import_backup_zip(&dst, &zip_path, false).unwrap();
+        let imported: BTreeMap<String, String> = serde_json::from_slice(
+            &fs::read(dst.join(super::super::storage::MADA_SCOPES_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            imported.get("hw:demo|dev1").map(String::as_str),
+            Some("not_applicable")
+        );
+        assert_eq!(
+            imported.get("code:old").map(String::as_str),
+            Some("applicable")
+        );
+
+        fs::write(
+            dst.join(super::super::storage::MADA_SCOPES_FILE),
+            br#"{"hw:demo|dev1":"applicable","hw:keep|dev2":"applicable"}"#,
+        )
+        .unwrap();
+        import_backup_zip(&dst, &zip_path, false).unwrap();
+        let merged_keep: BTreeMap<String, String> = serde_json::from_slice(
+            &fs::read(dst.join(super::super::storage::MADA_SCOPES_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            merged_keep.get("hw:demo|dev1").map(String::as_str),
+            Some("applicable")
+        );
+        assert_eq!(
+            merged_keep.get("hw:keep|dev2").map(String::as_str),
+            Some("applicable")
+        );
+
+        import_backup_zip(&dst, &zip_path, true).unwrap();
+        let merged_overwrite: BTreeMap<String, String> = serde_json::from_slice(
+            &fs::read(dst.join(super::super::storage::MADA_SCOPES_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            merged_overwrite.get("hw:demo|dev1").map(String::as_str),
+            Some("not_applicable")
+        );
+        assert_eq!(
+            merged_overwrite.get("hw:keep|dev2").map(String::as_str),
+            Some("applicable")
+        );
+
+        let _ = fs::remove_dir_all(&src);
+        let _ = fs::remove_dir_all(&dst);
     }
 }

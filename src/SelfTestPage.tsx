@@ -439,7 +439,11 @@ export function SelfTestPage({
     quickSetVerdict,
   } = metaEditor;
 
-  const applyDetail = (rec: SelfTestRecord | null, list = records) => {
+  const applyDetail = (
+    rec: SelfTestRecord | null,
+    list = records,
+    options?: { preserveMeta?: boolean },
+  ) => {
     if (rec?.rules_version) {
       const checks = rec.checks ?? [];
       const errors = checks.filter((check) => check.level === "error").length;
@@ -469,7 +473,9 @@ export function SelfTestPage({
       rec ? { ...rec, checks: rec.checks ?? [], tags: rec.tags ?? [] } : null,
     );
     setLiveLauncher(null);
-    resetMetaFields(rec, true);
+    if (!options?.preserveMeta) {
+      resetMetaFields(rec, true);
+    }
     setCompareId(
       rec?.baseline_id &&
         rec.baseline_id !== "__none__" &&
@@ -481,7 +487,10 @@ export function SelfTestPage({
     );
   };
 
-  const refreshList = async (selectId?: string): Promise<SelfTestSummary[]> => {
+  const refreshList = async (
+    selectId?: string,
+    options?: { preserveMeta?: boolean },
+  ): Promise<SelfTestSummary[]> => {
     const seq = ++openSeqRef.current;
     try {
       const list = await client.list();
@@ -496,7 +505,13 @@ export function SelfTestPage({
       if (target) {
         const rec = await client.get(target);
         if (seq !== openSeqRef.current) return list;
-        applyDetail(rec, list);
+        applyDetail(
+          rec,
+          list,
+          options?.preserveMeta && target === detailIdRef.current
+            ? { preserveMeta: true }
+            : undefined,
+        );
       } else {
         applyDetail(null);
       }
@@ -930,10 +945,11 @@ export function SelfTestPage({
     try {
       const updated = await client.setMadaLockScope(targetId, scope, true);
       if (detailIdRef.current === targetId) {
-        applyDetail(updated);
+        applyDetail(updated, records, { preserveMeta: true });
       }
       await refreshList(
         detailIdRef.current === targetId ? updated.id : undefined,
+        detailIdRef.current === targetId ? { preserveMeta: true } : undefined,
       );
       toast.success(t("selftest.madaScope.updatedToast"));
     } catch (e) {
@@ -1967,6 +1983,44 @@ export function SelfTestPage({
                       key === "patch" && (detail.rules_version ?? 0) >= 2
                         ? patchCountdown(resolved, detail.patch_reference)
                         : null;
+                    const madaScope = detail.mada_lock_scope || "unknown";
+                    const patchExpired =
+                      madaScope === "not_applicable"
+                        ? Boolean(countdown && countdown.remainingDays < 0)
+                        : Boolean(countdown?.expired);
+                    const patchWarn =
+                      madaScope === "not_applicable"
+                        ? Boolean(countdown && !patchExpired && countdown.soon)
+                        : Boolean(
+                            countdown && (countdown.inGrace || countdown.soon),
+                          );
+                    const patchBadgeLabel = countdown
+                      ? madaScope === "not_applicable"
+                        ? patchExpired
+                          ? t("selftest.patchExpiredAgo", {
+                              days: Math.abs(countdown.remainingDays),
+                            })
+                          : t("selftest.patchDaysLeft", {
+                              days: countdown.remainingDays,
+                            })
+                        : countdown.expired
+                          ? t(
+                              madaScope === "applicable"
+                                ? "selftest.patchMadaLockedAgo"
+                                : "selftest.patchMadaLockedAgoIfMada",
+                              { days: Math.abs(countdown.graceRemainingDays) },
+                            )
+                          : countdown.inGrace
+                            ? t(
+                                madaScope === "applicable"
+                                  ? "selftest.patchGraceLeft"
+                                  : "selftest.patchGraceLeftIfMada",
+                                { days: countdown.graceRemainingDays },
+                              )
+                            : t("selftest.patchDaysLeft", {
+                                days: countdown.remainingDays,
+                              })
+                      : "";
                     return [
                       {
                         key: key as string,
@@ -1977,19 +2031,9 @@ export function SelfTestPage({
                         badge: countdown ? (
                           <Badge
                             variant="outline"
-                            className={`selftest-patch-pill${countdown.expired ? " selftest-tone-error" : countdown.inGrace || countdown.soon ? " selftest-tone-warn" : ""}`}
+                            className={`selftest-patch-pill${patchExpired ? " selftest-tone-error" : patchWarn ? " selftest-tone-warn" : ""}`}
                           >
-                            {countdown.expired
-                              ? t("selftest.patchMadaLockedAgo", {
-                                  days: Math.abs(countdown.graceRemainingDays),
-                                })
-                              : countdown.inGrace
-                                ? t("selftest.patchGraceLeft", {
-                                    days: countdown.graceRemainingDays,
-                                  })
-                                : t("selftest.patchDaysLeft", {
-                                    days: countdown.remainingDays,
-                                  })}
+                            {patchBadgeLabel}
                           </Badge>
                         ) : undefined,
                         highlighted,

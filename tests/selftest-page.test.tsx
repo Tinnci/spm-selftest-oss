@@ -1444,4 +1444,141 @@ describe("SelfTestPage", () => {
     const emptyDialog = await screen.findByRole("dialog", { name: "新建采集" });
     expect(emptyDialog.querySelector("details summary")).toBeTruthy();
   });
+
+  it("preserves unsaved meta edits and updates patch MADA UI when changing MADA lock scope", async () => {
+    const patchRec = {
+      ...detail,
+      rules_version: 2,
+      patch_reference: "2027-01-10",
+      mada_lock_scope: "" as const,
+      fields: {
+        ...detail.fields,
+        patch: "2026-10-05",
+      },
+      checks: [
+        {
+          level: "warn" as const,
+          code: "patch_mada_grace",
+          params: {
+            expiry: "2026-12-31",
+            lock_date: "2027-01-28",
+            grace_days: "28",
+            grace_remaining: "18",
+            mada_scope: "unknown",
+          },
+        },
+      ],
+    };
+    const updatedRec = {
+      ...patchRec,
+      mada_lock_scope: "not_applicable" as const,
+      checks: [
+        {
+          level: "error" as const,
+          code: "patch_expired",
+          params: {
+            expiry: "2026-12-31",
+            reference: "2027-01-10",
+            remaining: "-10",
+            overdue: "10",
+            mada_scope: "not_applicable",
+          },
+        },
+      ],
+    };
+    selfTestList.mockResolvedValue([{ ...summary, rules_version: 2 }]);
+    selfTestGet.mockResolvedValue(patchRec);
+    selfTestSetMadaLockScope.mockImplementation(async () => {
+      selfTestGet.mockResolvedValue(updatedRec);
+      return updatedRec;
+    });
+
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+
+    expect(screen.getByText(/宽限期剩 18 天（若锁 MADA）/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "记录信息" }));
+    expect(screen.getByLabelText("锁 MADA 日")).toBeTruthy();
+    const noteInput = screen.getByLabelText("备注") as HTMLInputElement;
+    await user.clear(noteInput);
+    await user.type(noteInput, "unsaved draft");
+
+    const scopeSelect = screen.getByLabelText("锁 MADA 范围");
+    await user.selectOptions(scopeSelect, "not_applicable");
+
+    await waitFor(() =>
+      expect(selfTestSetMadaLockScope).toHaveBeenCalledWith(
+        patchRec.id,
+        "not_applicable",
+        true,
+      ),
+    );
+    expect((screen.getByLabelText("备注") as HTMLInputElement).value).toBe(
+      "unsaved draft",
+    );
+    expect(screen.queryByLabelText("锁 MADA 日")).toBeNull();
+    const expiredBadge = screen.getByText("已过期 10 天");
+    expect(expiredBadge.textContent).not.toContain("MADA");
+  });
+
+  it("clears stale target_files reuse banner when repeat prescan finds no target_files", async () => {
+    const pfRecord = {
+      ...detail,
+      tags: ["preflight"],
+      preflight: {
+        source_path: "D:/release",
+        source_kind: "directory" as const,
+        platform_hint: "unisoc",
+        metadata_ready: true,
+        deliverables: [
+          {
+            role: "target_files",
+            status: "ok" as const,
+            file_name: "removed-target_files.zip",
+            size_bytes: 100,
+            detail: "ok",
+          },
+        ],
+        checks: [],
+      },
+    };
+    selfTestList.mockResolvedValue([{ ...summary, is_preflight: true }]);
+    selfTestGet.mockResolvedValue(pfRecord);
+    selfTestPrescanRelease.mockResolvedValueOnce({
+      source_path: "D:/release",
+      source_kind: "directory",
+      platform_hint: "unisoc",
+      has_vendor_boot: false,
+      deliverables: [
+        { role: "user_package", requirement: "required", candidates: [] },
+        { role: "target_files", requirement: "required", candidates: [] },
+        { role: "symbols", requirement: "required", candidates: [] },
+        { role: "ota_package", requirement: "required", candidates: [] },
+        { role: "vmlinux", requirement: "required", candidates: [] },
+        {
+          role: "vendor_boot_debug",
+          requirement: "required",
+          candidates: [],
+        },
+      ],
+    });
+
+    renderPage();
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: summary.name });
+    await user.click(screen.getByRole("tab", { name: /交付物/ }));
+    const panel = await screen.findByRole("tabpanel", { name: /交付物/ });
+    await user.click(within(panel).getByRole("button", { name: "再次预检" }));
+
+    await waitFor(() =>
+      expect(selfTestPrescanRelease).toHaveBeenCalledWith("D:/release"),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText("沿用上次目标包 removed-target_files.zip"),
+      ).toBeNull(),
+    );
+  });
 });

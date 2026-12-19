@@ -1348,14 +1348,53 @@ pub fn self_test_set_mada_lock_scope(
     let mut rec = record_with_checks(load_record_raw(&id)?);
     guard_unlocked(&rec)?;
     let normalized = normalize_mada_lock_scope(&scope);
+    let mut index = read_hydrated_index()?;
+    let snapshot = index.clone();
     rec.mada_lock_scope = normalized.clone();
-    if apply_to_model {
-        storage::save_model_mada_scope(&rec, &normalized)?;
-    }
-    let mut index = read_index()?;
-    recompute_checks(&mut rec, &index);
+    recompute_checks(&mut rec, &snapshot);
     save_record_internal(&rec)?;
     upsert_index_summary(&mut index, summary_of(&rec), true)?;
+    if apply_to_model {
+        storage::save_model_mada_scope(&rec, &normalized)?;
+        if let Some(target_key) = storage::primary_mada_scope_key(&rec) {
+            let mut updated_summaries = Vec::new();
+            for item in &snapshot {
+                if item.id == rec.id {
+                    continue;
+                }
+                if storage::summary_primary_mada_scope_key(item).as_deref()
+                    != Some(target_key.as_str())
+                {
+                    continue;
+                }
+                let Ok(mut other) = load_record_raw(&item.id) else {
+                    continue;
+                };
+                normalize_record(&mut other);
+                if is_record_frozen(&other)
+                    || storage::primary_mada_scope_key(&other).as_deref()
+                        != Some(target_key.as_str())
+                    || normalize_mada_lock_scope(&other.mada_lock_scope) == normalized
+                {
+                    continue;
+                }
+                other.mada_lock_scope = normalized.clone();
+                recompute_checks(&mut other, &snapshot);
+                if save_record_internal(&other).is_ok() {
+                    updated_summaries.push(summary_of(&other));
+                }
+            }
+            if !updated_summaries.is_empty() {
+                let _ = storage::mutate_index(|items| {
+                    for summary in updated_summaries {
+                        if let Some(slot) = items.iter_mut().find(|item| item.id == summary.id) {
+                            *slot = summary;
+                        }
+                    }
+                });
+            }
+        }
+    }
     Ok(rec)
 }
 

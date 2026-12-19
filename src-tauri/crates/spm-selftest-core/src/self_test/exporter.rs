@@ -433,13 +433,18 @@ fn build_xlsx_workbook(
             .unwrap_or_default();
         (expiry, String::new())
     } else {
+        let lock = if crate::self_test::effective_mada_lock_scope(rec) == "not_applicable" {
+            String::new()
+        } else {
+            crate::checks::patch_mada_lock_date(rec)
+                .map(|day| day.to_string())
+                .unwrap_or_default()
+        };
         (
             crate::checks::patch_expiry(rec)
                 .map(|day| day.to_string())
                 .unwrap_or_default(),
-            crate::checks::patch_mada_lock_date(rec)
-                .map(|day| day.to_string())
-                .unwrap_or_default(),
+            lock,
         )
     };
     let evaluation_banner = if crate::checks::is_historical_mode(rec) {

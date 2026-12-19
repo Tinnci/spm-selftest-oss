@@ -257,11 +257,9 @@ export function useSelfTestCollection({
               );
             } else {
               setTargets([]);
-              if (tfNames.length === 1) {
-                setTargetFile((current) =>
-                  current && current !== tfNames[0] ? "" : current,
-                );
-              }
+              setTargetFile((current) =>
+                tfNames.length === 1 && current === tfNames[0] ? current : "",
+              );
             }
           })
           .catch((err) => {
