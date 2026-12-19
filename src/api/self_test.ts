@@ -187,6 +187,7 @@ export type PreflightProgressEvent = {
   completed: number;
   total: number;
   percent: number;
+  runId?: string | null;
 };
 
 export type MadaLockScope = "" | "unknown" | "applicable" | "not_applicable";
@@ -328,6 +329,7 @@ export type SelfTestCollectProgress = {
   percent: number;
   elapsedMs: number;
   detail?: string | null;
+  runId?: string | null;
 };
 
 export type SelfTestRecord = {
@@ -528,8 +530,11 @@ export function createSelfTestClient(transport: SelfTestTransport) {
         adbPath: adbPath?.trim() || null,
       });
     },
-    preflight(input: PreflightInput) {
-      return invoke<SelfTestRecord>("self_test_preflight", { input });
+    preflight(input: PreflightInput, runId?: string) {
+      return invoke<SelfTestRecord>(
+        "self_test_preflight",
+        runId ? { input, runId } : { input },
+      );
     },
     prescanRelease(path: string) {
       return invoke<ReleasePrescan>("self_test_prescan_release", { path });
@@ -763,8 +768,8 @@ export function selfTestEnv(adbPath?: string): Promise<SelfTestEnv> {
   return defaultClient.env(adbPath);
 }
 
-export function selfTestPreflight(input: PreflightInput) {
-  return defaultClient.preflight(input);
+export function selfTestPreflight(input: PreflightInput, runId?: string) {
+  return defaultClient.preflight(input, runId);
 }
 export function selfTestPrescanRelease(path: string) {
   return defaultClient.prescanRelease(path);

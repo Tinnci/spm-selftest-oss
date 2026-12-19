@@ -109,17 +109,37 @@ export const DiffPanel = memo(function DiffPanel({
   const { t } = useTranslation();
   const copyWithToast = useCopyWithToast();
   const [frozenOnly, setFrozenOnly] = useState(false);
-  const [candidateQuery, setCandidateQuery] = useState("");
+  const [candidateFilter, setCandidateFilter] = useState<{
+    recordId: string;
+    query: string;
+  }>({ recordId: detail.id, query: "" });
   const paneRef = useRef<HTMLDivElement>(null);
   const detailIdentityInput = useMemo(
     () => identityInputFromRecord(detail),
     [detail],
   );
   const showCandidateFilter = compareCandidates.length > CANDIDATE_OPTION_LIMIT;
+  const candidateQuery =
+    showCandidateFilter && candidateFilter.recordId === detail.id
+      ? candidateFilter.query
+      : "";
+  useEffect(() => {
+    if (
+      (!showCandidateFilter || candidateFilter.recordId !== detail.id) &&
+      candidateFilter.query
+    ) {
+      setCandidateFilter({ recordId: detail.id, query: "" });
+    }
+  }, [
+    showCandidateFilter,
+    candidateFilter.recordId,
+    candidateFilter.query,
+    detail.id,
+  ]);
   const candidateOptions = useMemo(() => {
     const query = candidateQuery.trim().toLowerCase();
     let pool = compareCandidates;
-    if (query) {
+    if (showCandidateFilter && query) {
       pool = compareCandidates.filter((r) =>
         `${r.id} ${r.name} ${r.model} ${r.model_code} ${r.build} ${r.collected_at}`
           .toLowerCase()
@@ -166,6 +186,7 @@ export const DiffPanel = memo(function DiffPanel({
     }));
   }, [
     compareCandidates,
+    showCandidateFilter,
     candidateQuery,
     compareId,
     baselineRecord,
@@ -480,7 +501,9 @@ export const DiffPanel = memo(function DiffPanel({
             value={candidateQuery}
             placeholder={t("selftest.compareFilterPlaceholder")}
             ariaLabel={t("selftest.compareFilterPlaceholder")}
-            onChange={setCandidateQuery}
+            onChange={(query) =>
+              setCandidateFilter({ recordId: detail.id, query })
+            }
           />
         ) : null}
         <NativeSelect

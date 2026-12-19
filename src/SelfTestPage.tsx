@@ -298,6 +298,9 @@ export const SelfTestPage = memo(function SelfTestPage({
   const renameTimerRef = useRef<number | undefined>(undefined);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SelfTestRecord | null>(null);
+  const recordsRef = useRef<SelfTestSummary[]>([]);
+  recordsRef.current = records;
+  const pendingSwitchHistoryIndexRef = useRef<number | null>(null);
   const selectedIdRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
   const detailIdRef = useRef<string | null>(null);
@@ -420,7 +423,9 @@ export const SelfTestPage = memo(function SelfTestPage({
   const refreshListRef = useRef<
     (selectId?: string) => Promise<SelfTestSummary[]>
   >(async () => []);
-  const openRecordRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const openRecordRef = useRef<
+    (id: string, options?: { skipHistory?: boolean }) => Promise<boolean>
+  >(async () => false);
   const promptedBaseOsIdsRef = useRef<Set<string>>(new Set());
   const baseOsReferencedIds = useMemo(
     () => collectBaseOsReferencedIds(records),
@@ -432,7 +437,18 @@ export const SelfTestPage = memo(function SelfTestPage({
     selectedId,
     onApplyDetail: (rec) => applyDetail(rec),
     onRefreshList: (selectId) => refreshListRef.current(selectId),
-    onOpenRecord: (id) => openRecordRef.current(id),
+    onOpenRecord: async (id) => {
+      const historyIndex = pendingSwitchHistoryIndexRef.current;
+      pendingSwitchHistoryIndexRef.current = null;
+      if (historyIndex !== null) {
+        const ok = await openRecordRef.current(id, { skipHistory: true });
+        if (ok && navHistoryRef.current.stack[historyIndex] === id) {
+          navHistoryRef.current.index = historyIndex;
+        }
+        return;
+      }
+      await openRecordRef.current(id);
+    },
     onError: setError,
     onSavedToast: () => toast.success(t("selftest.saved")),
   });
@@ -788,7 +804,7 @@ export const SelfTestPage = memo(function SelfTestPage({
   const openRecord = async (
     id: string,
     options?: { skipHistory?: boolean },
-  ) => {
+  ): Promise<boolean> => {
     const seq = ++openSeqRef.current;
     setSelectedId(id);
     setExportedPath("");
@@ -797,7 +813,7 @@ export const SelfTestPage = memo(function SelfTestPage({
     setLoadingDetail(true);
     try {
       const rec = await client.get(id);
-      if (seq !== openSeqRef.current) return;
+      if (seq !== openSeqRef.current) return false;
       if (!options?.skipHistory) pushHistory(rec.id);
       applyDetail(rec);
       if (window.innerWidth <= 620) {
@@ -805,8 +821,10 @@ export const SelfTestPage = memo(function SelfTestPage({
           .querySelector(".selftest-detail")
           ?.scrollIntoView?.({ block: "start", behavior: "smooth" });
       }
+      return true;
     } catch (e) {
       if (seq === openSeqRef.current) setError(errorText(e));
+      return false;
     } finally {
       if (seq === openSeqRef.current) setLoadingDetail(false);
     }
@@ -814,20 +832,33 @@ export const SelfTestPage = memo(function SelfTestPage({
 
   const stepHistory = (delta: -1 | 1) => {
     const h = navHistoryRef.current;
-    const nextIndex = h.index + delta;
+    const existingIds = new Set(recordsRef.current.map((r) => r.id));
+    let nextIndex = h.index + delta;
+    while (nextIndex >= 0 && nextIndex < h.stack.length) {
+      const candidate = h.stack[nextIndex];
+      if (candidate && existingIds.has(candidate) && candidate !== selectedId) {
+        break;
+      }
+      nextIndex += delta;
+    }
     if (nextIndex < 0 || nextIndex >= h.stack.length) return;
     const targetId = h.stack[nextIndex];
-    if (!targetId || targetId === selectedId) return;
+    if (!targetId) return;
     if (detail && metaDirty) {
+      pendingSwitchHistoryIndexRef.current = nextIndex;
       setPendingSwitch(targetId);
       return;
     }
-    h.index = nextIndex;
-    void openRecord(targetId, { skipHistory: true });
+    void openRecord(targetId, { skipHistory: true }).then((ok) => {
+      if (ok && navHistoryRef.current.stack[nextIndex] === targetId) {
+        navHistoryRef.current.index = nextIndex;
+      }
+    });
   };
 
   const handleSelectRecord = async (id: string) => {
     if (detail && id !== detail.id && metaDirty) {
+      pendingSwitchHistoryIndexRef.current = null;
       setPendingSwitch(id);
       return;
     }
@@ -837,6 +868,7 @@ export const SelfTestPage = memo(function SelfTestPage({
   const handleSwapDiff = async () => {
     if (!detail || !compareId || compareId === detail.id) return;
     if (metaDirty) {
+      pendingSwitchHistoryIndexRef.current = null;
       setPendingSwitch(compareId);
       return;
     }
@@ -1054,6 +1086,23 @@ export const SelfTestPage = memo(function SelfTestPage({
       failedError = e;
     } finally {
       if (deletedSet.size > 0) {
+        const h = navHistoryRef.current;
+        let nextHistIndex = h.index;
+        const nextStack: string[] = [];
+        for (let i = 0; i < h.stack.length; i += 1) {
+          const histId = h.stack[i];
+          if (deletedSet.has(histId)) {
+            if (i <= h.index) nextHistIndex -= 1;
+          } else {
+            nextStack.push(histId);
+          }
+        }
+        navHistoryRef.current = {
+          stack: nextStack,
+          index: nextStack.length
+            ? Math.max(0, Math.min(nextHistIndex, nextStack.length - 1))
+            : -1,
+        };
         const remaining = records.filter((r) => !deletedSet.has(r.id));
         const nextId =
           selectedId && deletedSet.has(selectedId)
@@ -1255,6 +1304,7 @@ export const SelfTestPage = memo(function SelfTestPage({
   const compareSelected = async () => {
     if (selectedIds.length !== 2) return;
     if (detail && selectedIds[0] !== detail.id && metaDirty) {
+      pendingSwitchHistoryIndexRef.current = null;
       setPendingSwitch(selectedIds[0]);
       return;
     }
@@ -1627,31 +1677,6 @@ export const SelfTestPage = memo(function SelfTestPage({
     return () => window.clearTimeout(timeout);
   }, [metaTestTypeTarget, metaOpen]);
 
-  useEffect(() => {
-    const hasJump = Boolean(
-      fieldTarget ||
-      diffJumpTarget ||
-      gmsCddPropTarget ||
-      headerBaselineTarget ||
-      metaTestTypeTarget,
-    );
-    if (!hasJump) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.altKey && event.key === "ArrowLeft") {
-        event.preventDefault();
-        returnToChecks();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    fieldTarget,
-    diffJumpTarget,
-    gmsCddPropTarget,
-    headerBaselineTarget,
-    metaTestTypeTarget,
-  ]);
-
   const visibleTabs: ScrollableTabItem<DetailTab>[] = detail
     ? [
         ...(detail.preflight
@@ -1772,9 +1797,75 @@ export const SelfTestPage = memo(function SelfTestPage({
     onToggleShortcuts: () => setShortcutsOpen(!shortcutsOpen),
     onSaveMeta: saveMetaDraft,
     onExportExcel: (id) => handleExport(id, "xlsx"),
-    onHistoryBack: hasJumpHighlight ? undefined : () => stepHistory(-1),
+    onHistoryBack: hasJumpHighlight ? returnToChecks : () => stepHistory(-1),
     onHistoryForward: () => stepHistory(1),
   });
+
+  const diffActionsRef = useRef({
+    toggleChangedOnly: () => {},
+    handleSwapDiff: () => {},
+    handleCopyDiffMarkdown: () => {},
+    clearJumpTarget: () => {},
+    returnToChecks: () => {},
+    importCtsBaseline: () => {},
+  });
+  diffActionsRef.current = {
+    toggleChangedOnly,
+    handleSwapDiff: () => void handleSwapDiff(),
+    handleCopyDiffMarkdown: () => void handleCopyDiffMarkdown(),
+    clearJumpTarget: () => setDiffJumpTarget(null),
+    returnToChecks,
+    importCtsBaseline: () => {
+      const targetDetailId = detailIdRef.current;
+      if (!targetDetailId) return;
+      void client
+        .importCtsDeviceInfo(locale())
+        .then((record) => {
+          if (!record) return;
+          toast.success(
+            t("settings.ctsImported", {
+              name: record.name,
+              props: Object.keys(record.cdd_props ?? {}).length,
+            }),
+            { timeout: 5000 },
+          );
+          void refreshListRef.current(targetDetailId).then(() => {
+            setCompareId(record.id);
+          });
+        })
+        .catch((error) => {
+          toast.error(
+            t("settings.backupFailed", {
+              message: errorText(error),
+            }),
+          );
+        });
+    },
+  };
+  const onDiffToggleChangedOnly = useCallback(
+    () => diffActionsRef.current.toggleChangedOnly(),
+    [],
+  );
+  const onDiffSwap = useCallback(
+    () => diffActionsRef.current.handleSwapDiff(),
+    [],
+  );
+  const onDiffCopyMarkdown = useCallback(
+    () => diffActionsRef.current.handleCopyDiffMarkdown(),
+    [],
+  );
+  const onDiffClearJumpTarget = useCallback(
+    () => diffActionsRef.current.clearJumpTarget(),
+    [],
+  );
+  const onDiffReturnToChecks = useCallback(
+    () => diffActionsRef.current.returnToChecks(),
+    [],
+  );
+  const onDiffImportCtsBaseline = useCallback(
+    () => diffActionsRef.current.importCtsBaseline(),
+    [],
+  );
 
   const sidebarActionsRef = useRef({
     setRecordQuery,
@@ -2435,7 +2526,7 @@ export const SelfTestPage = memo(function SelfTestPage({
                 diffFilter={diffFilter}
                 setDiffFilter={setDiffFilter}
                 changedOnly={diffChangedOnly}
-                onToggleChangedOnly={toggleChangedOnly}
+                onToggleChangedOnly={onDiffToggleChangedOnly}
                 shownFieldChanges={shownFieldChanges}
                 shownDrmAdded={shownDrmAdded}
                 shownDrmRemoved={shownDrmRemoved}
@@ -2445,39 +2536,13 @@ export const SelfTestPage = memo(function SelfTestPage({
                 shownFeatsRemoved={shownFeatsRemoved}
                 shownPkgsSame={shownPkgsSame}
                 shownFeatsSame={shownFeatsSame}
-                handleSwapDiff={() => void handleSwapDiff()}
-                handleCopyDiffMarkdown={handleCopyDiffMarkdown}
+                handleSwapDiff={onDiffSwap}
+                handleCopyDiffMarkdown={onDiffCopyMarkdown}
                 jumpTarget={diffJumpTarget}
-                onClearJumpTarget={() => setDiffJumpTarget(null)}
-                onReturnToChecks={returnToChecks}
+                onClearJumpTarget={onDiffClearJumpTarget}
+                onReturnToChecks={onDiffReturnToChecks}
                 onImportCtsBaseline={
-                  isDesktop()
-                    ? () => {
-                        void client
-                          .importCtsDeviceInfo(locale())
-                          .then((record) => {
-                            if (!record) return;
-                            toast.success(
-                              t("settings.ctsImported", {
-                                name: record.name,
-                                props: Object.keys(record.cdd_props ?? {})
-                                  .length,
-                              }),
-                              { timeout: 5000 },
-                            );
-                            void refreshList(detail.id).then(() => {
-                              setCompareId(record.id);
-                            });
-                          })
-                          .catch((error) => {
-                            toast.error(
-                              t("settings.backupFailed", {
-                                message: errorText(error),
-                              }),
-                            );
-                          });
-                      }
-                    : undefined
+                  isDesktop() ? onDiffImportCtsBaseline : undefined
                 }
               />
             </PerfProfiler>
@@ -2606,7 +2671,10 @@ export const SelfTestPage = memo(function SelfTestPage({
       <UnsavedSwitchDialog
         open={!!pendingSwitch}
         switching={switching}
-        onCancel={() => setPendingSwitch(null)}
+        onCancel={() => {
+          pendingSwitchHistoryIndexRef.current = null;
+          setPendingSwitch(null);
+        }}
         onDiscard={() => void handleDiscardAndSwitch()}
         onSaveAndSwitch={() => void handleSaveAndSwitch()}
       />

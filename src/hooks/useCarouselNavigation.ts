@@ -195,12 +195,23 @@ export function useCarouselNavigation({
       }
     };
 
+    const onUserInterrupt = () => {
+      pendingTargetRef.current = null;
+      requestedFromLeftRef.current = null;
+    };
+
     track.addEventListener("scroll", onScroll, { passive: true });
+    track.addEventListener("wheel", onUserInterrupt, { passive: true });
+    track.addEventListener("pointerdown", onUserInterrupt, { passive: true });
+    track.addEventListener("touchstart", onUserInterrupt, { passive: true });
     if (supportsScrollEnd) {
       track.addEventListener("scrollend", handleSettled);
     }
     return () => {
       track.removeEventListener("scroll", onScroll);
+      track.removeEventListener("wheel", onUserInterrupt);
+      track.removeEventListener("pointerdown", onUserInterrupt);
+      track.removeEventListener("touchstart", onUserInterrupt);
       if (supportsScrollEnd) {
         track.removeEventListener("scrollend", handleSettled);
       }

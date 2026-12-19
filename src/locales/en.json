@@ -844,6 +844,7 @@
   "selftest.madaScope.prompt": "Can this model be MADA-locked?",
   "selftest.madaScope.promptNoGms": "No GMS version detected. Can this model be MADA-locked?",
   "selftest.madaScope.updatedToast": "Updated MADA lock scope for this model and re-evaluated",
+  "selftest.check.historical_evaluation": "Historical evaluation (as of {{date}}) — reference only, not valid for new GMS submission today",
   "selftest.check.patch_expired": "Security patch passed MADA lock deadline: MADA expiry {{expiry}}, MADA lock {{lock_date}} ({{grace_days}}d grace elapsed), reference {{reference}}",
   "selftest.check.patch_mada_grace": "Security patch passed MADA month-end cutoff ({{expiry}}): in {{grace_days}}d grace period, {{grace_remaining}}d left until MADA lock ({{lock_date}})",
   "selftest.check.patch_expiring": "Security patch nears MADA month-end cutoff: expires {{expiry}} (MADA lock {{lock_date}}), {{remaining}}d left",

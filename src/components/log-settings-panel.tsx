@@ -60,6 +60,8 @@ export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
   const toast = useToast();
   const containerRef = useRef<HTMLDivElement>(null);
   const loadedOnceRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const dirtyRef = useRef(false);
   const prevDisabledRef = useRef(Boolean(disabled));
   const [overview, setOverview] = useState<LogOverview | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -87,21 +89,31 @@ export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
     run,
   } = useAsyncAction(formatErr);
 
-  const load = useCallback(async () => {
-    if (!desktop()) return;
-    loadedOnceRef.current = true;
-    setLoading(true);
-    setLoadError("");
-    try {
-      const next = await getLogOverview();
-      setOverview(next);
-      setDraft(configToDraft(next.config));
-    } catch (error) {
-      setLoadError(formatErrorMessage(error));
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const load = useCallback(
+    async (options?: { preserveDirtyDraft?: boolean }) => {
+      if (!desktop()) return;
+      const seq = ++loadSeqRef.current;
+      loadedOnceRef.current = true;
+      setLoading(true);
+      setLoadError("");
+      try {
+        const next = await getLogOverview();
+        if (seq !== loadSeqRef.current) return;
+        setOverview(next);
+        if (!options?.preserveDirtyDraft || !dirtyRef.current) {
+          setDraft(configToDraft(next.config));
+        }
+      } catch (error) {
+        if (seq !== loadSeqRef.current) return;
+        setLoadError(formatErrorMessage(error));
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     const details = containerRef.current?.closest("details");
@@ -125,7 +137,7 @@ export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
     const wasDisabled = prevDisabledRef.current;
     prevDisabledRef.current = Boolean(disabled);
     if (wasDisabled && !disabled && loadedOnceRef.current) {
-      void load();
+      void load({ preserveDirtyDraft: true });
     }
   }, [disabled, load]);
 
@@ -149,10 +161,15 @@ export function LogSettingsPanel({ disabled }: { disabled?: boolean }) {
 
   const dirty = useMemo(() => {
     if (!overview) return false;
-    return FIELD_KEYS.some(
-      (key) => draft[key].trim() !== String(overview.config[key]),
-    );
+    return FIELD_KEYS.some((key) => {
+      const value = parseField(draft[key], LIMITS[key]);
+      if (value !== null) {
+        return value !== overview.config[key];
+      }
+      return draft[key].trim() !== String(overview.config[key]);
+    });
   }, [draft, overview]);
+  dirtyRef.current = dirty;
 
   async function handleSave() {
     if (!parsed.valid || !dirty) return;

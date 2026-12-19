@@ -844,6 +844,7 @@
   "selftest.madaScope.prompt": "该机型是否可能锁 MADA？",
   "selftest.madaScope.promptNoGms": "未检测到 GMS 版本，该机型是否可能锁 MADA？",
   "selftest.madaScope.updatedToast": "已更新该机型的锁 MADA 范围并重新评估",
+  "selftest.check.historical_evaluation": "历史规则评估（截至 {{date}}）— 仅供参考，不适用于当前新 GMS 提交",
   "selftest.check.patch_expired": "安全补丁已超锁 MADA 截点：MADA 有效期至 {{expiry}}，锁 MADA 日 {{lock_date}}（{{grace_days}} 天宽限期已满），基准日 {{reference}}",
   "selftest.check.patch_mada_grace": "安全补丁已过 MADA 月末截点（{{expiry}}），处于 {{grace_days}} 天宽限期，距锁 MADA（{{lock_date}}）剩余 {{grace_remaining}} 天",
   "selftest.check.patch_expiring": "安全补丁临近 MADA 月末截点：{{expiry}} 到期（锁 MADA 日 {{lock_date}}），距基准日仅 {{remaining}} 天",

@@ -491,7 +491,9 @@ export const RecordSidebar = memo(function RecordSidebar({
   outdatedActiveCount?: number;
   onPreviewOutdatedRules?: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const currentLocale = i18n.resolvedLanguage ?? locale();
+  const recordTagsKey = `${Number(recordTags.checks)}${Number(recordTags.soc)}${Number(recordTags.verdict)}${Number(recordTags.android)}${Number(recordTags.review)}${Number(recordTags.tags)}`;
   const filtersId = useId();
   const [filtersOpen, setFiltersOpen] = useState(false);
   const shiftKeyRef = useRef(false);
@@ -502,6 +504,10 @@ export const RecordSidebar = memo(function RecordSidebar({
   );
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(0);
+  const [widthVersion, setWidthVersion] = useState(0);
+  const prevWidthRef = useRef(0);
+  const prevSelectedIdRef = useRef<string | null>(null);
+  const prevMeasureContextRef = useRef({ recordTagsKey, currentLocale });
   const scrollRafRef = useRef<number | null>(null);
   const currentDetailId =
     detailId !== undefined ? detailId : (detail?.id ?? null);
@@ -579,12 +585,27 @@ export const RecordSidebar = memo(function RecordSidebar({
 
   useEffect(() => {
     const el = listRef.current;
-    if (!el || !isVirtualized) return;
-    const updateHeight = () => {
-      const next = el.clientHeight;
-      setViewportHeight((prev) => (prev === next ? prev : next));
+    if (!isVirtualized) {
+      setScrollTop(0);
+      return;
+    }
+    if (!el) return;
+    const updateSize = () => {
+      const nextHeight = el.clientHeight;
+      setViewportHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+      const nextWidth = el.clientWidth;
+      if (
+        prevWidthRef.current > 0 &&
+        nextWidth > 0 &&
+        Math.abs(prevWidthRef.current - nextWidth) > 1
+      ) {
+        setMeasuredHeights((prev) => (prev.size ? new Map() : prev));
+        setWidthVersion((v) => v + 1);
+      }
+      if (nextWidth > 0) prevWidthRef.current = nextWidth;
     };
-    updateHeight();
+    updateSize();
+    setScrollTop(el.scrollTop);
     const onScroll = () => {
       if (scrollRafRef.current !== null) return;
       scrollRafRef.current = window.requestAnimationFrame(() => {
@@ -595,7 +616,7 @@ export const RecordSidebar = memo(function RecordSidebar({
     el.addEventListener("scroll", onScroll, { passive: true });
     const observer =
       typeof ResizeObserver === "function"
-        ? new ResizeObserver(updateHeight)
+        ? new ResizeObserver(updateSize)
         : null;
     observer?.observe(el);
     return () => {
@@ -607,6 +628,37 @@ export const RecordSidebar = memo(function RecordSidebar({
       }
     };
   }, [isVirtualized, loadingRecords]);
+
+  useEffect(() => {
+    const prev = prevMeasureContextRef.current;
+    if (
+      prev.recordTagsKey === recordTagsKey &&
+      prev.currentLocale === currentLocale
+    ) {
+      return;
+    }
+    prevMeasureContextRef.current = { recordTagsKey, currentLocale };
+    setMeasuredHeights((current) => (current.size ? new Map() : current));
+  }, [recordTagsKey, currentLocale]);
+
+  useEffect(() => {
+    const validKeys = new Set<string>();
+    for (const rec of records) validKeys.add(`item:${rec.id}`);
+    for (const group of recordGroups) validKeys.add(`group:${group.key}`);
+    setMeasuredHeights((prev) => {
+      if (!prev.size) return prev;
+      let next: Map<string, number> | null = null;
+      for (const cacheKey of prev.keys()) {
+        const sep = cacheKey.indexOf(":");
+        const rowKey = sep >= 0 ? cacheKey.slice(sep + 1) : cacheKey;
+        if (!validKeys.has(rowKey)) {
+          if (!next) next = new Map(prev);
+          next.delete(cacheKey);
+        }
+      }
+      return next ?? prev;
+    });
+  }, [records, recordGroups]);
 
   useLayoutEffect(() => {
     if (!isVirtualized) return;
@@ -630,12 +682,30 @@ export const RecordSidebar = memo(function RecordSidebar({
       }
       return next ?? prev;
     });
-  }, [isVirtualized, startIndex, endIndex, sidebarDensity, virtualRows]);
+  }, [
+    isVirtualized,
+    startIndex,
+    endIndex,
+    sidebarDensity,
+    virtualRows,
+    recordTagsKey,
+    currentLocale,
+    widthVersion,
+  ]);
 
   useEffect(() => {
-    if (!isVirtualized || !selectedId) return;
+    if (!selectedId) {
+      prevSelectedIdRef.current = null;
+      return;
+    }
+    if (!isVirtualized) {
+      prevSelectedIdRef.current = selectedId;
+      return;
+    }
+    if (prevSelectedIdRef.current === selectedId) return;
     const el = listRef.current;
     if (!el || el.clientHeight <= 0) return;
+    prevSelectedIdRef.current = selectedId;
     const rowIndex = virtualRows.findIndex(
       (row) => row.kind === "item" && row.rec.id === selectedId,
     );

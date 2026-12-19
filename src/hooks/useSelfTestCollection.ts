@@ -89,6 +89,8 @@ export function useSelfTestCollection({
   const [prescanNonce, setPrescanNonce] = useState(0);
   const prescanSeqRef = useRef(0);
   const immediatePrescanRef = useRef(false);
+  const preflightRunSeqRef = useRef(0);
+  const activePreflightRunIdRef = useRef<string | null>(null);
   const [deliverableProgress, setDeliverableProgress] = useState<
     Record<string, PreflightProgressEvent>
   >({});
@@ -127,6 +129,7 @@ export function useSelfTestCollection({
       : requestedBaseline;
   const closeCollection = () => {
     prescanSeqRef.current += 1;
+    activePreflightRunIdRef.current = null;
     setDraft(emptyDraft);
     setPath(null);
     setTargets([]);
@@ -203,6 +206,12 @@ export function useSelfTestCollection({
       (event) => {
         if (!active) return;
         const payload = event.payload;
+        if (
+          payload.runId &&
+          payload.runId !== activePreflightRunIdRef.current
+        ) {
+          return;
+        }
         setCollectProgress(payload);
         const prevStep = STEP_PREVIOUS[payload.step];
         if (prevStep && payload.detail) {
@@ -301,6 +310,12 @@ export function useSelfTestCollection({
       (event) => {
         if (!active) return;
         const payload = event.payload;
+        if (
+          payload.runId &&
+          payload.runId !== activePreflightRunIdRef.current
+        ) {
+          return;
+        }
         setDeliverableProgress((prev) => ({
           ...prev,
           [payload.role]: payload,
@@ -419,15 +434,20 @@ export function useSelfTestCollection({
     );
     setStepDetails({});
     setError("");
+    const runId = offline ? `pf-${++preflightRunSeqRef.current}` : null;
+    activePreflightRunIdRef.current = runId;
     try {
       const record = offline
-        ? await client.preflight({
-            ...draft,
-            path: path.trim(),
-            targetFile: targetFile || undefined,
-            baselineId: baselineId || undefined,
-            patchReference: localDate(),
-          })
+        ? await client.preflight(
+            {
+              ...draft,
+              path: path.trim(),
+              targetFile: targetFile || undefined,
+              baselineId: baselineId || undefined,
+              patchReference: localDate(),
+            },
+            runId ?? undefined,
+          )
         : await client.run({
             ...draft,
             adbPath: adb.adbPath,
@@ -470,6 +490,9 @@ export function useSelfTestCollection({
       }
       if (failure?.code !== "cancelled") setError(errorText(error));
     } finally {
+      if (!runId || activePreflightRunIdRef.current === runId) {
+        activePreflightRunIdRef.current = null;
+      }
       setCollecting(false);
       setCollectProgress(null);
       setDeliverableProgress({});
@@ -516,6 +539,7 @@ export function useSelfTestCollection({
     switchMode: (value: boolean) => {
       if (value === offline) return;
       prescanSeqRef.current += 1;
+      activePreflightRunIdRef.current = null;
       setDraft(emptyDraft);
       setBaselineId("");
       setOriginalPath(null);
@@ -569,8 +593,10 @@ export function useSelfTestCollection({
     baselineOptions,
     baselineId,
     setBaselineId,
-    cancelPreflight: () =>
-      client.cancelPreflight().catch((e) => setError(errorText(e))),
+    cancelPreflight: () => {
+      activePreflightRunIdRef.current = null;
+      return client.cancelPreflight().catch((e) => setError(errorText(e)));
+    },
     draft,
     setDraft,
     ready,

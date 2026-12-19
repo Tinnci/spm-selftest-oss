@@ -10,6 +10,14 @@ import { errorText } from "@/selftest/errors";
 import { useSelfTestClient } from "@/selftest/host-context";
 
 const MAX_META_HISTORY = 50;
+const COALESCE_WINDOW_MS = 500;
+const COALESCED_TEXT_FIELDS = new Set<keyof MetaDraftSnapshot>([
+  "name",
+  "tags",
+  "note",
+  "modelCode",
+  "otaVersion",
+]);
 
 type MetaDraftSnapshot = {
   name: string;
@@ -22,17 +30,25 @@ type MetaDraftSnapshot = {
   patchReference: string;
 };
 
-function snapshotsEqual(a: MetaDraftSnapshot, b: MetaDraftSnapshot): boolean {
-  return (
-    a.name === b.name &&
-    a.testType === b.testType &&
-    a.tags === b.tags &&
-    a.note === b.note &&
-    a.modelCode === b.modelCode &&
-    a.otaVersion === b.otaVersion &&
-    a.verdict === b.verdict &&
-    a.patchReference === b.patchReference
-  );
+type MetaHistoryState = {
+  past: MetaDraftSnapshot[];
+  present: MetaDraftSnapshot;
+  future: MetaDraftSnapshot[];
+  lastField: keyof MetaDraftSnapshot | null;
+  lastAt: number;
+};
+
+function emptySnapshot(): MetaDraftSnapshot {
+  return {
+    name: "",
+    testType: "",
+    tags: "",
+    note: "",
+    modelCode: "",
+    otaVersion: "",
+    verdict: "pending",
+    patchReference: localDate(),
+  };
 }
 
 function splitTags(value: string): string[] {
@@ -62,25 +78,22 @@ export function useRecordMetaEditor({
   const client = useSelfTestClient();
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
-  const [editName, setEditName] = useState("");
-  const [editTestType, setEditTestType] = useState<TestType>("");
-  const [editTags, setEditTags] = useState("");
-  const [editNote, setEditNote] = useState("");
-  const [editModelCode, setEditModelCode] = useState("");
-  const [editOtaVersion, setEditOtaVersion] = useState("");
-  const [editVerdict, setEditVerdict] = useState<SelfTestVerdict>("pending");
-  const [editPatchReference, setEditPatchReferenceState] = useState(localDate);
-  const [history, setHistory] = useState<{
-    past: MetaDraftSnapshot[];
-    future: MetaDraftSnapshot[];
-  }>({ past: [], future: [] });
+  const [history, setHistory] = useState<MetaHistoryState>(() => ({
+    past: [],
+    present: emptySnapshot(),
+    future: [],
+    lastField: null,
+    lastAt: 0,
+  }));
   const [savingMeta, setSavingMeta] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
   const initialPatchRef = useRef("");
   const detailIdRef = useRef<string | null>(null);
   detailIdRef.current = detail?.id ?? null;
+  const selectedIdRef = useRef<string | null>(null);
+  selectedIdRef.current = selectedId;
 
-  const currentSnapshot: MetaDraftSnapshot = {
+  const {
     name: editName,
     testType: editTestType,
     tags: editTags,
@@ -89,96 +102,96 @@ export function useRecordMetaEditor({
     otaVersion: editOtaVersion,
     verdict: editVerdict,
     patchReference: editPatchReference,
-  };
-  const currentSnapshotRef = useRef(currentSnapshot);
-  currentSnapshotRef.current = currentSnapshot;
+  } = history.present;
 
-  const applySnapshot = useCallback((next: MetaDraftSnapshot) => {
-    setEditName(next.name);
-    setEditTestType(next.testType);
-    setEditTags(next.tags);
-    setEditNote(next.note);
-    setEditModelCode(next.modelCode);
-    setEditOtaVersion(next.otaVersion);
-    setEditVerdict(next.verdict);
-    setEditPatchReferenceState(next.patchReference);
-  }, []);
-
-  const updateDraft = useCallback(
-    (patch: Partial<MetaDraftSnapshot>) => {
-      const prev = currentSnapshotRef.current;
-      const next = { ...prev, ...patch };
-      if (snapshotsEqual(prev, next)) return;
-      currentSnapshotRef.current = next;
-      setHistory((current) => ({
-        past: [...current.past.slice(-(MAX_META_HISTORY - 1)), prev],
-        future: [],
-      }));
-      applySnapshot(next);
+  const updateField = useCallback(
+    <K extends keyof MetaDraftSnapshot>(
+      field: K,
+      value: MetaDraftSnapshot[K],
+    ) => {
+      const now = Date.now();
+      setHistory((current) => {
+        if (current.present[field] === value) return current;
+        const nextPresent = { ...current.present, [field]: value };
+        const coalesce =
+          COALESCED_TEXT_FIELDS.has(field) &&
+          current.lastField === field &&
+          now - current.lastAt <= COALESCE_WINDOW_MS &&
+          current.past.length > 0;
+        return {
+          past: coalesce
+            ? current.past
+            : [...current.past.slice(-(MAX_META_HISTORY - 1)), current.present],
+          present: nextPresent,
+          future: [],
+          lastField: field,
+          lastAt: now,
+        };
+      });
     },
-    [applySnapshot],
+    [],
   );
 
   const setName = useCallback(
-    (name: string) => updateDraft({ name }),
-    [updateDraft],
+    (name: string) => updateField("name", name),
+    [updateField],
   );
   const setTestType = useCallback(
-    (testType: TestType) => updateDraft({ testType }),
-    [updateDraft],
+    (testType: TestType) => updateField("testType", testType),
+    [updateField],
   );
   const setTags = useCallback(
-    (tags: string) => updateDraft({ tags }),
-    [updateDraft],
+    (tags: string) => updateField("tags", tags),
+    [updateField],
   );
   const setNote = useCallback(
-    (note: string) => updateDraft({ note }),
-    [updateDraft],
+    (note: string) => updateField("note", note),
+    [updateField],
   );
   const setModelCode = useCallback(
-    (modelCode: string) => updateDraft({ modelCode }),
-    [updateDraft],
+    (modelCode: string) => updateField("modelCode", modelCode),
+    [updateField],
   );
   const setOtaVersion = useCallback(
-    (otaVersion: string) => updateDraft({ otaVersion }),
-    [updateDraft],
+    (otaVersion: string) => updateField("otaVersion", otaVersion),
+    [updateField],
   );
   const setVerdict = useCallback(
-    (verdict: SelfTestVerdict) => updateDraft({ verdict }),
-    [updateDraft],
+    (verdict: SelfTestVerdict) => updateField("verdict", verdict),
+    [updateField],
   );
   const setPatchReference = useCallback(
-    (patchReference: string) => updateDraft({ patchReference }),
-    [updateDraft],
+    (patchReference: string) => updateField("patchReference", patchReference),
+    [updateField],
   );
 
   const undoMeta = useCallback(() => {
     setHistory((current) => {
       if (!current.past.length) return current;
       const previous = current.past[current.past.length - 1];
-      const active = currentSnapshotRef.current;
-      currentSnapshotRef.current = previous;
-      applySnapshot(previous);
       return {
         past: current.past.slice(0, -1),
-        future: [active, ...current.future].slice(0, MAX_META_HISTORY),
+        present: previous,
+        future: [current.present, ...current.future].slice(0, MAX_META_HISTORY),
+        lastField: null,
+        lastAt: 0,
       };
     });
-  }, [applySnapshot]);
+  }, []);
 
   const redoMeta = useCallback(() => {
     setHistory((current) => {
       if (!current.future.length) return current;
       const next = current.future[0];
-      const active = currentSnapshotRef.current;
-      currentSnapshotRef.current = next;
-      applySnapshot(next);
       return {
-        past: [...current.past.slice(-(MAX_META_HISTORY - 1)), active],
+        past: [...current.past.slice(-(MAX_META_HISTORY - 1)), current.present],
+        present: next,
         future: current.future.slice(1),
+        lastField: null,
+        lastAt: 0,
       };
     });
-  }, [applySnapshot]);
+  }, []);
 
   const resetMetaFields = (rec: SelfTestRecord | null, closePanel = false) => {
     const nextPatch = rec?.patch_reference || localDate();
@@ -193,9 +206,13 @@ export function useRecordMetaEditor({
       verdict: rec?.verdict ?? "pending",
       patchReference: nextPatch,
     };
-    currentSnapshotRef.current = nextSnapshot;
-    applySnapshot(nextSnapshot);
-    setHistory({ past: [], future: [] });
+    setHistory({
+      past: [],
+      present: nextSnapshot,
+      future: [],
+      lastField: null,
+      lastAt: 0,
+    });
     if (closePanel) {
       setMetaOpen(false);
     }
@@ -216,11 +233,12 @@ export function useRecordMetaEditor({
 
   const saveMetaDraft = async (): Promise<boolean> => {
     if (!detail || savingMeta || !metaDirty) return false;
+    const targetId = detail.id;
     setSavingMeta(true);
     onError("");
     try {
       const updated = await client.updateMeta({
-        id: detail.id,
+        id: targetId,
         note: editNote,
         name: editName,
         testType: editTestType,
@@ -231,8 +249,12 @@ export function useRecordMetaEditor({
         patchReference: editPatchReference,
         patchValidDays: detail.patch_valid_days,
       });
-      onApplyDetail(updated);
-      await onRefreshList(updated.id);
+      if (detailIdRef.current === targetId) {
+        onApplyDetail(updated);
+      }
+      await onRefreshList(
+        detailIdRef.current === targetId ? updated.id : undefined,
+      );
       onSavedToast();
       return true;
     } catch (e) {
@@ -318,8 +340,8 @@ export function useRecordMetaEditor({
         patchReference: rec.patch_reference,
         patchValidDays: rec.patch_valid_days,
       });
-      if (detail?.id === updated.id) onApplyDetail(updated);
-      await onRefreshList(selectedId ?? undefined);
+      if (detailIdRef.current === updated.id) onApplyDetail(updated);
+      await onRefreshList(selectedIdRef.current ?? undefined);
     } catch (e) {
       onError(errorText(e));
     }

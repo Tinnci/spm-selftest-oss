@@ -381,8 +381,14 @@
   .selftest-record-item.is-active {
     border: 2px solid Highlight;
   }
-  .selftest-record-item[data-status] {
-    border-inline-start: 3px solid CanvasText;
+  .selftest-record-item[data-status="error"] {
+    border-inline-start: 4px solid CanvasText;
+  }
+  .selftest-record-item[data-status="warn"] {
+    border-inline-start: 3px dashed CanvasText;
+  }
+  .selftest-record-item[data-status="pass"] {
+    border-inline-start: 2px dotted CanvasText;
   }
   .selftest-diff-scopes > .is-active {
     border: 1px solid Highlight;
@@ -586,9 +592,6 @@
 @media (prefers-reduced-motion: reduce) {
   .selftest-status-dot.is-ready {
     animation: none;
-  }
-  .selftest-tabs-indicator {
-    transition: none;
   }
 }
 .selftest-checks-results {

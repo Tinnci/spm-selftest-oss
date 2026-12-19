@@ -103,12 +103,28 @@ export function RecordMetaForm({
   const fieldsetRef = useRef<HTMLFieldSetElement>(null);
 
   useEffect(() => {
-    if (!metaOpen || lockedBaseline || (!onUndoMeta && !onRedoMeta)) return;
+    if (
+      !metaOpen ||
+      lockedBaseline ||
+      savingMeta ||
+      (!onUndoMeta && !onRedoMeta)
+    ) {
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       const meta = event.metaKey || event.ctrlKey;
       if (!meta || event.altKey) return;
       const target = event.target as Node | null;
       if (!target || !fieldsetRef.current?.contains(target)) return;
+      const element = target instanceof Element ? target : null;
+      const tag = element?.tagName ?? "";
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        (element instanceof HTMLElement && element.isContentEditable)
+      ) {
+        return;
+      }
       const key = event.key.toLowerCase();
       if (key === "z" && !event.shiftKey && onUndoMeta && canUndo) {
         event.preventDefault();
@@ -124,7 +140,15 @@ export function RecordMetaForm({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [metaOpen, lockedBaseline, canUndo, canRedo, onUndoMeta, onRedoMeta]);
+  }, [
+    metaOpen,
+    lockedBaseline,
+    savingMeta,
+    canUndo,
+    canRedo,
+    onUndoMeta,
+    onRedoMeta,
+  ]);
 
   const dates =
     (detail.rules_version ?? 0) >= 2

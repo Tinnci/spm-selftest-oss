@@ -186,4 +186,73 @@ describe("LogSettingsPanel", () => {
       expect(screen.getByText(/已导出诊断包（4 个文件/)).toBeTruthy();
     });
   });
+
+  it("preserves dirty draft on disabled flip, compares numeric values for dirty, and ignores stale load responses", async () => {
+    let resolveStale!: (value: typeof sampleOverview) => void;
+    getLogOverview
+      .mockResolvedValueOnce(sampleOverview)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStale = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        ...sampleOverview,
+        flashLogCount: 9,
+      });
+
+    const { rerender } = render(
+      <ToastProvider>
+        <LogSettingsPanel disabled={false} />
+      </ToastProvider>,
+    );
+
+    const filesInput = (await screen.findByLabelText(
+      "最多保留刷机日志数",
+    )) as HTMLInputElement;
+    const saveBtn = screen.getByRole("button", {
+      name: "保存",
+    }) as HTMLButtonElement;
+
+    await userEvent.clear(filesInput);
+    await userEvent.type(filesInput, "0100");
+    expect(saveBtn.disabled).toBe(true);
+
+    await userEvent.clear(filesInput);
+    await userEvent.type(filesInput, "120");
+    expect(saveBtn.disabled).toBe(false);
+
+    rerender(
+      <ToastProvider>
+        <LogSettingsPanel disabled />
+      </ToastProvider>,
+    );
+    rerender(
+      <ToastProvider>
+        <LogSettingsPanel disabled={false} />
+      </ToastProvider>,
+    );
+    rerender(
+      <ToastProvider>
+        <LogSettingsPanel disabled />
+      </ToastProvider>,
+    );
+    rerender(
+      <ToastProvider>
+        <LogSettingsPanel disabled={false} />
+      </ToastProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/9 个刷机日志/)).toBeTruthy();
+    });
+    expect(filesInput.value).toBe("120");
+    expect(saveBtn.disabled).toBe(false);
+
+    resolveStale({ ...sampleOverview, flashLogCount: 1 });
+    await waitFor(() => {
+      expect(screen.getByText(/9 个刷机日志/)).toBeTruthy();
+    });
+  });
 });

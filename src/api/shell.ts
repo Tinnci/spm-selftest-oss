@@ -160,7 +160,6 @@ export type DiagnosticBundleResult = {
 
 export function exportDiagnosticBundle(args?: {
   locale?: string;
-  outPath?: string;
 }): Promise<DiagnosticBundleResult | null> {
   if (!desktop()) return desktopOnly();
   return call<DiagnosticBundleResult | null>(

@@ -437,6 +437,25 @@ function AppShell() {
     [toast],
   );
 
+  const dragDropStateRef = useRef({
+    handleImportPath,
+    handleToolDrop,
+    view,
+    directFlashMissingTool,
+    flashingBusy,
+    settings,
+    toast,
+  });
+  dragDropStateRef.current = {
+    handleImportPath,
+    handleToolDrop,
+    view,
+    directFlashMissingTool,
+    flashingBusy,
+    settings,
+    toast,
+  };
+
   useEffect(() => {
     if (!desktop()) return;
     let unlisten: (() => void) | undefined;
@@ -445,7 +464,7 @@ function AppShell() {
       const lower = path.toLowerCase();
       return lower.endsWith(".exe") || lower.endsWith(".lnk");
     };
-    const isFirmwareDrop = (path: string) => {
+    const isFirmwareDrop = (path: string, currentView: string) => {
       const lower = path.toLowerCase();
       if (
         lower.endsWith(".pac") ||
@@ -455,7 +474,7 @@ function AppShell() {
       ) {
         return true;
       }
-      if (view === "flash") return true;
+      if (currentView === "flash") return true;
       const base = path.split(/[\\/]/).pop() ?? "";
       return base !== "" && !base.includes(".");
     };
@@ -463,9 +482,10 @@ function AppShell() {
       .then(({ getCurrentWebview }) =>
         getCurrentWebview().onDragDropEvent((event) => {
           if (!active) return;
+          const state = dragDropStateRef.current;
           if (
-            !settings &&
-            view === "selftest" &&
+            !state.settings &&
+            state.view === "selftest" &&
             offerPreflightDrop(event.payload)
           ) {
             setDropKind(null);
@@ -473,9 +493,11 @@ function AppShell() {
           }
           if (event.payload.type === "enter") {
             const paths = event.payload.paths;
-            if (settings || paths.some(isToolDrop)) {
+            if (state.settings || paths.some(isToolDrop)) {
               setDropKind("tool");
-            } else if (paths.some(isFirmwareDrop)) {
+            } else if (state.flashingBusy) {
+              setDropKind(null);
+            } else if (paths.some((p) => isFirmwareDrop(p, state.view))) {
               setDropKind("firmware");
             } else if (paths.some((p) => p.toLowerCase().endsWith(".zip"))) {
               setDropKind("backup");
@@ -487,20 +509,20 @@ function AppShell() {
             const paths = event.payload.paths;
             const first = paths[0];
             if (!first) return;
-            if (settings) {
-              void handleToolDrop(first);
+            if (state.settings) {
+              void state.handleToolDrop(first);
               return;
             }
             const toolFile = paths.find(isToolDrop);
             if (toolFile) {
-              void handleToolDrop(toolFile);
+              void state.handleToolDrop(toolFile);
               return;
             }
-            if (view === "flash" && directFlashMissingTool) {
+            if (state.view === "flash" && state.directFlashMissingTool) {
               void configureFlashToolPath(first)
                 .then((result) => {
                   setToolsRevision((n) => n + 1);
-                  toast.success(
+                  state.toast.success(
                     t("flashTools.configured", {
                       tools: result.matched
                         .map((kind) => t(`flashTools.kind.${kind}`))
@@ -514,16 +536,18 @@ function AppShell() {
                     "tool-drop",
                     formatErrorMessage(error),
                   );
-                  if (flashingBusy) return;
+                  if (dragDropStateRef.current.flashingBusy) return;
                   setDirectFlashAutoStart(false);
                   setDirectFlashPath(first);
                   setDirectFlashSeq((n) => n + 1);
                 });
               return;
             }
-            const firmwarePath = paths.find(isFirmwareDrop);
+            const firmwarePath = paths.find((p) =>
+              isFirmwareDrop(p, state.view),
+            );
             if (firmwarePath) {
-              if (flashingBusy) return;
+              if (state.flashingBusy) return;
               setDirectFlashAutoStart(false);
               setDirectFlashPath(firmwarePath);
               setDirectFlashSeq((n) => n + 1);
@@ -544,7 +568,7 @@ function AppShell() {
                   },
                 );
                 if (route && route.action !== "local") {
-                  if (flashingBusy) return;
+                  if (dragDropStateRef.current.flashingBusy) return;
                   setDirectFlashAutoStart(false);
                   setDirectFlashPath(zipPath);
                   setDirectFlashSeq((n) => n + 1);
@@ -553,23 +577,21 @@ function AppShell() {
                 }
                 try {
                   await resolveFirmwareVersion(zipPath);
-                  if (flashingBusy) return;
+                  if (dragDropStateRef.current.flashingBusy) return;
                   setDirectFlashAutoStart(false);
                   setDirectFlashPath(zipPath);
                   setDirectFlashSeq((n) => n + 1);
                   setView("flash");
                 } catch (error) {
                   const message = formatErrorMessage(error);
-                  const isIoOrPermission =
-                    /permission|denied|no such file|not found|enoent|eacces|i\/o|cannot open|failed to open/i.test(
-                      message,
-                    );
-                  if (isIoOrPermission) {
+                  const isStructuredNonBackup =
+                    /^\[(remote_smb_unsupported|io_error)\]\s/.test(message);
+                  if (isStructuredNonBackup) {
                     void appendAppLog("ERROR", "zip-drop", message);
-                    toast.error(message);
+                    dragDropStateRef.current.toast.error(message);
                     return;
                   }
-                  await handleImportPath(zipPath);
+                  await dragDropStateRef.current.handleImportPath(zipPath);
                 }
               })();
             }
@@ -591,15 +613,7 @@ function AppShell() {
       active = false;
       unlisten?.();
     };
-  }, [
-    handleImportPath,
-    handleToolDrop,
-    view,
-    directFlashMissingTool,
-    flashingBusy,
-    settings,
-    toast,
-  ]);
+  }, []);
 
   return (
     <div className="app-shell">
@@ -916,12 +930,16 @@ function AppShell() {
               size="icon-sm"
               aria-label={t("crashRecovery.dismiss")}
               onClick={() => {
+                const previous = crashMarker;
                 setCrashMarker(null);
                 void dismissCrashMarker().catch((error) => {
+                  const msg = formatErrorMessage(error);
+                  setCrashMarker((current) => current ?? previous);
+                  toastRef.current.error(msg);
                   void appendAppLog(
                     "WARN",
                     "crash-recovery",
-                    `dismiss_failed: ${formatErrorMessage(error)}`,
+                    `dismiss_failed: ${msg}`,
                   );
                 });
               }}

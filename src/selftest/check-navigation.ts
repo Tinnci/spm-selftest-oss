@@ -97,7 +97,10 @@ const SINGLE_CDD_PROP_BY_CODE: Record<string, string> = {
 
 const KNOWN_FIELD_SET = new Set<string>(FIELD_ORDER);
 
-export const NON_NAVIGABLE_CHECK_CODES = new Set<string>(["required_complete"]);
+export const NON_NAVIGABLE_CHECK_CODES = new Set<string>([
+  "required_complete",
+  "historical_evaluation",
+]);
 
 function validGmsField(key: string | undefined): string | undefined {
   if (!key) return undefined;

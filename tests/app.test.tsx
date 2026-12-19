@@ -548,4 +548,35 @@ describe("App shell", () => {
       }),
     ).toBeNull();
   });
+
+  it("restores crash-recovery banner and shows toast when dismissCrashMarker fails", async () => {
+    getCrashMarker.mockResolvedValueOnce({
+      version: "0.1.70",
+      os: "linux",
+      arch: "x86_64",
+      pid: 1234,
+      thread: "main",
+      location: "src/main.rs:99",
+      message: "panic test",
+      timestampUtc: "2026-12-19T10:00:00Z",
+    });
+    dismissCrashMarker.mockRejectedValueOnce(new Error("permission denied"));
+    render(<App />);
+    const user = userEvent.setup();
+    await screen.findByRole("alert", {
+      name: "Previous session ended unexpectedly",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("alert", {
+          name: "Previous session ended unexpectedly",
+        }),
+      ).toBeTruthy();
+      expect(screen.getAllByText("permission denied").length).toBeGreaterThan(
+        0,
+      );
+    });
+  });
 });

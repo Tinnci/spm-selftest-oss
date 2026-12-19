@@ -148,4 +148,47 @@ describe("useCarouselNavigation", () => {
     prevBtn.remove();
     nextBtn.remove();
   });
+
+  it("clears pendingTargetRef when user interrupts a smooth scroll", () => {
+    Object.defineProperty(window, "onscrollend", {
+      value: null,
+      configurable: true,
+    });
+    const { track, setScrollLeft } = makeTrack(3);
+    Object.defineProperty(track, "scrollTo", {
+      value: vi.fn(),
+      configurable: true,
+    });
+    document.body.append(track);
+
+    const hook = renderHook(() => {
+      const nav = useCarouselNavigation({
+        open: true,
+        resetKey: "interrupt",
+        total: 3,
+        getAnnouncement: (index) => `Slide ${index + 1}/3`,
+      });
+      nav.trackRef.current = track;
+      return nav;
+    });
+
+    act(() => {
+      hook.result.current.scrollToSlide(2);
+    });
+    expect(hook.result.current.activeIndex).toBe(2);
+
+    act(() => {
+      track.dispatchEvent(new Event("pointerdown"));
+      setScrollLeft(320);
+      track.dispatchEvent(new Event("scrollend"));
+    });
+    expect(hook.result.current.activeIndex).toBe(1);
+
+    act(() => {
+      hook.result.current.handleStep(-1);
+    });
+    expect(hook.result.current.activeIndex).toBe(0);
+
+    track.remove();
+  });
 });
