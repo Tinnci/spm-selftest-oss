@@ -10,7 +10,10 @@ use super::device_cmd::{
     probe_adb_boot_and_build, run_capture, wait_for_adb_device, wait_for_fastboot_serial,
     wait_for_fastboot_serial_excluding,
 };
-use super::logs::append_flash_log_lines;
+use super::logs::{
+    ActiveLogGuard, active_flash_log_guard, append_flash_log_lines, next_log_seq,
+    normalize_path_key,
+};
 use super::ports::{list_com_ports, matches_engine_port, wait_for_com_port};
 use super::resolve::{
     DYNAMIC_PARTITIONS, FASTBOOT_PARTITIONS, MtkFlashModeDecision, V5OptionIniGuard,
@@ -30,7 +33,26 @@ use super::types::{
 };
 use super::vendor_runner::{run_vendor_streaming, run_vendor_streaming_with_trigger};
 
-pub use super::logs::prune_flash_logs;
+pub use super::logs::{prune_flash_logs, prune_flash_logs_excluding};
+
+fn write_flash_log(log_path: &Path, lines: &[String]) -> bool {
+    match append_flash_log_lines(log_path, lines) {
+        Ok(()) => true,
+        Err(err) => {
+            crate::app_log::log_event(
+                "WARN",
+                "flash",
+                &format!("log_write_failed path={} error={err}", log_path.display()),
+            );
+            false
+        }
+    }
+}
+
+fn has_exact_log_marker(err: &str, log_path: &Path) -> bool {
+    super::history::extract_log_path_from_error(err)
+        .is_some_and(|parsed| normalize_path_key(&parsed) == normalize_path_key(log_path))
+}
 pub use super::staging::{is_prepare_cancelled, request_prepare_cancel, reset_prepare_cancel};
 
 fn emit_event(
@@ -519,7 +541,7 @@ fn execute_mtk_v5_target(
     if let Some(reason) = decision.fallback_reason {
         let msg =
             format!("MTK V5 preflight fallback: Firmware Upgrade -> Download Only ({reason}).");
-        append_flash_log_lines(log_path, std::slice::from_ref(&msg));
+        write_flash_log(log_path, std::slice::from_ref(&msg));
         emit_event(
             on_progress,
             FlashStage::Resolving,
@@ -633,7 +655,7 @@ fn execute_mtk_v6_target(
     if let Some(reason) = decision.fallback_reason {
         let msg =
             format!("MTK V6 preflight fallback: Firmware Upgrade -> Download Only ({reason}).");
-        append_flash_log_lines(log_path, std::slice::from_ref(&msg));
+        write_flash_log(log_path, std::slice::from_ref(&msg));
         emit_event(
             on_progress,
             FlashStage::Resolving,
@@ -929,8 +951,8 @@ fn execute_fastboot_target(
         }
     }
     if !outputs.is_empty() {
-        append_flash_log_lines(log_path, &["--- fastboot output ---".into()]);
-        append_flash_log_lines(log_path, &outputs);
+        write_flash_log(log_path, &["--- fastboot output ---".into()]);
+        write_flash_log(log_path, &outputs);
     }
     Ok((0, true, outputs.join("\n")))
 }
@@ -941,6 +963,7 @@ fn execute_target_with_payload(
     local_root: &Path,
     staging: &StagingDir,
     params: TargetExecutionParams<'_>,
+    batch_guards: Option<&mut Vec<ActiveLogGuard>>,
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),
 ) -> Result<DirectFlashResult, String> {
     let started_at = Instant::now();
@@ -955,8 +978,15 @@ fn execute_target_with_payload(
         .ctx
         .map(|(_, idx, _)| format!("-t{idx}"))
         .unwrap_or_default();
-    let attempt_id = format!("{stamp}-{}{suffix}", std::process::id());
+    let attempt_id = format!("{stamp}-{}-{}{suffix}", std::process::id(), next_log_seq());
     let log_path = log_dir.join(format!("flash-{attempt_id}.log"));
+    let active_guard = active_flash_log_guard(&log_path);
+    let _local_guard = if let Some(guards) = batch_guards {
+        guards.push(active_guard);
+        None
+    } else {
+        Some(active_guard)
+    };
 
     let mut used_port: Option<u16> = params.port;
     let resolved_label = resolved
@@ -976,7 +1006,7 @@ fn execute_target_with_payload(
         ),
     );
 
-    append_flash_log_lines(
+    let header_ok = write_flash_log(
         &log_path,
         &[
             "=== SPM Self-Test Direct Flash Log ===".into(),
@@ -1055,7 +1085,7 @@ fn execute_target_with_payload(
     let (process_exit_code, verified, output) = match run_result {
         Ok(tuple) => tuple,
         Err(err) => {
-            append_flash_log_lines(
+            let footer_ok = write_flash_log(
                 &log_path,
                 &[
                     "\n=== Flash Failed ===".into(),
@@ -1077,11 +1107,14 @@ fn execute_target_with_payload(
                     started_at.elapsed().as_secs_f64()
                 ),
             );
-            prune_flash_logs(cache_root);
-            if err.contains("Log: ") {
+            prune_flash_logs_excluding(cache_root, std::slice::from_ref(&log_path));
+            if has_exact_log_marker(&err, &log_path) {
                 return Err(err);
             }
-            return Err(format!("{err} Log: {}", log_path.display()));
+            if (header_ok || footer_ok) && log_path.is_file() {
+                return Err(format!("{err} Log: {}", log_path.display()));
+            }
+            return Err(err);
         }
     };
 
@@ -1157,7 +1190,7 @@ fn execute_target_with_payload(
         }
     }
 
-    append_flash_log_lines(
+    let footer_ok = write_flash_log(
         &log_path,
         &[
             "\n=== Flash Completed ===".into(),
@@ -1195,7 +1228,8 @@ fn execute_target_with_payload(
             started_at.elapsed().as_secs_f64()
         ),
     );
-    prune_flash_logs(cache_root);
+    prune_flash_logs_excluding(cache_root, std::slice::from_ref(&log_path));
+    let log_available = (header_ok || footer_ok) && log_path.is_file();
 
     emit_event(
         on_progress,
@@ -1213,7 +1247,7 @@ fn execute_target_with_payload(
         process_exit_code,
         write_confirmation,
         adb_reconnect,
-        log_path: Some(log_path),
+        log_path: log_available.then_some(log_path),
         output: final_output,
         resolved_file: resolved_label,
         port: used_port,
@@ -1298,6 +1332,7 @@ pub fn execute_version(
             pac_verified: false,
             ctx: None,
         },
+        None,
         on_progress,
     )
 }
@@ -1333,6 +1368,7 @@ pub fn execute_batch(
     let mut passed = 0_usize;
     let mut failed = 0_usize;
 
+    let mut batch_guards = Vec::with_capacity(total);
     for (idx, target) in options.targets.iter().enumerate() {
         let BatchTargetSpec {
             id,
@@ -1375,6 +1411,7 @@ pub fn execute_batch(
                 pac_verified: engine == FlashEngine::Unisoc,
                 ctx,
             },
+            Some(&mut batch_guards),
             on_progress,
         );
         match res {
@@ -1545,5 +1582,18 @@ mod tests {
         assert_eq!(super::parse_com_port_number("COM9"), Some(9));
         assert_eq!(super::parse_com_port_number("com14"), Some(14));
         assert_eq!(super::parse_com_port_number("COM0"), None);
+    }
+
+    #[test]
+    fn exact_log_marker_ignores_unrelated_vendor_log_substring() {
+        let actual = std::path::Path::new("/tmp/direct-flash-logs/flash-1-2-0.log");
+        assert!(!super::has_exact_log_marker(
+            "Vendor tool failed. Log: bogus/output",
+            actual
+        ));
+        assert!(super::has_exact_log_marker(
+            "Vendor tool failed. Log: /tmp/direct-flash-logs/flash-1-2-0.log",
+            actual
+        ));
     }
 }

@@ -79,6 +79,10 @@
     "allow-app-log-overview",
     "allow-app-log-update-config",
     "allow-app-log-prune-now",
+    "allow-app-log-export-bundle",
+    "allow-app-crash-marker-get",
+    "allow-app-crash-marker-dismiss",
+    "allow-smoke-mark-ready",
     "allow-host-perf-profile"
   ]
 }

@@ -665,7 +665,11 @@ fn write_handoff_marker(root: &Path, marker: &UpdateHandoffMarker) -> Result<(),
     })
 }
 
-fn reconcile_handoff_marker(root: &Path, current_version: &str) -> HandoffOutcome {
+fn reconcile_handoff_marker_with_logger(
+    root: &Path,
+    current_version: &str,
+    mut log: impl FnMut(&str, &str, &str),
+) -> HandoffOutcome {
     let marker_path = root.join("pending-update.json");
     if !marker_path.is_file() {
         return HandoffOutcome::None;
@@ -675,7 +679,7 @@ fn reconcile_handoff_marker(root: &Path, current_version: &str) -> HandoffOutcom
         return HandoffOutcome::Invalid;
     };
     let Ok(marker) = serde_json::from_slice::<UpdateHandoffMarker>(&bytes) else {
-        spm_selftest::app_log::log_event("WARN", "update", "handoff_marker_invalid");
+        log("WARN", "update", "handoff_marker_invalid");
         let _ = fs::remove_file(&marker_path);
         return HandoffOutcome::Invalid;
     };
@@ -688,7 +692,7 @@ fn reconcile_handoff_marker(root: &Path, current_version: &str) -> HandoffOutcom
     };
     let _ = fs::remove_file(&marker_path);
     if completed {
-        spm_selftest::app_log::log_event(
+        log(
             "INFO",
             "update",
             &format!(
@@ -704,7 +708,7 @@ fn reconcile_handoff_marker(root: &Path, current_version: &str) -> HandoffOutcom
         HandoffOutcome::Completed
     } else {
         let staged_exists = Path::new(&marker.installer_path).is_file();
-        spm_selftest::app_log::log_event(
+        log(
             "WARN",
             "update",
             &format!(
@@ -725,7 +729,11 @@ fn reconcile_handoff_marker(root: &Path, current_version: &str) -> HandoffOutcom
 
 pub fn verify_pending_update_handoff() {
     if let Ok(root) = updates_root_dir() {
-        let _ = reconcile_handoff_marker(&root, env!("CARGO_PKG_VERSION"));
+        let _ = reconcile_handoff_marker_with_logger(
+            &root,
+            env!("CARGO_PKG_VERSION"),
+            spm_selftest::app_log::log_event,
+        );
     }
 }
 
@@ -1679,9 +1687,13 @@ mod tests {
     fn reconciles_update_handoff_markers_across_outcomes() {
         let root = std::env::temp_dir().join(format!("spm_handoff_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        let mut logs = Vec::new();
+        let mut capture = |level: &str, scope: &str, message: &str| {
+            logs.push((level.to_owned(), scope.to_owned(), message.to_owned()));
+        };
 
         assert_eq!(
-            reconcile_handoff_marker(&root, "0.1.56"),
+            reconcile_handoff_marker_with_logger(&root, "0.1.56", &mut capture),
             HandoffOutcome::None
         );
 
@@ -1696,7 +1708,7 @@ mod tests {
         };
         write_handoff_marker(&root, &marker).unwrap();
         assert_eq!(
-            reconcile_handoff_marker(&root, "0.1.56"),
+            reconcile_handoff_marker_with_logger(&root, "0.1.56", &mut capture),
             HandoffOutcome::Incomplete
         );
         assert!(!handoff_marker_path(&root).exists());
@@ -1704,7 +1716,7 @@ mod tests {
 
         write_handoff_marker(&root, &marker).unwrap();
         assert_eq!(
-            reconcile_handoff_marker(&root, "0.1.57"),
+            reconcile_handoff_marker_with_logger(&root, "0.1.57", &mut capture),
             HandoffOutcome::Completed
         );
         assert!(!handoff_marker_path(&root).exists());
@@ -1713,10 +1725,14 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(handoff_marker_path(&root), b"{not-json").unwrap();
         assert_eq!(
-            reconcile_handoff_marker(&root, "0.1.57"),
+            reconcile_handoff_marker_with_logger(&root, "0.1.57", &mut capture),
             HandoffOutcome::Invalid
         );
         assert!(!handoff_marker_path(&root).exists());
+        assert_eq!(logs.len(), 3);
+        assert!(logs[0].2.starts_with("handoff_incomplete "));
+        assert!(logs[1].2.starts_with("completed "));
+        assert_eq!(logs[2].2, "handoff_marker_invalid");
 
         let _ = fs::remove_dir_all(&root);
     }

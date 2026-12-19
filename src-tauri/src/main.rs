@@ -6,13 +6,16 @@ mod direct_flash;
 mod firmware_catalog;
 mod firmware_source;
 mod flashing;
+mod single_instance;
 mod tool_path;
 mod vendor_flash;
+mod window_state;
 
 use spm_selftest::app_log;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
+
+static SMOKE_MARKED_READY: AtomicBool = AtomicBool::new(false);
 
 fn smoke_test_enabled() -> bool {
     std::env::var("SPM_SELFTEST_SMOKE_TEST").is_ok_and(|value| value == "1")
@@ -41,38 +44,58 @@ fn install_panic_hook() {
             location,
             payload
         );
-        eprintln!("ERROR [panic] {line}");
-        if let Ok(path) = app_log::app_log_file_path()
-            && app_log::append_log_to(&path, "ERROR", "panic", &line).is_err()
-        {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-                let _ = writeln!(file, "ERROR [panic] {line}");
-                let _ = file.flush();
-            }
-        }
+        eprintln!("ERROR [panic] {}", app_log::sanitize_message(&line));
+        app_log::append_panic_log(&line);
+        app_log::write_crash_marker(&app_log::CrashMarker {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            pid: std::process::id(),
+            thread: thread_name,
+            location,
+            message: payload.to_owned(),
+            timestamp_utc: chrono::Utc::now().to_rfc3339(),
+        });
     }));
 }
 
 #[tauri::command]
-fn app_log_append(
-    app: tauri::AppHandle,
-    level: String,
-    scope: String,
-    message: String,
-) -> Result<(), String> {
+fn app_log_append(level: String, scope: String, message: String) -> Result<(), String> {
+    let valid_level = app_log::validate_log_level(&level)?;
     let path = app_log::app_log_file_path()?;
-    let result = app_log::append_log_to(&path, &level, &scope, &message);
-    if smoke_test_enabled() && scope == "app" && message.starts_with("ui_ready") {
-        let _ = app_log::append_log_to(&path, "INFO", "smoke", "passed");
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            app.exit(0);
-        });
+    match app_log::check_app_log_rate_limit() {
+        app_log::RateDecision::Allow => {
+            app_log::append_log_to(&path, valid_level, &scope, &message)
+        }
+        app_log::RateDecision::AllowWithSuppressed(count) => {
+            let _ = app_log::append_log_to(
+                &path,
+                "WARN",
+                "app_log",
+                &format!("suppressed {count} log entries due to rate limit"),
+            );
+            app_log::append_log_to(&path, valid_level, &scope, &message)
+        }
+        app_log::RateDecision::Suppress => Ok(()),
     }
-    result
+}
+
+#[tauri::command]
+fn smoke_mark_ready(app: tauri::AppHandle) -> Result<(), String> {
+    if !smoke_test_enabled() {
+        return Ok(());
+    }
+    if SMOKE_MARKED_READY.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    if let Ok(path) = app_log::app_log_file_path() {
+        let _ = app_log::append_log_to(&path, "INFO", "smoke", "passed");
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        app.exit(0);
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -80,12 +103,14 @@ fn app_log_path() -> Result<String, String> {
     app_log::ensure_app_log_file()
 }
 
+fn resolved_cache_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let desktop_cache = app.path().app_cache_dir().ok();
+    spm_selftest::flash_core::logs::resolve_flash_cache_root(desktop_cache.as_deref())
+}
+
 #[tauri::command]
 fn app_log_overview(app: tauri::AppHandle) -> Result<app_log::LogOverview, String> {
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
+    let cache_dir = resolved_cache_root(&app)?;
     app_log::log_overview(&cache_dir)
 }
 
@@ -95,22 +120,104 @@ fn app_log_update_config(
     config: app_log::LogConfig,
 ) -> Result<app_log::LogOverview, String> {
     app_log::save_log_config(config)?;
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
-    spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+    let cache_dir = resolved_cache_root(&app)?;
+    let deleted_flash = spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+    let deleted_vendor = spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
+    if deleted_flash > 0 || deleted_vendor > 0 {
+        app_log::log_event(
+            "INFO",
+            "app_log",
+            &format!("config_prune flash={deleted_flash} vendor={deleted_vendor}"),
+        );
+    }
     app_log::log_overview(&cache_dir)
 }
 
 #[tauri::command]
-fn app_log_prune_now(app: tauri::AppHandle) -> Result<app_log::LogOverview, String> {
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
-    spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
-    app_log::log_overview(&cache_dir)
+fn app_log_prune_now(app: tauri::AppHandle) -> Result<app_log::LogPruneResponse, String> {
+    let cache_dir = resolved_cache_root(&app)?;
+    let deleted_count = spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+    let deleted_vendor_count = spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
+    app_log::log_event(
+        "INFO",
+        "app_log",
+        &format!("manual_prune flash={deleted_count} vendor={deleted_vendor_count}"),
+    );
+    let overview = app_log::log_overview(&cache_dir)?;
+    Ok(app_log::LogPruneResponse {
+        overview,
+        deleted_count,
+        deleted_vendor_count,
+    })
+}
+
+#[tauri::command]
+async fn app_log_export_bundle(
+    app: tauri::AppHandle,
+    locale: Option<String>,
+    out_path: Option<String>,
+) -> Result<Option<app_log::DiagnosticBundleResult>, String> {
+    let target_path = if let Some(raw) = out_path
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+    {
+        std::path::PathBuf::from(raw)
+    } else {
+        let zh = locale.as_deref() != Some("en");
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+        let title = if zh {
+            "导出诊断日志包 (ZIP)"
+        } else {
+            "Export diagnostic bundle (ZIP)"
+        };
+        let Some(picked) = spm_selftest::dialog_util::save_file(&app, |dialog| {
+            dialog
+                .set_title(title)
+                .add_filter("ZIP", &["zip"])
+                .set_file_name(format!("spm-selftest-diagnostics-{stamp}.zip"))
+        })
+        .await
+        else {
+            return Ok(None);
+        };
+        picked
+    };
+    let desktop_cache = app.path().app_cache_dir().ok();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = spm_selftest::self_test::data_dir().map_err(|err| {
+            err.message
+                .unwrap_or_else(|| format!("Storage error: {}", err.code))
+        })?;
+        let cache_dir =
+            spm_selftest::flash_core::logs::resolve_flash_cache_root(desktop_cache.as_deref())?;
+        app_log::export_diagnostic_bundle_to(
+            &data_dir,
+            &cache_dir,
+            &target_path,
+            env!("CARGO_PKG_VERSION"),
+        )
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    app_log::log_event(
+        "INFO",
+        "app_log",
+        &format!(
+            "diagnostic_bundle_exported bytes={} files={} crash_marker={}",
+            result.size_bytes, result.included_files, result.has_crash_marker
+        ),
+    );
+    Ok(Some(result))
+}
+
+#[tauri::command]
+fn app_crash_marker_get() -> Result<Option<app_log::CrashMarker>, String> {
+    Ok(app_log::read_crash_marker())
+}
+
+#[tauri::command]
+fn app_crash_marker_dismiss() -> Result<(), String> {
+    app_log::dismiss_crash_marker()
 }
 
 #[cfg(windows)]
@@ -346,7 +453,7 @@ fn is_webview_busy_error_message(message: &str) -> bool {
 }
 
 fn cleanup_stale_webview_fallback_dirs(base_dir: &std::path::Path) {
-    let Ok(entries) = fs::read_dir(base_dir) else {
+    let Ok(entries) = std::fs::read_dir(base_dir) else {
         return;
     };
     let current_name = format!("EBWebView-recovery-{}", std::process::id());
@@ -366,7 +473,7 @@ fn cleanup_stale_webview_fallback_dirs(base_dir: &std::path::Path) {
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age > cutoff);
         if stale {
-            let _ = fs::remove_dir_all(entry.path());
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
@@ -386,6 +493,11 @@ fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
     };
 
     if !is_webview_busy_error_message(&last_err.to_string()) {
+        app_log::log_event(
+            "ERROR",
+            "app",
+            &format!("window_build_failed error={last_err}"),
+        );
         return Err(last_err);
     }
 
@@ -412,6 +524,11 @@ fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
             }
             Err(err) => {
                 if !is_webview_busy_error_message(&err.to_string()) {
+                    app_log::log_event(
+                        "ERROR",
+                        "app",
+                        &format!("window_build_retry_failed attempt={} error={err}", idx + 1),
+                    );
                     return Err(err);
                 }
                 last_err = err;
@@ -461,8 +578,32 @@ fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
 }
 
 fn main() {
+    app_log::cache_app_log_path();
     install_panic_hook();
     desktop_update::ensure_tls_provider();
+    let mut single_instance_guard = if smoke_test_enabled() {
+        None
+    } else {
+        match single_instance::SingleInstanceGuard::try_acquire_default() {
+            Ok(Some(guard)) => Some(guard),
+            Ok(None) => {
+                let holder = spm_selftest::self_test::storage::data_file_path("app.instance.lock")
+                    .ok()
+                    .and_then(|path| single_instance::SingleInstanceGuard::read_holder_pid(&path));
+                app_log::log_event(
+                    "WARN",
+                    "app",
+                    &format!("instance_already_running holder_pid={holder:?}"),
+                );
+                eprintln!("SPM Self-Test is already running.");
+                return;
+            }
+            Err(err) => {
+                app_log::log_event("WARN", "app", &format!("instance_lock_failed error={err}"));
+                None
+            }
+        }
+    };
     attach_process_job_object();
     app_log::log_event(
         "INFO",
@@ -474,6 +615,16 @@ fn main() {
             std::process::id()
         ),
     );
+    if let Some(marker) = app_log::read_crash_marker() {
+        app_log::log_event(
+            "WARN",
+            "app",
+            &format!(
+                "previous_crash_detected version={} timestamp={} location={}",
+                marker.version, marker.timestamp_utc, marker.location
+            ),
+        );
+    }
     log_job_memory("startup");
     desktop_update::verify_pending_update_handoff();
     desktop_update::cleanup_stale_portable_binary();
@@ -487,6 +638,9 @@ fn main() {
             tauri_plugin_spm_selftest::Builder::new()
                 .adb_resolver(spm_selftest::device_probe::resolve_adb)
                 .adb_watcher(false)
+                .on_warn(|scope, msg| {
+                    app_log::log_event("WARN", scope, msg);
+                })
                 .on_op(|event| {
                     if event.elapsed_ms < 250 && event.error_code.is_none() {
                         return;
@@ -514,12 +668,20 @@ fn main() {
     } else {
         builder
     };
+    let window_tracker = window_state::WindowStateTracker::default();
+    let window_tracker_setup = window_tracker.clone();
     builder
-        .setup(|app| {
+        .setup(move |app| {
             create_main_window_resilient(app)?;
-            if let Ok(cache_dir) = app.path().app_cache_dir() {
+            if !smoke_test_enabled()
+                && let Some(window) = app.get_webview_window("main")
+            {
+                window_tracker_setup.restore_and_attach(&window);
+            }
+            if let Ok(cache_dir) = resolved_cache_root(app.handle()) {
                 std::thread::spawn(move || {
                     spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+                    spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
                 });
             }
             device_watcher::start(app.handle().clone());
@@ -588,12 +750,20 @@ fn main() {
             app_log_overview,
             app_log_update_config,
             app_log_prune_now,
+            app_log_export_bundle,
+            app_crash_marker_get,
+            app_crash_marker_dismiss,
+            smoke_mark_ready,
             spm_selftest::host_perf::host_perf_profile,
         ])
         .build(context)
         .expect("SPM self-test runtime")
-        .run(|_app, event| {
+        .run(move |_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                window_tracker.flush();
+                if let Some(guard) = single_instance_guard.as_mut() {
+                    guard.release();
+                }
                 log_job_memory("shutdown");
             }
         });

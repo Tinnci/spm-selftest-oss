@@ -299,19 +299,30 @@ impl EncodingArg {
     }
 }
 
+static LAST_EXIT_CODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(EXIT_OK);
+
+fn exit_with(code: u8) -> ExitCode {
+    LAST_EXIT_CODE.store(code, std::sync::atomic::Ordering::Relaxed);
+    ExitCode::from(code)
+}
+
+fn cli_perf_error_tag(code: u8) -> Option<String> {
+    (code != EXIT_OK).then(|| format!("exit_{code}"))
+}
+
 fn fail(error: SelfTestError, code: u8) -> ExitCode {
     eprintln!(
         "{}",
         serde_json::to_string_pretty(&error).unwrap_or_else(|_| error.code.clone())
     );
-    ExitCode::from(code)
+    exit_with(code)
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> ExitCode {
     match serde_json::to_string_pretty(value) {
         Ok(json) => {
             println!("{json}");
-            ExitCode::from(EXIT_OK)
+            exit_with(EXIT_OK)
         }
         Err(error) => fail(
             SelfTestError::with_message("export_failed", error.to_string()),
@@ -424,13 +435,10 @@ fn run() -> ExitCode {
     };
     let perf_op = command_perf_op(&cli.command);
     let perf_started = std::time::Instant::now();
+    LAST_EXIT_CODE.store(EXIT_OK, std::sync::atomic::Ordering::Relaxed);
     let code = run_command(cli.command, &runtime);
-    let err_tag = if code == ExitCode::from(EXIT_OK) {
-        None
-    } else {
-        Some("nonzero_exit")
-    };
-    emit_cli_perf(perf_op, perf_started, err_tag);
+    let err_tag = cli_perf_error_tag(LAST_EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed));
+    emit_cli_perf(perf_op, perf_started, err_tag.as_deref());
     code
 }
 
@@ -445,7 +453,7 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
             };
             if json {
                 println!("{}", serde_json::to_string_pretty(&env).unwrap_or_default());
-                ExitCode::from(code)
+                exit_with(code)
             } else {
                 println!(
                     "adb: {}",
@@ -468,7 +476,7 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                         );
                     }
                 }
-                ExitCode::from(code)
+                exit_with(code)
             }
         }
         Commands::Capabilities { json } => {
@@ -552,9 +560,9 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                         }
                     }
                     if blocked {
-                        ExitCode::from(EXIT_BLOCKED)
+                        exit_with(EXIT_BLOCKED)
                     } else {
-                        ExitCode::from(EXIT_OK)
+                        exit_with(EXIT_OK)
                     }
                 }
                 Err(error) => fail(error, EXIT_CAPTURE),
@@ -675,7 +683,7 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                     println!("  [{}] {}  {}", item.state, item.group, item.id);
                 }
             }
-            ExitCode::from(if plan.ready { EXIT_OK } else { EXIT_BLOCKED })
+            exit_with(if plan.ready { EXIT_OK } else { EXIT_BLOCKED })
         }
         Commands::Export {
             id,
@@ -875,7 +883,7 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                     }
                 }
             }
-            ExitCode::from(if blocked { EXIT_BLOCKED } else { EXIT_OK })
+            exit_with(if blocked { EXIT_BLOCKED } else { EXIT_OK })
         }
         Commands::ImportCts {
             path,
@@ -1049,7 +1057,12 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                     );
                 }
             }
-            let cache_root = std::env::temp_dir().join("spm-selftest-cli-flash");
+            let cache_root = match spm_selftest::flash_core::logs::resolve_flash_cache_root(None) {
+                Ok(path) => path,
+                Err(error) => {
+                    return fail(SelfTestError::with_message("io_failed", error), EXIT_ENV);
+                }
+            };
             let input_path = path.clone();
             let resolved_file = resolved
                 .selected_file
@@ -1322,6 +1335,15 @@ mod tests {
     #[test]
     fn obsolete_patch_duration_is_rejected() {
         assert!(Cli::try_parse_from(["cli", "capture", "--patch-valid-days", "365"]).is_err());
+    }
+
+    #[test]
+    fn cli_perf_error_tag_preserves_exit_code() {
+        assert_eq!(cli_perf_error_tag(EXIT_OK), None);
+        assert_eq!(cli_perf_error_tag(EXIT_ENV).as_deref(), Some("exit_2"));
+        assert_eq!(cli_perf_error_tag(EXIT_CAPTURE).as_deref(), Some("exit_3"));
+        assert_eq!(cli_perf_error_tag(EXIT_BLOCKED).as_deref(), Some("exit_4"));
+        assert_eq!(cli_perf_error_tag(EXIT_USAGE).as_deref(), Some("exit_5"));
     }
 
     #[test]

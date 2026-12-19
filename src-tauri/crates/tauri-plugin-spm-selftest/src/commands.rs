@@ -25,8 +25,25 @@ fn perf_timing_enabled() -> bool {
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
+fn emit_warn(state: &PluginState, scope: &'static str, message: &str) {
+    if let Some(hook) = &state.on_warn {
+        hook(scope, message);
+    } else if cfg!(debug_assertions) {
+        eprintln!("WARN [{scope}] {message}");
+    }
+}
+
+fn emit_warn_hook(hook: Option<&crate::WarnHook>, scope: &'static str, message: &str) {
+    if let Some(hook) = hook {
+        hook(scope, message);
+    } else if cfg!(debug_assertions) {
+        eprintln!("WARN [{scope}] {message}");
+    }
+}
+
 fn emit_perf<R: Runtime>(
     app: Option<&AppHandle<R>>,
+    warn: Option<&crate::WarnHook>,
     op: &'static str,
     started: Instant,
     error_code: Option<&str>,
@@ -47,7 +64,11 @@ fn emit_perf<R: Runtime>(
     if let Some(app) = app
         && let Err(err) = app.emit("self-test:perf", &payload)
     {
-        eprintln!("self-test:perf emit failed: {err}");
+        emit_warn_hook(
+            warn,
+            "plugin",
+            &format!("self-test:perf emit failed: {err}"),
+        );
     }
 }
 
@@ -60,7 +81,14 @@ fn emit_op<R: Runtime>(
     error_code: Option<&str>,
     meta: serde_json::Value,
 ) {
-    emit_perf(Some(app), perf_op, started, error_code, &meta);
+    emit_perf(
+        Some(app),
+        state.on_warn.as_ref(),
+        perf_op,
+        started,
+        error_code,
+        &meta,
+    );
     if let Some(hook) = &state.on_op {
         hook(OpEvent {
             op: hook_op,
@@ -92,17 +120,45 @@ pub async fn self_test_env<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn self_test_adb_restart(adb_path: Option<String>) -> SelfTestEnv {
-    self_test::self_test_adb_restart(adb_path).await
+pub async fn self_test_adb_restart<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+    adb_path: Option<String>,
+) -> Result<SelfTestEnv, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_adb_restart(adb_path).await;
+    emit_op(
+        &app,
+        &state,
+        "self_test_adb_restart",
+        "self_test_adb_restart",
+        started,
+        result.error.as_deref(),
+        serde_json::json!({}),
+    );
+    Ok(result)
 }
 
 #[tauri::command]
-pub async fn self_test_wait_device(
+pub async fn self_test_wait_device<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
     adb_path: Option<String>,
     serial: String,
     timeout_secs: Option<u64>,
 ) -> Result<SelfTestEnv, SelfTestError> {
-    self_test::self_test_wait_device(adb_path, serial, timeout_secs).await
+    let started = Instant::now();
+    let result = self_test::self_test_wait_device(adb_path, serial, timeout_secs).await;
+    emit_op(
+        &app,
+        &state,
+        "self_test_wait_device",
+        "self_test_wait_device",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -151,20 +207,46 @@ pub async fn self_test_run<R: Runtime>(
 }
 
 #[tauri::command]
-pub async fn self_test_launcher_layout(
+pub async fn self_test_launcher_layout<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
     adb_path: Option<String>,
     serial: String,
 ) -> Result<LauncherLayout, SelfTestError> {
-    self_test::self_test_launcher_layout(adb_path, serial).await
+    let started = Instant::now();
+    let result = self_test::self_test_launcher_layout(adb_path, serial).await;
+    emit_op(
+        &app,
+        &state,
+        "self_test_launcher_layout",
+        "self_test_launcher_layout",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
-pub async fn self_test_overlay_lookup(
+pub async fn self_test_overlay_lookup<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
     serial: String,
     package: String,
     resource: String,
 ) -> Result<String, String> {
-    self_test::self_test_overlay_lookup(serial, package, resource).await
+    let started = Instant::now();
+    let result = self_test::self_test_overlay_lookup(serial, package, resource).await;
+    emit_op(
+        &app,
+        &state,
+        "self_test_overlay_lookup",
+        "self_test_overlay_lookup",
+        started,
+        result.as_ref().err().map(|_| "overlay_lookup_failed"),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
@@ -210,6 +292,7 @@ pub fn self_test_get<R: Runtime>(
 #[tauri::command]
 pub fn self_test_update_meta<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, PluginState>,
     id: String,
     note: String,
     name: String,
@@ -238,12 +321,14 @@ pub fn self_test_update_meta<R: Runtime>(
         baseline_id,
         evaluation_mode,
     );
-    emit_perf(
-        Some(&app),
+    emit_op(
+        &app,
+        &state,
+        "self_test_update_meta",
         "self_test_update_meta",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({}),
+        serde_json::json!({}),
     );
     result
 }
@@ -251,17 +336,20 @@ pub fn self_test_update_meta<R: Runtime>(
 #[tauri::command]
 pub fn self_test_rename<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, PluginState>,
     id: String,
     name: String,
 ) -> Result<SelfTestRecord, SelfTestError> {
     let started = Instant::now();
     let result = self_test::self_test_rename(id, name);
-    emit_perf(
-        Some(&app),
+    emit_op(
+        &app,
+        &state,
+        "self_test_rename",
         "self_test_rename",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({}),
+        serde_json::json!({}),
     );
     result
 }
@@ -353,50 +441,85 @@ pub fn self_test_recheck_outdated<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn self_test_set_baseline_lock(
+pub fn self_test_set_baseline_lock<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
     id: String,
     locked: bool,
 ) -> Result<SelfTestRecord, SelfTestError> {
-    self_test::self_test_set_baseline_lock(id, locked)
+    let started = Instant::now();
+    let result = self_test::self_test_set_baseline_lock(id, locked);
+    emit_op(
+        &app,
+        &state,
+        "self_test_set_baseline_lock",
+        "self_test_set_baseline_lock",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({ "locked": locked }),
+    );
+    result
 }
 
 #[tauri::command]
-pub fn self_test_set_compliance_baseline(
+pub fn self_test_set_compliance_baseline<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
     id: String,
     baseline_id: Option<String>,
 ) -> Result<SelfTestRecord, SelfTestError> {
-    self_test::self_test_set_compliance_baseline(id, baseline_id)
+    let started = Instant::now();
+    let result = self_test::self_test_set_compliance_baseline(id, baseline_id);
+    emit_op(
+        &app,
+        &state,
+        "self_test_set_compliance_baseline",
+        "self_test_set_compliance_baseline",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
 pub fn self_test_set_mada_lock_scope<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, PluginState>,
     id: String,
     scope: String,
     apply_to_model: bool,
 ) -> Result<SelfTestRecord, SelfTestError> {
     let started = Instant::now();
     let result = self_test::self_test_set_mada_lock_scope(id, scope, apply_to_model);
-    emit_perf(
-        Some(&app),
+    emit_op(
+        &app,
+        &state,
+        "self_test_set_mada_lock_scope",
         "self_test_set_mada_lock_scope",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({ "applyToModel": apply_to_model }),
+        serde_json::json!({ "applyToModel": apply_to_model }),
     );
     result
 }
 
 #[tauri::command]
-pub fn self_test_delete<R: Runtime>(app: AppHandle<R>, id: String) -> Result<(), SelfTestError> {
+pub fn self_test_delete<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+    id: String,
+) -> Result<(), SelfTestError> {
     let started = Instant::now();
     let result = self_test::self_test_delete(id);
-    emit_perf(
-        Some(&app),
+    emit_op(
+        &app,
+        &state,
+        "self_test_delete",
         "self_test_delete",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({}),
+        serde_json::json!({}),
     );
     result
 }
@@ -423,24 +546,41 @@ pub fn self_test_diff<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn self_test_storage() -> Result<String, SelfTestError> {
-    self_test::self_test_storage()
+pub fn self_test_storage<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+) -> Result<String, SelfTestError> {
+    let started = Instant::now();
+    let result = self_test::self_test_storage();
+    emit_op(
+        &app,
+        &state,
+        "self_test_storage",
+        "self_test_storage",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
 pub fn self_test_review_plan<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, PluginState>,
     id: String,
     baseline_id: Option<String>,
 ) -> Result<review::ReviewPlan, SelfTestError> {
     let started = Instant::now();
     let result = self_test::self_test_review_plan(id, baseline_id);
-    emit_perf(
-        Some(&app),
+    emit_op(
+        &app,
+        &state,
+        "self_test_review_plan",
         "self_test_review_plan",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({}),
+        serde_json::json!({}),
     );
     result
 }
@@ -448,17 +588,20 @@ pub fn self_test_review_plan<R: Runtime>(
 #[tauri::command]
 pub fn self_test_review_status<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, PluginState>,
     ids: Vec<String>,
 ) -> Result<Vec<review::ReviewStatusSummary>, SelfTestError> {
     let started = Instant::now();
     let count = ids.len();
     let result = self_test::self_test_review_status(ids);
-    emit_perf(
-        Some(&app),
+    emit_op(
+        &app,
+        &state,
+        "self_test_review_status",
         "self_test_review_status",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({ "count": count }),
+        serde_json::json!({ "count": count }),
     );
     result
 }
@@ -499,8 +642,10 @@ pub fn self_test_review_save<R: Runtime>(
 #[tauri::command]
 pub async fn self_test_backup_export<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, PluginState>,
     locale: Option<String>,
 ) -> Result<Option<BackupArchiveSummary>, SelfTestError> {
+    let started = Instant::now();
     let zh = locale.as_deref() != Some("en");
     let today = chrono::Utc::now().format("%Y%m%d").to_string();
     let title = if zh {
@@ -518,30 +663,59 @@ pub async fn self_test_backup_export<R: Runtime>(
     else {
         return Ok(None);
     };
-    let root = self_test::data_dir()?;
-    tokio::task::spawn_blocking(move || self_test::export_backup_zip(&root, &path).map(Some))
-        .await
-        .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
+    let result = tokio::task::spawn_blocking(move || {
+        let root = self_test::data_dir()?;
+        self_test::export_backup_zip(&root, &path).map(Some)
+    })
+    .await
+    .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))
+    .and_then(|res| res);
+    emit_op(
+        &app,
+        &state,
+        "self_test_backup_export",
+        "self_test_backup_export",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
 pub async fn self_test_backup_import<R: Runtime>(
     app: AppHandle<R>,
+    state: State<'_, PluginState>,
     locale: Option<String>,
     overwrite: Option<bool>,
     path: Option<String>,
 ) -> Result<Option<BackupArchiveSummary>, SelfTestError> {
+    let started = Instant::now();
     let path = if let Some(raw) = path.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
         let candidate = PathBuf::from(&raw);
         let is_zip = candidate
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-        if !is_zip || !candidate.is_file() {
-            return Err(SelfTestError::with_message(
+        let check_candidate = candidate.clone();
+        let exists = tokio::task::spawn_blocking(move || check_candidate.is_file())
+            .await
+            .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?;
+        if !is_zip || !exists {
+            let err = SelfTestError::with_message(
                 "io_failed",
                 "Expected an existing .zip backup archive",
-            ));
+            );
+            emit_op(
+                &app,
+                &state,
+                "self_test_backup_import",
+                "self_test_backup_import",
+                started,
+                Some(err.code.as_str()),
+                serde_json::json!({}),
+            );
+            return Err(err);
         }
         candidate
     } else {
@@ -560,13 +734,24 @@ pub async fn self_test_backup_import<R: Runtime>(
         };
         picked
     };
-    let root = self_test::data_dir()?;
     let overwrite = overwrite.unwrap_or(false);
-    tokio::task::spawn_blocking(move || {
+    let result = tokio::task::spawn_blocking(move || {
+        let root = self_test::data_dir()?;
         self_test::import_backup_zip(&root, &path, overwrite).map(Some)
     })
     .await
-    .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))?
+    .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))
+    .and_then(|res| res);
+    emit_op(
+        &app,
+        &state,
+        "self_test_backup_import",
+        "self_test_backup_import",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({ "overwrite": overwrite }),
+    );
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -669,18 +854,22 @@ async fn export_file_inner<R: Runtime>(
     let zh = locale.as_deref() != Some("en");
 
     if format == "csv" {
-        let summaries = if let Some(filter_ids) = ids.filter(|list| !list.is_empty()) {
-            let wanted: std::collections::HashSet<String> = filter_ids.into_iter().collect();
-            self_test::read_index()?
-                .into_iter()
-                .filter(|item| wanted.contains(&item.id))
-                .collect()
-        } else if id == "__all__" {
-            self_test::read_index()?
-        } else {
-            let rec = self_test::self_test_get(id)?;
-            vec![self_test::summary_of(&rec)]
-        };
+        let summaries = tokio::task::spawn_blocking(move || {
+            if let Some(filter_ids) = ids.filter(|list| !list.is_empty()) {
+                let wanted: std::collections::HashSet<String> = filter_ids.into_iter().collect();
+                Ok(self_test::read_index()?
+                    .into_iter()
+                    .filter(|item| wanted.contains(&item.id))
+                    .collect::<Vec<_>>())
+            } else if id == "__all__" {
+                self_test::read_index()
+            } else {
+                let rec = self_test::self_test_get(id)?;
+                Ok(vec![self_test::summary_of(&rec)])
+            }
+        })
+        .await
+        .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))??;
         let title = if zh {
             "导出设备自测台账 (CSV)"
         } else {
@@ -696,11 +885,18 @@ async fn export_file_inner<R: Runtime>(
         else {
             return Ok(None);
         };
-        self_test::write_utf8_bom(&path, &self_test::render_csv_ledger(&summaries))?;
+        let out_path = path.clone();
+        tokio::task::spawn_blocking(move || {
+            self_test::write_utf8_bom(&out_path, &self_test::render_csv_ledger(&summaries))
+        })
+        .await
+        .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))??;
         return Ok(Some(path.display().to_string()));
     }
 
-    let rec = self_test::self_test_get(id)?;
+    let rec = tokio::task::spawn_blocking(move || self_test::self_test_get(id))
+        .await
+        .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))??;
     let base_name = format!(
         "self-test-{}-{}",
         rec.fields
@@ -722,7 +918,12 @@ async fn export_file_inner<R: Runtime>(
         else {
             return Ok(None);
         };
-        self_test::write_txt4_bundle(&dir, &rec, encoding.as_deref().unwrap_or("bom"))?;
+        let out_dir = dir.clone();
+        tokio::task::spawn_blocking(move || {
+            self_test::write_txt4_bundle(&out_dir, &rec, encoding.as_deref().unwrap_or("bom"))
+        })
+        .await
+        .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))??;
         return Ok(Some(dir.display().to_string()));
     }
 
@@ -769,17 +970,23 @@ async fn export_file_inner<R: Runtime>(
     else {
         return Ok(None);
     };
-    if ext == "xlsx" {
-        self_test::write_xlsx_report(&path, &rec, zh, &xlsx_options)?;
-    } else {
-        let content = if ext == "json" {
-            serde_json::to_string_pretty(&rec).map_err(|_| SelfTestError::new("export_failed"))?
+    let out_path = path.clone();
+    tokio::task::spawn_blocking(move || {
+        if ext == "xlsx" {
+            self_test::write_xlsx_report(&out_path, &rec, zh, &xlsx_options)
         } else {
-            self_test::render_markdown_report(&rec, zh)
-        };
-        self_test::write_atomic(&path, content.as_bytes())
-            .map_err(|_| SelfTestError::new("export_failed"))?;
-    }
+            let content = if ext == "json" {
+                serde_json::to_string_pretty(&rec)
+                    .map_err(|_| SelfTestError::new("export_failed"))?
+            } else {
+                self_test::render_markdown_report(&rec, zh)
+            };
+            self_test::write_atomic(&out_path, content.as_bytes())
+                .map_err(|_| SelfTestError::new("export_failed"))
+        }
+    })
+    .await
+    .map_err(|e| SelfTestError::with_message("io_failed", e.to_string()))??;
     Ok(Some(path.display().to_string()))
 }
 
@@ -828,28 +1035,74 @@ fn save_release_directory(
 }
 
 #[tauri::command]
-pub fn self_test_release_directory() -> Option<String> {
-    read_release_directory(&self_test::data_dir().ok()?)
+pub fn self_test_release_directory<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+) -> Option<String> {
+    let started = Instant::now();
+    let result = self_test::data_dir()
+        .ok()
+        .and_then(|root| read_release_directory(&root));
+    emit_op(
+        &app,
+        &state,
+        "self_test_release_directory",
+        "self_test_release_directory",
+        started,
+        None,
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
-pub async fn self_test_validate_release_source(path: String) -> Result<(), SelfTestError> {
-    tokio::task::spawn_blocking(move || {
+pub async fn self_test_validate_release_source<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
+    path: String,
+) -> Result<(), SelfTestError> {
+    let started = Instant::now();
+    let result = tokio::task::spawn_blocking(move || {
         self_test::validate_release_source(std::path::Path::new(&path)).map(|_| ())
     })
     .await
-    .map_err(|_| SelfTestError::new("io_failed"))?
+    .map_err(|_| SelfTestError::new("io_failed"))
+    .and_then(|res| res);
+    emit_op(
+        &app,
+        &state,
+        "self_test_validate_release_source",
+        "self_test_validate_release_source",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
-pub async fn self_test_set_release_directory(
+pub async fn self_test_set_release_directory<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, PluginState>,
     path: Option<String>,
 ) -> Result<Option<String>, SelfTestError> {
-    tokio::task::spawn_blocking(move || {
+    let started = Instant::now();
+    let result = tokio::task::spawn_blocking(move || {
         save_release_directory(&self_test::data_dir()?, path.as_deref())
     })
     .await
-    .map_err(|_| SelfTestError::new("io_failed"))?
+    .map_err(|_| SelfTestError::new("io_failed"))
+    .and_then(|res| res);
+    emit_op(
+        &app,
+        &state,
+        "self_test_set_release_directory",
+        "self_test_set_release_directory",
+        started,
+        result.as_ref().err().map(|err| err.code.as_str()),
+        serde_json::json!({}),
+    );
+    result
 }
 
 #[tauri::command]
@@ -858,7 +1111,10 @@ pub async fn self_test_pick_release<R: Runtime>(
     directory: bool,
 ) -> Option<String> {
     let configure = |dialog: tauri_plugin_dialog::FileDialogBuilder<R>| {
-        if let Some(folder) = self_test_release_directory() {
+        if let Some(folder) = self_test::data_dir()
+            .ok()
+            .and_then(|root| read_release_directory(&root))
+        {
             dialog.set_directory(folder)
         } else {
             dialog
@@ -880,7 +1136,11 @@ pub fn self_test_cancel_preflight(state: State<'_, PluginState>) {
     let slot = match state.preflight.lock() {
         Ok(slot) => slot,
         Err(err) => {
-            eprintln!("self_test_cancel_preflight: recovering poisoned preflight mutex");
+            emit_warn(
+                &state,
+                "plugin",
+                "self_test_cancel_preflight: recovering poisoned preflight mutex",
+            );
             err.into_inner()
         }
     };
@@ -903,7 +1163,11 @@ pub async fn self_test_prescan_release<R: Runtime>(
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = state.prescan.lock().unwrap_or_else(|err| {
-            eprintln!("self_test_prescan_release: recovering poisoned prescan mutex");
+            emit_warn(
+                &state,
+                "plugin",
+                "self_test_prescan_release: recovering poisoned prescan mutex",
+            );
             err.into_inner()
         });
         if let Some(prev) = slot.replace(cancel.clone()) {
@@ -926,19 +1190,25 @@ pub async fn self_test_prescan_release<R: Runtime>(
     };
     {
         let mut slot = state.prescan.lock().unwrap_or_else(|err| {
-            eprintln!("self_test_prescan_release: recovering poisoned prescan mutex");
+            emit_warn(
+                &state,
+                "plugin",
+                "self_test_prescan_release: recovering poisoned prescan mutex",
+            );
             err.into_inner()
         });
         if slot.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &cancel)) {
             *slot = None;
         }
     }
-    emit_perf(
-        Some(&app),
+    emit_op(
+        &app,
+        &state,
+        "self_test_prescan_release",
         "self_test_prescan_release",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({}),
+        serde_json::json!({}),
     );
     result
 }
@@ -956,7 +1226,11 @@ pub async fn self_test_preflight<R: Runtime>(
     let cancel = Arc::new(tokio::sync::Notify::new());
     {
         let mut slot = state.preflight.lock().unwrap_or_else(|err| {
-            eprintln!("self_test_preflight: recovering poisoned preflight mutex");
+            emit_warn(
+                &state,
+                "plugin",
+                "self_test_preflight: recovering poisoned preflight mutex",
+            );
             err.into_inner()
         });
         if slot.is_some() {
@@ -971,6 +1245,8 @@ pub async fn self_test_preflight<R: Runtime>(
     }
     let started = Instant::now();
     let emit_handle = app.clone();
+    let warn_hook = state.on_warn.clone();
+    let progress_warn = warn_hook.clone();
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
     let worker = tokio::task::spawn_blocking(move || {
@@ -998,14 +1274,22 @@ pub async fn self_test_preflight<R: Runtime>(
                             detail: None,
                         },
                     ) {
-                        eprintln!("self-test:collect-progress emit failed: {err}");
+                        emit_warn_hook(
+                            warn_hook.as_ref(),
+                            "plugin",
+                            &format!("self-test:collect-progress emit failed: {err}"),
+                        );
                     }
                 }
                 Ok(())
             },
             move |event| {
                 if let Err(err) = emit_app.emit("self-test:preflight-progress", &event) {
-                    eprintln!("self-test:preflight-progress emit failed: {err}");
+                    emit_warn_hook(
+                        progress_warn.as_ref(),
+                        "plugin",
+                        &format!("self-test:preflight-progress emit failed: {err}"),
+                    );
                 }
             },
         )
@@ -1021,7 +1305,11 @@ pub async fn self_test_preflight<R: Runtime>(
     cancelled.store(true, Ordering::Relaxed);
     {
         let mut slot = state.preflight.lock().unwrap_or_else(|err| {
-            eprintln!("self_test_preflight: recovering poisoned preflight mutex");
+            emit_warn(
+                &state,
+                "plugin",
+                "self_test_preflight: recovering poisoned preflight mutex",
+            );
             err.into_inner()
         });
         *slot = None;
@@ -1036,12 +1324,14 @@ pub async fn self_test_preflight<R: Runtime>(
         .and_then(|res| res),
         Err(err) => Err(err),
     };
-    emit_perf(
-        Some(&emit_handle),
+    emit_op(
+        &emit_handle,
+        &state,
+        "self_test_preflight",
         "self_test_preflight",
         started,
         final_result.as_ref().err().map(|err| err.code.as_str()),
-        &serde_json::json!({}),
+        serde_json::json!({}),
     );
     final_result
 }

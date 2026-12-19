@@ -132,18 +132,56 @@ pub fn load_history_from(path: &Path) -> Result<Vec<FlashHistoryEntry>, String> 
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
+fn append_history_to_inner(
+    path: &Path,
+    entry: FlashHistoryEntry,
+) -> Result<(Vec<FlashHistoryEntry>, Option<String>), String> {
+    let mut warning = None;
+    let mut list = match load_history_from(path) {
+        Ok(items) => items,
+        Err(err) => {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let backup_name = format!(
+                "{}.corrupt-{stamp}-{}",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                super::logs::next_log_seq()
+            );
+            let backup_path = path.with_file_name(backup_name);
+            fs::rename(path, &backup_path).map_err(|rename_err| {
+                format!(
+                    "Failed to read flash history ({err}) and failed to back up {}: {rename_err}",
+                    backup_path.display()
+                )
+            })?;
+            warning = Some(format!(
+                "backed up unreadable history to {} after error: {err}",
+                backup_path.display()
+            ));
+            Vec::new()
+        }
+    };
+    list.insert(0, entry);
+    list.truncate(MAX_HISTORY_ENTRIES);
+    crate::self_test::storage::save_json_atomic(path, &list)?;
+    Ok((list, warning))
+}
+
 pub fn append_history_to(
     path: &Path,
     entry: FlashHistoryEntry,
 ) -> Result<Vec<FlashHistoryEntry>, String> {
-    let mut list = load_history_from(path).unwrap_or_default();
-    list.insert(0, entry);
-    list.truncate(MAX_HISTORY_ENTRIES);
-    crate::self_test::storage::save_json_atomic(path, &list)?;
+    let (list, warning) = append_history_to_inner(path, entry)?;
+    if let Some(msg) = warning {
+        crate::app_log::log_event("WARN", "flash-history", &msg);
+    }
     Ok(list)
 }
 
 pub fn enrich_failures(entries: &mut [FlashHistoryEntry], log_dir: &Path) {
+    let expected_parent = super::logs::normalize_path_key(log_dir);
     for entry in entries
         .iter_mut()
         .filter(|entry| entry.status == "failed")
@@ -157,7 +195,9 @@ pub fn enrich_failures(entries: &mut [FlashHistoryEntry], log_dir: &Path) {
             continue;
         };
         let Some(path) = entry.log_path.as_ref().filter(|path| {
-            path.parent() == Some(log_dir) && path.extension().is_some_and(|s| s == "log")
+            path.parent()
+                .is_some_and(|parent| super::logs::normalize_path_key(parent) == expected_parent)
+                && path.extension().is_some_and(|s| s == "log")
         }) else {
             continue;
         };
@@ -283,5 +323,42 @@ mod tests {
             Err("Timed out. Log: C:\\logs\\flash-12345-99.log"),
         );
         assert_eq!(correlated.id, "12345-99");
+    }
+
+    #[test]
+    fn append_history_backs_up_corrupt_file_instead_of_silently_discarding() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-history-corrupt-{}-{}",
+            std::process::id(),
+            crate::flash_core::logs::next_log_seq()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let history_path = dir.join("flash-history.json");
+        std::fs::write(&history_path, b"{not-valid-json").unwrap();
+
+        let entry = build_history_entry(
+            "D:\\fw",
+            "demo.pac",
+            FlashEngine::Unisoc,
+            "COM5",
+            None,
+            Some(5),
+            Err("Failed. Log: C:\\logs\\flash-1.log"),
+        );
+        let (saved, warning) = super::append_history_to_inner(&history_path, entry).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert!(warning.is_some());
+
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            std::fs::read(backups[0].path()).unwrap(),
+            b"{not-valid-json"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

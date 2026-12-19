@@ -121,7 +121,8 @@ pub async fn flash_pick_path(app: AppHandle, kind: String) -> Result<Option<Stri
 
 #[tauri::command]
 pub async fn flash_history_list(app: AppHandle) -> Result<Vec<FlashHistoryEntry>, String> {
-    let dir = app.path().app_cache_dir().ok();
+    let dir =
+        flash_core::logs::resolve_flash_cache_root(app.path().app_cache_dir().ok().as_deref()).ok();
     tauri::async_runtime::spawn_blocking(move || {
         let mut entries = flash_core::history::load_history()?;
         if let Some(dir) = dir {
@@ -371,10 +372,8 @@ async fn resolve_flash_command_context(
     candidate: Option<&str>,
 ) -> Result<FlashCommandContext, String> {
     let desktop = app.path().desktop_dir().ok();
-    let cache_root = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?;
+    let cache_root =
+        flash_core::logs::resolve_flash_cache_root(app.path().app_cache_dir().ok().as_deref())?;
     let path_for_resolve = path.to_owned();
     let candidate_for_resolve = candidate.map(str::to_owned);
     let desktop_for_resolve = desktop.clone();
@@ -567,7 +566,9 @@ pub async fn flash_execute_version(
                 Err(err.as_str()),
             ),
         };
-        let _ = flash_core::history::append_history(entry);
+        if let Err(err) = flash_core::history::append_history(entry) {
+            spm_selftest::app_log::log_event("WARN", "flash-history", &err);
+        }
         outcome
     })
     .await
@@ -712,8 +713,11 @@ pub async fn flash_execute_batch(
                 ),
                 _ => continue,
             };
-            let _ = flash_core::history::append_history(entry);
+            if let Err(err) = flash_core::history::append_history(entry) {
+                spm_selftest::app_log::log_event("WARN", "flash-history", &err);
+            }
         }
+        flash_core::logs::prune_flash_logs(&cache_root);
         Ok::<DirectFlashBatchResult, String>(result)
     })
     .await

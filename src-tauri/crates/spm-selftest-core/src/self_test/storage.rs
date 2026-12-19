@@ -53,6 +53,13 @@ pub fn storage_config() -> StorageConfig {
         .unwrap_or_default()
 }
 
+pub fn try_storage_config() -> Option<StorageConfig> {
+    storage_config_slot()
+        .try_read()
+        .ok()
+        .map(|guard| guard.clone())
+}
+
 pub fn platform_base() -> Option<PathBuf> {
     let non_empty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
     if let Some(v) = non_empty("LOCALAPPDATA") {
@@ -374,17 +381,48 @@ pub fn data_file_path(filename: &str) -> Result<PathBuf, String> {
     Ok(dir.join(filename))
 }
 
+fn backup_corrupt_json_file(path: &Path) -> Option<PathBuf> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let name = path.file_name()?.to_string_lossy();
+    let stamp = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let backup = path.with_file_name(format!("{name}.corrupt-{stamp}-{seq}"));
+    std::fs::rename(path, &backup).ok().map(|()| backup)
+}
+
+pub fn load_json_or_backup_default<T>(path: &Path) -> (T, Option<PathBuf>)
+where
+    T: serde::de::DeserializeOwned + Default,
+{
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return (T::default(), None);
+    };
+    if !meta.is_file() {
+        return (T::default(), None);
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return (T::default(), None);
+    };
+    if bytes.is_empty() {
+        return (T::default(), None);
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => (value, None),
+        Err(_) => (T::default(), backup_corrupt_json_file(path)),
+    }
+}
+
 pub fn load_json_or_default<T>(path: &Path) -> T
 where
     T: serde::de::DeserializeOwned + Default,
 {
-    let Ok(bytes) = std::fs::read(path) else {
-        return T::default();
-    };
-    if bytes.is_empty() {
-        return T::default();
-    }
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    load_json_or_backup_default(path).0
 }
 
 pub fn save_json_atomic<T>(path: &Path, value: &T) -> Result<(), String>

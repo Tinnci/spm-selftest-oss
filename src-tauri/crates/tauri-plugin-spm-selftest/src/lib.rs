@@ -20,18 +20,21 @@ pub struct OpEvent {
 }
 
 pub type OpHook = Arc<dyn Fn(OpEvent) + Send + Sync>;
+pub type WarnHook = Arc<dyn Fn(&'static str, &str) + Send + Sync>;
 
 #[derive(Default)]
 pub struct PluginState {
     pub(crate) preflight: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub(crate) prescan: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     pub on_op: Option<OpHook>,
+    pub on_warn: Option<WarnHook>,
 }
 
 pub struct Builder {
     storage: StorageConfig,
     adb_resolver: Option<AdbResolverFn>,
     on_op: Option<OpHook>,
+    on_warn: Option<WarnHook>,
     adb_watcher: bool,
 }
 
@@ -41,6 +44,7 @@ impl Default for Builder {
             storage: StorageConfig::default(),
             adb_resolver: None,
             on_op: None,
+            on_warn: None,
             adb_watcher: true,
         }
     }
@@ -82,6 +86,14 @@ impl Builder {
         self
     }
 
+    pub fn on_warn<F>(mut self, hook: F) -> Self
+    where
+        F: Fn(&'static str, &str) + Send + Sync + 'static,
+    {
+        self.on_warn = Some(Arc::new(hook));
+        self
+    }
+
     pub fn adb_watcher(mut self, enabled: bool) -> Self {
         self.adb_watcher = enabled;
         self
@@ -91,6 +103,7 @@ impl Builder {
         let storage = self.storage;
         let adb_resolver = self.adb_resolver;
         let on_op = self.on_op;
+        let on_warn = self.on_warn;
         let adb_watcher = self.adb_watcher;
 
         PluginBuilder::new("spm-selftest")
@@ -140,6 +153,7 @@ impl Builder {
                 }
                 app.manage(PluginState {
                     on_op,
+                    on_warn,
                     preflight: Default::default(),
                     prescan: Default::default(),
                 });

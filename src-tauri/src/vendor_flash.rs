@@ -111,6 +111,41 @@ fn package_root(path: &Path, source: Option<&Path>) -> Result<PathBuf, String> {
         .ok_or("The package has no parent folder.".into())
 }
 
+struct RuntimeDirGuard(PathBuf);
+
+impl Drop for RuntimeDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if meta.is_file() {
+            fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_dir_with_fallback(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_dir_recursive(src, dst)?;
+            let _ = fs::remove_dir_all(src);
+            Ok(())
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct VendorResult {
     verified: bool,
@@ -256,9 +291,19 @@ pub async fn vendor_flash_run(
                 .await?;
                 firmware = firmware_source::rebase(&firmware, &root, &staged)
                     .ok_or("Could not locate the staged scatter file.")?;
-                scatter_files(&firmware, &staged)?;
+                let fw_check = firmware.clone();
+                tauri::async_runtime::spawn_blocking(move || scatter_files(&fw_check, &staged))
+                    .await
+                    .map_err(|error| error.to_string())??;
             }
-            let (chip, storage) = scatter_info(&firmware)?;
+            let fw_meta = firmware.clone();
+            let (chip, storage, scatter_text) = tauri::async_runtime::spawn_blocking(move || {
+                let (chip, storage) = scatter_info(&fw_meta)?;
+                let text = small_text_file(&fw_meta)?;
+                Ok::<_, String>((chip, storage, text))
+            })
+            .await
+            .map_err(|error| error.to_string())??;
             let da = firmware_source::stage_file_with_progress(
                 &app,
                 &mut staging,
@@ -282,7 +327,6 @@ pub async fn vendor_flash_run(
                 ),
                 None => None,
             };
-            let scatter_text = small_text_file(&firmware)?;
             let storage_note = spm_selftest::flash_core::resolve::summarize_v5_scatter_storage(
                 &scatter_text,
                 chinese,
@@ -300,7 +344,10 @@ pub async fn vendor_flash_run(
             )
         }
         Vendor::MtkV6 => {
-            let config = small_text_file(&firmware)?;
+            let fw_cfg = firmware.clone();
+            let config = tauri::async_runtime::spawn_blocking(move || small_text_file(&fw_cfg))
+                .await
+                .map_err(|error| error.to_string())??;
             let root = if firmware_source::needs_staging(&firmware, source.as_deref()) {
                 Some(package_root(&firmware, source.as_deref())?)
             } else {
@@ -393,16 +440,28 @@ pub async fn vendor_flash_run(
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?
         .as_millis();
-    let session = app
-        .path()
-        .app_cache_dir()
-        .map_err(|error| error.to_string())?
-        .join("vendor-flash")
-        .join(format!("{stamp}-{}", std::process::id()));
-    fs::create_dir_all(&session).map_err(|error| error.to_string())?;
-    let args = if let Some(xml) = operation {
-        let config = session.join("console.xml");
-        fs::write(&config, xml).map_err(|error| error.to_string())?;
+    let cache_root = spm_selftest::flash_core::logs::resolve_flash_cache_root(
+        app.path().app_cache_dir().ok().as_deref(),
+    )?;
+    let session = cache_root.join("vendor-flash").join(format!(
+        "{stamp}-{}-{}",
+        std::process::id(),
+        spm_selftest::flash_core::logs::next_log_seq()
+    ));
+    let session_init = session.clone();
+    let config_path = tauri::async_runtime::spawn_blocking(move || {
+        fs::create_dir_all(&session_init).map_err(|error| error.to_string())?;
+        if let Some(xml) = operation {
+            let config = session_init.join("console.xml");
+            fs::write(&config, xml).map_err(|error| error.to_string())?;
+            Ok::<_, String>(Some(config))
+        } else {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let args = if let Some(config) = config_path {
         vec!["-i".into(), config.into_os_string()]
     } else {
         let mut args = vec![
@@ -421,8 +480,10 @@ pub async fn vendor_flash_run(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
         let _staging = staging;
-        if matches!(vendor, Vendor::Unisoc) {
+        let _active_session = spm_selftest::flash_core::logs::active_vendor_session_guard(&session);
+        let outcome = if matches!(vendor, Vendor::Unisoc) {
             let runtime = session.join("research-tool");
+            let _runtime_guard = RuntimeDirGuard(runtime.clone());
             let result = stage_research_tool(&exe, &runtime, reset).and_then(|staged| {
                 run_vendor(
                     &staged,
@@ -433,11 +494,18 @@ pub async fn vendor_flash_run(
                 )
             });
             let tool_log = runtime.join("Log");
-            if tool_log.is_dir() {
-                fs::rename(tool_log, session.join("research-log"))
-                    .map_err(|error| error.to_string())?;
+            if tool_log.is_dir()
+                && let Err(err) = move_dir_with_fallback(&tool_log, &session.join("research-log"))
+            {
+                spm_selftest::app_log::log_event(
+                    "WARN",
+                    "vendor-flash",
+                    &format!(
+                        "research_log_move_failed session={} error={err}",
+                        session.display()
+                    ),
+                );
             }
-            let _ = fs::remove_dir_all(runtime);
             result
         } else {
             let _v5_option_guard = if matches!(vendor, Vendor::MtkV5) {
@@ -448,7 +516,9 @@ pub async fn vendor_flash_run(
                 None
             };
             run_vendor(&exe, &args, vendor, session.join("console.log"), progress)
-        }
+        };
+        spm_selftest::flash_core::logs::prune_vendor_logs(&cache_root);
+        outcome
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -634,5 +704,25 @@ mod tests {
         let result = run("printf 'Download Result = Passed;'").unwrap();
         assert!(result.verified);
         fs::remove_file(log).unwrap();
+    }
+
+    #[test]
+    fn runtime_guard_removes_dir_and_move_dir_fallback_copies_content() {
+        let base = std::env::temp_dir().join(format!(
+            "spm-vendor-guard-{}-{}",
+            std::process::id(),
+            spm_selftest::flash_core::logs::next_log_seq()
+        ));
+        let runtime = base.join("runtime");
+        let dst = base.join("research-log");
+        fs::create_dir_all(runtime.join("Log")).unwrap();
+        fs::write(runtime.join("Log").join("session.txt"), b"ok").unwrap();
+        {
+            let _guard = RuntimeDirGuard(runtime.clone());
+            move_dir_with_fallback(&runtime.join("Log"), &dst).unwrap();
+        }
+        assert!(!runtime.exists());
+        assert_eq!(fs::read(dst.join("session.txt")).unwrap(), b"ok");
+        fs::remove_dir_all(&base).unwrap();
     }
 }

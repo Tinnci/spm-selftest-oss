@@ -437,12 +437,18 @@ mod tracer {
         start_us: f64,
     }
 
+    struct TraceState {
+        next_tid: u64,
+        thread_ids: std::collections::HashMap<std::thread::ThreadId, u64>,
+        names: BTreeMap<u64, &'static str>,
+        open: BTreeMap<(u64, u64), OpenSpan>,
+    }
+
     pub struct MiniTraceSubscriber {
         origin: Instant,
         next_id: AtomicU64,
-        open: Mutex<BTreeMap<u64, OpenSpan>>,
+        state: Mutex<TraceState>,
         events: Arc<Mutex<Vec<TraceEvent>>>,
-        names: Mutex<BTreeMap<u64, &'static str>>,
     }
 
     impl MiniTraceSubscriber {
@@ -452,13 +458,28 @@ mod tracer {
                 Self {
                     origin: Instant::now(),
                     next_id: AtomicU64::new(1),
-                    open: Mutex::new(BTreeMap::new()),
+                    state: Mutex::new(TraceState {
+                        next_tid: 1,
+                        thread_ids: std::collections::HashMap::new(),
+                        names: BTreeMap::new(),
+                        open: BTreeMap::new(),
+                    }),
                     events: events.clone(),
-                    names: Mutex::new(BTreeMap::new()),
                 },
                 events,
             )
         }
+    }
+
+    fn thread_num(state: &mut TraceState) -> u64 {
+        let key = std::thread::current().id();
+        if let Some(&tid) = state.thread_ids.get(&key) {
+            return tid;
+        }
+        let tid = state.next_tid;
+        state.next_tid += 1;
+        state.thread_ids.insert(key, tid);
+        tid
     }
 
     impl Subscriber for MiniTraceSubscriber {
@@ -468,8 +489,8 @@ mod tracer {
 
         fn new_span(&self, attrs: &Attributes<'_>) -> Id {
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            if let Ok(mut names) = self.names.lock() {
-                names.insert(id, attrs.metadata().name());
+            if let Ok(mut state) = self.state.lock() {
+                state.names.insert(id, attrs.metadata().name());
             }
             Id::from_u64(id)
         }
@@ -479,26 +500,30 @@ mod tracer {
         fn event(&self, _event: &Event<'_>) {}
 
         fn enter(&self, span: &Id) {
-            let name = self
-                .names
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&span.into_u64()).copied())
-                .unwrap_or("unknown");
             let start_us = self.origin.elapsed().as_secs_f64() * 1_000_000.0;
-            if let Ok(mut open) = self.open.lock() {
-                open.insert(span.into_u64(), OpenSpan { name, start_us });
+            if let Ok(mut state) = self.state.lock() {
+                let tid = thread_num(&mut state);
+                let name = state
+                    .names
+                    .get(&span.into_u64())
+                    .copied()
+                    .unwrap_or("unknown");
+                state
+                    .open
+                    .insert((tid, span.into_u64()), OpenSpan { name, start_us });
             }
         }
 
         fn exit(&self, span: &Id) {
             let end_us = self.origin.elapsed().as_secs_f64() * 1_000_000.0;
-            let open = self
-                .open
-                .lock()
-                .ok()
-                .and_then(|mut m| m.remove(&span.into_u64()));
-            if let Some(open) = open
+            let closed = self.state.lock().ok().and_then(|mut state| {
+                let tid = thread_num(&mut state);
+                state
+                    .open
+                    .remove(&(tid, span.into_u64()))
+                    .map(|open| (tid, open))
+            });
+            if let Some((tid, open)) = closed
                 && let Ok(mut events) = self.events.lock()
             {
                 events.push(TraceEvent {
@@ -508,9 +533,16 @@ mod tracer {
                     ts: open.start_us,
                     dur: (end_us - open.start_us).max(0.0),
                     pid: std::process::id(),
-                    tid: 1,
+                    tid,
                 });
             }
+        }
+
+        fn try_close(&self, span: Id) -> bool {
+            if let Ok(mut state) = self.state.lock() {
+                state.names.remove(&span.into_u64());
+            }
+            true
         }
     }
 
