@@ -131,12 +131,34 @@ describe("PreflightChecklist", () => {
     expect(screen.getByText("已找到 5 项 · 缺少 1 项")).toBeTruthy();
     expect(screen.getByText("DEMO-A1-user.pac")).toBeTruthy();
     expect(screen.getByText("发现 2 个候选文件")).toBeTruthy();
-    expect(screen.getByText("未找到")).toBeTruthy();
+    expect(screen.getByText("仅找到 vendor_boot.img")).toBeTruthy();
 
     fireEvent.click(
       screen.getByRole("radio", { name: /DEMO-A1-V12-target_files\.zip/ }),
     );
     expect(onSelectTarget).toHaveBeenCalledWith("DEMO-A1-V12-target_files.zip");
+  });
+
+  it("shows not found when vendor_boot_debug and vendor_boot.img are both absent", () => {
+    render(
+      <PreflightChecklist
+        hasPath
+        prescan={{ ...basePrescan, has_vendor_boot: false }}
+        prescanning={false}
+        prescanError=""
+        onRetryPrescan={() => {}}
+        collecting={false}
+        deliverableProgress={{}}
+        preflightPercent={null}
+        elapsedSeconds={0}
+        targets={[]}
+        targetFile=""
+        onSelectTarget={() => {}}
+        firstTargetRef={createRef()}
+      />,
+    );
+    expect(screen.getByText("未找到")).toBeTruthy();
+    expect(screen.queryByText("仅找到 vendor_boot.img")).toBeNull();
   });
 
   it("updates deliverable statuses in place during full validation", () => {

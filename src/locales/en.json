@@ -299,6 +299,7 @@
   "selftest.pf.checklist.multipleCandidates": "{{count}} candidates found",
   "selftest.pf.checklist.selectRequired": "Choose one",
   "selftest.pf.checklist.notFound": "Not found",
+  "selftest.pf.checklist.vendorBootOnly": "Only vendor_boot.img found",
   "selftest.pf.checklist.required": "Required",
   "selftest.pf.checklist.byPlatform": "By platform",
   "selftest.pf.checklist.optional": "Optional",

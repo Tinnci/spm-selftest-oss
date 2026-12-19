@@ -319,6 +319,14 @@ function AppShell() {
     [language, toast],
   );
 
+  const handleImportBackup = useCallback(() => {
+    void handleImportPath();
+  }, [handleImportPath]);
+
+  const handleOpenDirectFlash = useCallback(() => {
+    setView("flash");
+  }, []);
+
   const handleToolDrop = useCallback(
     async (droppedPath: string): Promise<boolean> => {
       try {
@@ -796,8 +804,8 @@ function AppShell() {
             onPreferencesChange={updatePreferences}
             shortcutsOpen={shortcutsOpen}
             onShortcutsOpenChange={setShortcutsOpen}
-            onImportBackup={() => void handleImportPath()}
-            onOpenDirectFlash={desktop() ? () => setView("flash") : undefined}
+            onImportBackup={handleImportBackup}
+            onOpenDirectFlash={desktop() ? handleOpenDirectFlash : undefined}
             flashingBusy={flashingBusy}
             captureRequest={pendingCapture}
             refreshKey={recordsRevision}

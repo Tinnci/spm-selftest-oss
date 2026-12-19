@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   CheckCircle2,
@@ -40,6 +48,7 @@ import {
   useHasContextMenuProvider,
   type ContextAction,
 } from "./components/context-menu";
+import { PerfProfiler } from "@/perf/PerfProfiler";
 import { SelfTestWorkspace } from "./components/self-test/workspace";
 import { PreflightPanel } from "./components/self-test/preflight-panel";
 import { CollectionDialog } from "./components/self-test/collection-dialog";
@@ -176,7 +185,7 @@ export interface SelfTestPageProps {
   extraRecordContextActions?: (record: SelfTestSummary) => ContextAction[];
 }
 
-export function SelfTestPage({
+export const SelfTestPage = memo(function SelfTestPage({
   active = true,
   perfTier = "normal",
   onActivity,
@@ -1718,6 +1727,177 @@ export function SelfTestPage({
     onExportExcel: (id) => handleExport(id, "xlsx"),
   });
 
+  const sidebarActionsRef = useRef({
+    setRecordQuery,
+    setTypeFilter,
+    setResultFilter,
+    setReviewFilter,
+    setModelFilter,
+    setRecordSort,
+    setSelectedIds,
+    setCompareId,
+    showDiff: () => {},
+    toggleSelectAll,
+    toggleSelected,
+    handleSelectRecord: (_id: string) => {},
+    refreshList: (_id?: string) => {},
+    clearFilters: () => {},
+    compareSelected: () => {},
+    recordContextActions: (_record: SelfTestSummary): ContextAction[] => [],
+    handleExport: (_id: string, _format: SelfTestExportFormat) => {},
+    onTogglePin: (_id: string) => {},
+    onToggleDensity: () => {},
+    onExportSelected: (_ids: string[]) => {},
+    onBulkDelete: (_ids: string[]) => {},
+    onPreviewOutdatedRules: () => {},
+    onImportCts: () => {},
+  });
+  sidebarActionsRef.current = {
+    setRecordQuery,
+    setTypeFilter,
+    setResultFilter,
+    setReviewFilter,
+    setModelFilter,
+    setRecordSort,
+    setSelectedIds,
+    setCompareId,
+    showDiff: () => selectDetailTab("diff"),
+    toggleSelectAll,
+    toggleSelected,
+    handleSelectRecord: (id) => void handleSelectRecord(id),
+    refreshList: (id) => void refreshList(id),
+    clearFilters: handleClearFilters,
+    compareSelected: () => void compareSelected(),
+    recordContextActions,
+    handleExport: (id, format) => void handleExport(id, format),
+    onTogglePin: togglePin,
+    onToggleDensity: toggleDensity,
+    onExportSelected: (ids) => void handleExport("__all__", "csv", "bom", ids),
+    onBulkDelete: requestBulkDelete,
+    onPreviewOutdatedRules: () => void handleOpenRulesPreview(),
+    onImportCts: () => {
+      void client
+        .importCtsDeviceInfo(locale())
+        .then((record) => {
+          if (!record) return;
+          toast.success(
+            t("settings.ctsImported", {
+              name: record.name,
+              props: Object.keys(record.cdd_props ?? {}).length,
+            }),
+            { timeout: 5000 },
+          );
+          void refreshList(record.id);
+        })
+        .catch((error) => {
+          toast.error(
+            t("settings.backupFailed", {
+              message: errorText(error),
+            }),
+          );
+        });
+    },
+  };
+  const onSidebarSetQuery = useCallback(
+    (value: string) => sidebarActionsRef.current.setRecordQuery(value),
+    [],
+  );
+  const onSidebarSetType = useCallback(
+    (value: string) => sidebarActionsRef.current.setTypeFilter(value),
+    [],
+  );
+  const onSidebarSetResult = useCallback(
+    (value: string) => sidebarActionsRef.current.setResultFilter(value),
+    [],
+  );
+  const onSidebarSetReview = useCallback(
+    (value: string) => sidebarActionsRef.current.setReviewFilter(value),
+    [],
+  );
+  const onSidebarSetModel = useCallback(
+    (value: string) => sidebarActionsRef.current.setModelFilter(value),
+    [],
+  );
+  const onSidebarSetSort = useCallback(
+    (value: Parameters<typeof setRecordSort>[0]) =>
+      sidebarActionsRef.current.setRecordSort(value),
+    [],
+  );
+  const onSidebarSetSelectedIds = useCallback(
+    (value: string[]) => sidebarActionsRef.current.setSelectedIds(value),
+    [],
+  );
+  const onSidebarSetCompareId = useCallback(
+    (value: string) => sidebarActionsRef.current.setCompareId(value),
+    [],
+  );
+  const onSidebarShowDiff = useCallback(
+    () => sidebarActionsRef.current.showDiff(),
+    [],
+  );
+  const onSidebarToggleSelectAll = useCallback(
+    () => sidebarActionsRef.current.toggleSelectAll(),
+    [],
+  );
+  const onSidebarToggleSelected = useCallback(
+    (id: string, shiftKey?: boolean) =>
+      sidebarActionsRef.current.toggleSelected(id, shiftKey),
+    [],
+  );
+  const onSidebarSelectRecord = useCallback(
+    (id: string) => sidebarActionsRef.current.handleSelectRecord(id),
+    [],
+  );
+  const onSidebarRefreshList = useCallback(
+    (id?: string) => sidebarActionsRef.current.refreshList(id),
+    [],
+  );
+  const onSidebarClearFilters = useCallback(
+    () => sidebarActionsRef.current.clearFilters(),
+    [],
+  );
+  const onSidebarCompareSelected = useCallback(
+    () => sidebarActionsRef.current.compareSelected(),
+    [],
+  );
+  const onSidebarContextActions = useCallback(
+    (record: SelfTestSummary) =>
+      sidebarActionsRef.current.recordContextActions(record),
+    [],
+  );
+  const onSidebarExport = useCallback(
+    (id: string, format: SelfTestExportFormat) =>
+      sidebarActionsRef.current.handleExport(id, format),
+    [],
+  );
+  const onSidebarTogglePin = useCallback(
+    (id: string) => sidebarActionsRef.current.onTogglePin(id),
+    [],
+  );
+  const onSidebarToggleDensity = useCallback(
+    () => sidebarActionsRef.current.onToggleDensity(),
+    [],
+  );
+  const onSidebarExportSelected = useCallback(
+    (ids: string[]) => sidebarActionsRef.current.onExportSelected(ids),
+    [],
+  );
+  const onSidebarBulkDelete = useCallback(
+    (ids: string[]) => sidebarActionsRef.current.onBulkDelete(ids),
+    [],
+  );
+  const onSidebarPreviewOutdated = useCallback(
+    () => sidebarActionsRef.current.onPreviewOutdatedRules(),
+    [],
+  );
+  const onSidebarImportCts = useCallback(
+    () => sidebarActionsRef.current.onImportCts(),
+    [],
+  );
+  const extraBulkActions = useMemo(
+    () => renderBulkActions?.({ selectedIds, records }),
+    [renderBulkActions, selectedIds, records],
+  );
   const sidebar = (
     <RecordSidebar
       recordTags={recordTags}
@@ -1727,7 +1907,7 @@ export function SelfTestPage({
       loadingRecords={loadingRecords}
       selectedId={selectedId}
       compareId={compareId}
-      detail={detail}
+      detailId={detail?.id ?? null}
       selectedIds={selectedIds}
       recordQuery={recordQuery}
       typeFilter={typeFilter}
@@ -1737,63 +1917,36 @@ export function SelfTestPage({
       availableModels={availableModels}
       recordSort={recordSort}
       searchRef={searchRef}
-      setRecordQuery={setRecordQuery}
-      setTypeFilter={setTypeFilter}
-      setResultFilter={setResultFilter}
-      setReviewFilter={setReviewFilter}
-      setModelFilter={setModelFilter}
-      setRecordSort={setRecordSort}
-      setSelectedIds={setSelectedIds}
-      setCompareId={setCompareId}
-      showDiff={() => selectDetailTab("diff")}
-      toggleSelectAll={toggleSelectAll}
-      toggleSelected={toggleSelected}
-      handleSelectRecord={(id) => void handleSelectRecord(id)}
-      refreshList={(id) => void refreshList(id)}
-      clearFilters={handleClearFilters}
-      compareSelected={() => void compareSelected()}
-      recordContextActions={recordContextActions}
-      handleExport={(id, format) => void handleExport(id, format)}
+      setRecordQuery={onSidebarSetQuery}
+      setTypeFilter={onSidebarSetType}
+      setResultFilter={onSidebarSetResult}
+      setReviewFilter={onSidebarSetReview}
+      setModelFilter={onSidebarSetModel}
+      setRecordSort={onSidebarSetSort}
+      setSelectedIds={onSidebarSetSelectedIds}
+      setCompareId={onSidebarSetCompareId}
+      showDiff={onSidebarShowDiff}
+      toggleSelectAll={onSidebarToggleSelectAll}
+      toggleSelected={onSidebarToggleSelected}
+      handleSelectRecord={onSidebarSelectRecord}
+      refreshList={onSidebarRefreshList}
+      clearFilters={onSidebarClearFilters}
+      compareSelected={onSidebarCompareSelected}
+      recordContextActions={onSidebarContextActions}
+      handleExport={onSidebarExport}
       pinnedIds={pinnedIds}
       baseOsReferencedIds={baseOsReferencedIds}
       capturedId={capturedId}
       sidebarDensity={sidebarDensity}
-      onTogglePin={togglePin}
-      onToggleDensity={toggleDensity}
-      onExportSelected={(ids) =>
-        void handleExport("__all__", "csv", "bom", ids)
-      }
-      onBulkDelete={requestBulkDelete}
+      onTogglePin={onSidebarTogglePin}
+      onToggleDensity={onSidebarToggleDensity}
+      onExportSelected={onSidebarExportSelected}
+      onBulkDelete={onSidebarBulkDelete}
       outdatedActiveCount={outdatedActiveCount}
-      onPreviewOutdatedRules={() => void handleOpenRulesPreview()}
+      onPreviewOutdatedRules={onSidebarPreviewOutdated}
       onImportBackup={onImportBackup}
-      onImportCts={
-        isDesktop()
-          ? () => {
-              void client
-                .importCtsDeviceInfo(locale())
-                .then((record) => {
-                  if (!record) return;
-                  toast.success(
-                    t("settings.ctsImported", {
-                      name: record.name,
-                      props: Object.keys(record.cdd_props ?? {}).length,
-                    }),
-                    { timeout: 5000 },
-                  );
-                  void refreshList(record.id);
-                })
-                .catch((error) => {
-                  toast.error(
-                    t("settings.backupFailed", {
-                      message: errorText(error),
-                    }),
-                  );
-                });
-            }
-          : undefined
-      }
-      extraBulkActions={renderBulkActions?.({ selectedIds, records })}
+      onImportCts={isDesktop() ? onSidebarImportCts : undefined}
+      extraBulkActions={extraBulkActions}
     />
   );
   const recordDetail = (
@@ -2213,65 +2366,68 @@ export function SelfTestPage({
           ) : null}
 
           {detailTab === "diff" ? (
-            <DiffPanel
-              detail={detail}
-              baselineRecord={baselineRecord}
-              compareId={compareId}
-              setCompareId={setCompareId}
-              compareCandidates={compareCandidates}
-              diff={diff}
-              diffLoading={diffLoading}
-              diffTotal={diffTotal}
-              diffCounts={diffCounts}
-              diffScope={diffScope}
-              setDiffScope={setDiffScope}
-              diffFilter={diffFilter}
-              setDiffFilter={setDiffFilter}
-              changedOnly={diffChangedOnly}
-              onToggleChangedOnly={toggleChangedOnly}
-              shownFieldChanges={shownFieldChanges}
-              shownDrmAdded={shownDrmAdded}
-              shownDrmRemoved={shownDrmRemoved}
-              shownPkgsAdded={shownPkgsAdded}
-              shownPkgsRemoved={shownPkgsRemoved}
-              shownFeatsAdded={shownFeatsAdded}
-              shownFeatsRemoved={shownFeatsRemoved}
-              shownPkgsSame={shownPkgsSame}
-              shownFeatsSame={shownFeatsSame}
-              handleSwapDiff={() => void handleSwapDiff()}
-              handleCopyDiffMarkdown={handleCopyDiffMarkdown}
-              jumpTarget={diffJumpTarget}
-              onClearJumpTarget={() => setDiffJumpTarget(null)}
-              onReturnToChecks={returnToChecks}
-              onImportCtsBaseline={
-                isDesktop()
-                  ? () => {
-                      void client
-                        .importCtsDeviceInfo(locale())
-                        .then((record) => {
-                          if (!record) return;
-                          toast.success(
-                            t("settings.ctsImported", {
-                              name: record.name,
-                              props: Object.keys(record.cdd_props ?? {}).length,
-                            }),
-                            { timeout: 5000 },
-                          );
-                          void refreshList(detail.id).then(() => {
-                            setCompareId(record.id);
+            <PerfProfiler id="DiffPanel">
+              <DiffPanel
+                detail={detail}
+                baselineRecord={baselineRecord}
+                compareId={compareId}
+                setCompareId={setCompareId}
+                compareCandidates={compareCandidates}
+                diff={diff}
+                diffLoading={diffLoading}
+                diffTotal={diffTotal}
+                diffCounts={diffCounts}
+                diffScope={diffScope}
+                setDiffScope={setDiffScope}
+                diffFilter={diffFilter}
+                setDiffFilter={setDiffFilter}
+                changedOnly={diffChangedOnly}
+                onToggleChangedOnly={toggleChangedOnly}
+                shownFieldChanges={shownFieldChanges}
+                shownDrmAdded={shownDrmAdded}
+                shownDrmRemoved={shownDrmRemoved}
+                shownPkgsAdded={shownPkgsAdded}
+                shownPkgsRemoved={shownPkgsRemoved}
+                shownFeatsAdded={shownFeatsAdded}
+                shownFeatsRemoved={shownFeatsRemoved}
+                shownPkgsSame={shownPkgsSame}
+                shownFeatsSame={shownFeatsSame}
+                handleSwapDiff={() => void handleSwapDiff()}
+                handleCopyDiffMarkdown={handleCopyDiffMarkdown}
+                jumpTarget={diffJumpTarget}
+                onClearJumpTarget={() => setDiffJumpTarget(null)}
+                onReturnToChecks={returnToChecks}
+                onImportCtsBaseline={
+                  isDesktop()
+                    ? () => {
+                        void client
+                          .importCtsDeviceInfo(locale())
+                          .then((record) => {
+                            if (!record) return;
+                            toast.success(
+                              t("settings.ctsImported", {
+                                name: record.name,
+                                props: Object.keys(record.cdd_props ?? {})
+                                  .length,
+                              }),
+                              { timeout: 5000 },
+                            );
+                            void refreshList(detail.id).then(() => {
+                              setCompareId(record.id);
+                            });
+                          })
+                          .catch((error) => {
+                            toast.error(
+                              t("settings.backupFailed", {
+                                message: errorText(error),
+                              }),
+                            );
                           });
-                        })
-                        .catch((error) => {
-                          toast.error(
-                            t("settings.backupFailed", {
-                              message: errorText(error),
-                            }),
-                          );
-                        });
-                    }
-                  : undefined
-              }
-            />
+                      }
+                    : undefined
+                }
+              />
+            </PerfProfiler>
           ) : null}
 
           {detailTab === "launcher" ? (
@@ -2288,7 +2444,7 @@ export function SelfTestPage({
   );
 
   return (
-    <>
+    <PerfProfiler id="SelfTestPage">
       <SelfTestWorkspace
         active={active}
         notice={
@@ -2550,9 +2706,9 @@ export function SelfTestPage({
       </Dialog>
 
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
-    </>
+    </PerfProfiler>
   );
-}
+});
 
 export interface SelfTestPluginProps extends SelfTestPageProps {
   adapter?: SelfTestHostAdapter;
@@ -2577,10 +2733,13 @@ function SelfTestPluginInner({
   );
 }
 
-export function SelfTestPlugin({ adapter, ...props }: SelfTestPluginProps) {
+export const SelfTestPlugin = memo(function SelfTestPlugin({
+  adapter,
+  ...props
+}: SelfTestPluginProps) {
   return (
     <SelfTestProvider adapter={adapter}>
       <SelfTestPluginInner {...props} />
     </SelfTestProvider>
   );
-}
+});

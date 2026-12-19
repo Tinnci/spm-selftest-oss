@@ -1,10 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Archive,
   CheckCircle2,
@@ -18,6 +12,7 @@ import {
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import bundledWhatsNew from "@/generated/whats-new.json";
+import { useCarouselNavigation } from "@/hooks/useCarouselNavigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -58,7 +53,75 @@ export type WhatsNewManifest = {
   slides: WhatsNewSlide[];
 };
 
-const DEFAULT_MANIFEST = bundledWhatsNew as WhatsNewManifest;
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.every((item) => typeof item === "string")
+  );
+}
+
+function isWhatsNewVisual(value: unknown): value is WhatsNewVisual | null {
+  return (
+    value === null ||
+    value === "preflight" ||
+    value === "mada" ||
+    value === "safety"
+  );
+}
+
+function isWhatsNewSlide(value: unknown): value is WhatsNewSlide {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string" &&
+    isNullableString(candidate.badge) &&
+    isNullableString(candidate.badgeZh) &&
+    typeof candidate.title === "string" &&
+    typeof candidate.titleZh === "string" &&
+    typeof candidate.description === "string" &&
+    typeof candidate.descriptionZh === "string" &&
+    isNullableString(candidate.image) &&
+    isNullableString(candidate.alt) &&
+    isNullableString(candidate.altZh) &&
+    isWhatsNewVisual(candidate.visual) &&
+    isStringArray(candidate.points) &&
+    isStringArray(candidate.pointsZh)
+  );
+}
+
+export function isWhatsNewManifest(value: unknown): value is WhatsNewManifest {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.id === "string" &&
+    typeof candidate.version === "string" &&
+    isNullableString(candidate.publishedAt) &&
+    typeof candidate.title === "string" &&
+    typeof candidate.titleZh === "string" &&
+    typeof candidate.subtitle === "string" &&
+    typeof candidate.subtitleZh === "string" &&
+    Array.isArray(candidate.slides) &&
+    candidate.slides.every(isWhatsNewSlide)
+  );
+}
+
+const EMPTY_MANIFEST: WhatsNewManifest = {
+  id: "",
+  version: "",
+  publishedAt: null,
+  title: "",
+  titleZh: "",
+  subtitle: "",
+  subtitleZh: "",
+  slides: [],
+};
+
+const DEFAULT_MANIFEST: WhatsNewManifest = isWhatsNewManifest(bundledWhatsNew)
+  ? bundledWhatsNew
+  : EMPTY_MANIFEST;
 
 export const CURRENT_ANNOUNCEMENT_ID = DEFAULT_MANIFEST.id;
 
@@ -138,28 +201,6 @@ function renderFallbackVisual(
   return null;
 }
 
-function scrollOffsetForSlide(track: HTMLElement, index: number): number {
-  const slide = track.children.item(index) as HTMLElement | null;
-  if (!slide) return 0;
-  return slide.offsetLeft - track.offsetLeft;
-}
-
-function nearestSlideIndex(track: HTMLElement): number {
-  const count = track.children.length;
-  if (count <= 1) return 0;
-  const current = track.scrollLeft;
-  let bestIndex = 0;
-  let bestDistance = Number.POSITIVE_INFINITY;
-  for (let i = 0; i < count; i += 1) {
-    const distance = Math.abs(scrollOffsetForSlide(track, i) - current);
-    if (distance < bestDistance) {
-      bestDistance = distance;
-      bestIndex = i;
-    }
-  }
-  return bestIndex;
-}
-
 export function WhatsNewDialog({
   open,
   onOpenChange,
@@ -174,185 +215,51 @@ export function WhatsNewDialog({
   const { t, i18n } = useTranslation();
   const isZh = i18n.language === "zh-CN";
   const slides = manifest.slides;
-  const trackRef = useRef<HTMLDivElement>(null);
-  const prevRef = useRef<HTMLButtonElement>(null);
-  const nextRef = useRef<HTMLButtonElement>(null);
-  const rafRef = useRef<number | null>(null);
-  const settleTimerRef = useRef<number | null>(null);
-  const pendingTargetRef = useRef<number | null>(null);
-  const requestedFromLeftRef = useRef<number | null>(null);
-  const settledIndexRef = useRef(0);
-  const activeIndexRef = useRef(0);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const [statusText, setStatusText] = useState("");
-  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const total = slides.length;
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   const slideTitle = useCallback(
     (slide: WhatsNewSlide) => (isZh ? slide.titleZh : slide.title),
     [isZh],
   );
 
-  const setActive = useCallback((nextIndex: number) => {
-    if (activeIndexRef.current === nextIndex) return;
-    activeIndexRef.current = nextIndex;
-    setActiveIndex(nextIndex);
-  }, []);
-
-  const redirectDisabledFocus = useCallback(
-    (settled: number) => {
-      const active = document.activeElement;
-      if (settled === 0 && active === prevRef.current) {
-        nextRef.current?.focus();
-      } else if (settled === total - 1 && active === nextRef.current) {
-        prevRef.current?.focus();
-      }
-    },
-    [total],
-  );
-
-  const scrollToSlide = useCallback(
+  const getAnnouncement = useCallback(
     (index: number) => {
-      if (total === 0) return;
-      const clamped = Math.max(0, Math.min(total - 1, index));
-      const track = trackRef.current;
-      if (!track) return;
-      const targetLeft = scrollOffsetForSlide(track, clamped);
-      pendingTargetRef.current = clamped;
-      requestedFromLeftRef.current =
-        Math.abs(targetLeft - track.scrollLeft) > 1 ? track.scrollLeft : null;
-      setActive(clamped);
-
-      const reduceMotion =
-        typeof window.matchMedia === "function" &&
-        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      const behavior: ScrollBehavior = reduceMotion ? "auto" : "smooth";
-
-      if (typeof track.scrollTo === "function") {
-        track.scrollTo({ left: targetLeft, behavior });
-      } else {
-        track.scrollLeft = targetLeft;
-      }
-
-      if (
-        Math.abs(targetLeft - track.scrollLeft) <= 1 ||
-        typeof track.scrollTo !== "function"
-      ) {
-        const previous = settledIndexRef.current;
-        pendingTargetRef.current = null;
-        requestedFromLeftRef.current = null;
-        settledIndexRef.current = clamped;
-        redirectDisabledFocus(clamped);
-        if (previous !== clamped) {
-          setStatusText(
-            t("whatsNew.slideAnnouncement", {
-              current: clamped + 1,
-              total,
-              title: slideTitle(slides[clamped]),
-            }),
-          );
-        }
-      }
+      const slide = slides[index];
+      if (!slide) return "";
+      return t("whatsNew.slideAnnouncement", {
+        current: index + 1,
+        total,
+        title: slideTitle(slide),
+      });
     },
-    [redirectDisabledFocus, setActive, slideTitle, slides, t, total],
+    [slideTitle, slides, t, total],
   );
+
+  const {
+    trackRef,
+    prevRef,
+    nextRef,
+    activeIndex,
+    statusText,
+    isFirst,
+    isLast,
+    scrollToSlide,
+    handleStep,
+  } = useCarouselNavigation({
+    open,
+    resetKey: manifest.id,
+    total,
+    getAnnouncement,
+  });
 
   useEffect(() => {
     if (!open) return;
-    pendingTargetRef.current = null;
-    requestedFromLeftRef.current = null;
-    settledIndexRef.current = 0;
-    activeIndexRef.current = 0;
-    setActiveIndex(0);
-    setStatusText("");
     setFailedImages({});
-    const frame = window.requestAnimationFrame(() => {
-      const track = trackRef.current;
-      if (track) track.scrollLeft = 0;
-    });
-    return () => window.cancelAnimationFrame(frame);
   }, [open, manifest.id]);
-
-  useEffect(() => {
-    if (!open || total === 0) return;
-    const track = trackRef.current;
-    if (!track) return;
-
-    const handleSettled = () => {
-      const requestedFrom = requestedFromLeftRef.current;
-      if (
-        requestedFrom !== null &&
-        Math.abs(track.scrollLeft - requestedFrom) <= 1
-      ) {
-        return;
-      }
-      const nextSettled = nearestSlideIndex(track);
-      const pending = pendingTargetRef.current;
-      if (pending !== null && nextSettled !== pending) return;
-      pendingTargetRef.current = null;
-      requestedFromLeftRef.current = null;
-      setActive(nextSettled);
-      redirectDisabledFocus(nextSettled);
-      if (settledIndexRef.current !== nextSettled) {
-        settledIndexRef.current = nextSettled;
-        setStatusText(
-          t("whatsNew.slideAnnouncement", {
-            current: nextSettled + 1,
-            total,
-            title: slideTitle(slides[nextSettled]),
-          }),
-        );
-      }
-    };
-
-    const supportsScrollEnd = "onscrollend" in window;
-    const onScroll = () => {
-      if (pendingTargetRef.current === null && rafRef.current === null) {
-        rafRef.current = window.requestAnimationFrame(() => {
-          rafRef.current = null;
-          setActive(nearestSlideIndex(track));
-        });
-      }
-      if (!supportsScrollEnd) {
-        if (settleTimerRef.current !== null) {
-          window.clearTimeout(settleTimerRef.current);
-        }
-        settleTimerRef.current = window.setTimeout(() => {
-          settleTimerRef.current = null;
-          handleSettled();
-        }, 120);
-      }
-    };
-
-    track.addEventListener("scroll", onScroll, { passive: true });
-    if (supportsScrollEnd) {
-      track.addEventListener("scrollend", handleSettled);
-    }
-    return () => {
-      track.removeEventListener("scroll", onScroll);
-      if (supportsScrollEnd) {
-        track.removeEventListener("scrollend", handleSettled);
-      }
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-      if (settleTimerRef.current !== null) {
-        window.clearTimeout(settleTimerRef.current);
-        settleTimerRef.current = null;
-      }
-    };
-  }, [open, redirectDisabledFocus, setActive, slideTitle, slides, t, total]);
 
   if (total === 0) return null;
 
-  const handleStep = (delta: -1 | 1) => {
-    const base = pendingTargetRef.current ?? activeIndexRef.current;
-    scrollToSlide(base + delta);
-  };
-
-  const isFirst = activeIndex === 0;
-  const isLast = activeIndex === total - 1;
   const displayVersion = version?.trim() || manifest.version;
   const dialogTitle =
     (isZh ? manifest.titleZh : manifest.title) || t("whatsNew.title");
@@ -423,24 +330,29 @@ export function WhatsNewDialog({
                 ? slide.descriptionZh
                 : slide.description;
               const points = isZh ? slide.pointsZh : slide.points;
-              const showImage = Boolean(slide.image && !failedImages[slide.id]);
+              const imageUrl = slide.image;
+              const showImage = Boolean(imageUrl && !failedImages[imageUrl]);
               const alt = (isZh ? slide.altZh : slide.alt) || title;
-              const media = showImage ? (
-                <div className="whats-new-media-frame">
-                  <img
-                    className="whats-new-media"
-                    src={slide.image ?? undefined}
-                    alt={alt}
-                    loading="lazy"
-                    decoding="async"
-                    onError={() =>
-                      setFailedImages((prev) => ({ ...prev, [slide.id]: true }))
-                    }
-                  />
-                </div>
-              ) : (
-                renderFallbackVisual(slide.visual, t)
-              );
+              const media =
+                showImage && imageUrl ? (
+                  <div className="whats-new-media-frame">
+                    <img
+                      className="whats-new-media"
+                      src={imageUrl}
+                      alt={alt}
+                      loading="lazy"
+                      decoding="async"
+                      onError={() =>
+                        setFailedImages((prev) => ({
+                          ...prev,
+                          [imageUrl]: true,
+                        }))
+                      }
+                    />
+                  </div>
+                ) : (
+                  renderFallbackVisual(slide.visual, t)
+                );
 
               return (
                 <div

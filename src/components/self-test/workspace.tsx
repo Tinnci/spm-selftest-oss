@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
+import { PerfProfiler } from "@/perf/PerfProfiler";
 import { WorkspaceHeading } from "../workspace-heading";
 
 export function SelfTestWorkspace({
@@ -34,12 +35,16 @@ export function SelfTestWorkspace({
           />
           {notice}
           <div className="selftest-workspace">
-            {sidebar}
-            <section className="selftest-detail">{detail}</section>
+            <PerfProfiler id="SelfTestSidebar">{sidebar}</PerfProfiler>
+            <section className="selftest-detail">
+              <PerfProfiler id="SelfTestDetail">{detail}</PerfProfiler>
+            </section>
           </div>
         </div>
       </div>
-      <div className="selftest-dock">{checks}</div>
+      <div className="selftest-dock">
+        <PerfProfiler id="SelfTestChecks">{checks}</PerfProfiler>
+      </div>
     </main>
   );
 }

@@ -213,7 +213,9 @@ export function useSelfTestCollection({
         if (active) unlisten = fn;
         else safeUnlisten(fn);
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("Failed to listen for self-test:collect-progress", err);
+      });
     return () => {
       active = false;
       safeUnlisten(unlisten);
@@ -307,7 +309,9 @@ export function useSelfTestCollection({
         if (active) unlisten = fn;
         else fn();
       })
-      .catch(() => {});
+      .catch((err) => {
+        console.warn("Failed to listen for self-test:preflight-progress", err);
+      });
     return () => {
       active = false;
       try {
@@ -440,7 +444,12 @@ export function useSelfTestCollection({
               return;
             }
           }
-        } catch {}
+        } catch (parseError) {
+          console.warn(
+            "Failed to parse multiple_target_files payload",
+            parseError,
+          );
+        }
       }
       if (failure?.code !== "cancelled") setError(errorText(error));
     } finally {

@@ -385,6 +385,13 @@ export function PreflightChecklist({
                 </span>
               );
             }
+            if (role === "vendor_boot_debug" && prescan.has_vendor_boot) {
+              return (
+                <span className="text-[11px] text-muted-foreground">
+                  {t("selftest.pf.checklist.vendorBootOnly")}
+                </span>
+              );
+            }
             return (
               <span className="text-[11px] text-muted-foreground">
                 {requirement === "optional"

@@ -1,4 +1,14 @@
-import { Fragment, useId, useRef, useState } from "react";
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { ReactNode, RefObject } from "react";
 import {
   Download,
@@ -58,7 +68,331 @@ export type RecordGroup = {
   items: SelfTestSummary[];
 };
 
-export function RecordSidebar({
+type VirtualRow =
+  | { kind: "header"; key: string; label: string }
+  | { kind: "item"; key: string; rec: SelfTestSummary };
+
+const VIRTUALIZE_THRESHOLD = 40;
+const LIST_GAP = 6;
+const OVERSCAN = 6;
+const DEFAULT_VIEWPORT_HEIGHT = 900;
+const HEADER_HEIGHT_ESTIMATE = 38;
+const ITEM_HEIGHT_COMPACT = 68;
+const ITEM_HEIGHT_COMFORTABLE = 128;
+
+function estimateRowHeight(
+  row: VirtualRow,
+  density: "comfortable" | "compact",
+): number {
+  if (row.kind === "header") return HEADER_HEIGHT_ESTIMATE;
+  return density === "compact" ? ITEM_HEIGHT_COMPACT : ITEM_HEIGHT_COMFORTABLE;
+}
+
+function findOffsetIndex(offsets: number[], target: number): number {
+  let low = 0;
+  let high = Math.max(0, offsets.length - 2);
+  while (low < high) {
+    const mid = (low + high + 1) >>> 1;
+    if (offsets[mid] <= target) low = mid;
+    else high = mid - 1;
+  }
+  return low;
+}
+
+function measureElementHeight(el: HTMLElement, isHeader: boolean): number {
+  const height = el.getBoundingClientRect().height;
+  if (!isHeader) return height;
+  const style = window.getComputedStyle(el);
+  const marginTop = Number.parseFloat(style.marginTop) || 0;
+  const marginBottom = Number.parseFloat(style.marginBottom) || 0;
+  return height + marginTop + marginBottom;
+}
+
+const RecordRow = memo(function RecordRow({
+  rec,
+  recordTags,
+  recordQuery,
+  isSelected,
+  isCompare,
+  isPinned,
+  isCaptured,
+  isChecked,
+  isBaseOsReferenced,
+  hasOtherDetail,
+  sidebarDensity,
+  shiftKeyRef,
+  toggleSelected,
+  setCompareId,
+  showDiff,
+  handleSelectRecord,
+  recordContextActions,
+  onTogglePin,
+  rowKey,
+  onMeasureRow,
+}: {
+  rec: SelfTestSummary;
+  recordTags: RecordTagVisibility;
+  recordQuery: string;
+  isSelected: boolean;
+  isCompare: boolean;
+  isPinned: boolean;
+  isCaptured: boolean;
+  isChecked: boolean;
+  isBaseOsReferenced: boolean;
+  hasOtherDetail: boolean;
+  sidebarDensity: "comfortable" | "compact";
+  shiftKeyRef: RefObject<boolean>;
+  toggleSelected: (id: string, shiftKey?: boolean) => void;
+  setCompareId: (value: string) => void;
+  showDiff: () => void;
+  handleSelectRecord: (id: string) => void;
+  recordContextActions: (record: SelfTestSummary) => ContextAction[];
+  onTogglePin?: (id: string) => void;
+  rowKey: string;
+  onMeasureRow?: (key: string, el: HTMLLIElement | null) => void;
+}) {
+  const { t } = useTranslation();
+  const refCallback = useCallback(
+    (node: HTMLLIElement | null) => {
+      onMeasureRow?.(rowKey, node);
+    },
+    [onMeasureRow, rowKey],
+  );
+  const identity = parseRecordIdentity(rec);
+  const primaryLabel = formatRecordPrimaryLabel(rec);
+  const trimmedQuery = recordQuery.trim().toLowerCase();
+  const showRawBuildForSearch =
+    Boolean(trimmedQuery) &&
+    !primaryLabel.toLowerCase().includes(trimmedQuery) &&
+    (rec.build.toLowerCase().includes(trimmedQuery) ||
+      rec.name.toLowerCase().includes(trimmedQuery));
+  const secondaryText = showRawBuildForSearch
+    ? [identity.testType, rec.build].filter(Boolean).join(" · ")
+    : [
+        identity.testType,
+        identity.isCustomName ? identity.versionLabel : null,
+        identity.patch || identity.buildDate,
+        identity.nonUserBuildType,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+  const pinLabel = isPinned ? t("selftest.ctxUnpin") : t("selftest.ctxPin");
+  const compareLabel = t("selftest.ctxCompareWithCurrent");
+
+  return (
+    <li
+      ref={onMeasureRow ? refCallback : undefined}
+      data-status={rec.check_status}
+      style={onMeasureRow ? { flexShrink: 0 } : undefined}
+      className={`selftest-record-item${isSelected ? " is-active" : ""}${isCompare ? " is-baseline" : ""}${isPinned ? " is-pinned" : ""}${isCaptured ? " is-fresh" : ""}`}
+    >
+      <ContextTarget
+        title={`${rec.model_code || rec.model} · ${rec.build}`}
+        actions={recordContextActions(rec)}
+      >
+        <div className="selftest-record-card">
+          <span
+            className="selftest-record-check-wrap"
+            onClickCapture={(e) => {
+              shiftKeyRef.current = e.shiftKey;
+            }}
+          >
+            <Checkbox
+              className="selftest-record-check"
+              checked={isChecked}
+              onCheckedChange={() => {
+                const shift = shiftKeyRef.current;
+                shiftKeyRef.current = false;
+                toggleSelected(rec.id, shift);
+              }}
+              aria-label={`${t("selftest.selectRecordCheckbox")}: ${rec.name || rec.model_code || rec.model}`}
+            />
+          </span>
+          <Button
+            variant="plain"
+            size="plain"
+            type="button"
+            className="selftest-record-btn"
+            aria-current={isSelected ? "true" : undefined}
+            onClick={(e) => {
+              if (e.altKey && hasOtherDetail) {
+                e.preventDefault();
+                setCompareId(rec.id);
+                showDiff();
+                return;
+              }
+              void handleSelectRecord(rec.id);
+            }}
+          >
+            <div className="selftest-record-top">
+              <strong title={identity.tooltip}>
+                <Smartphone size={13} aria-hidden="true" />
+                <span>
+                  <HighlightText text={primaryLabel} query={recordQuery} />
+                </span>
+              </strong>
+            </div>
+            <div className="selftest-record-meta">
+              <span
+                className="selftest-record-build"
+                title={identity.fullBuild || undefined}
+              >
+                <HighlightText
+                  text={secondaryText || rec.build}
+                  query={recordQuery}
+                />
+              </span>
+              <time
+                className="quiet"
+                dateTime={rec.collected_at}
+                title={formatIsoTimestamp(rec.collected_at)}
+              >
+                {formatRelativeTime(rec.collected_at, locale())}
+              </time>
+            </div>
+            <div className="selftest-record-badges">
+              {rec.is_preflight && (
+                <Badge variant="secondary">{t("selftest.pf.short")}</Badge>
+              )}
+              {rec.locked_baseline ? (
+                <Badge
+                  variant="outline"
+                  className="selftest-badge-locked-baseline"
+                >
+                  <Lock size={10} aria-hidden="true" />
+                  <ShieldCheck size={11} aria-hidden="true" />
+                  {isBaseOsReferenced
+                    ? t("selftest.baseline.baseOsLockedBadge")
+                    : t("selftest.baseline.lockedBadge")}
+                </Badge>
+              ) : isBaseOsReferenced ? (
+                <Badge variant="outline" className="selftest-cts-badge">
+                  {t("selftest.baseline.baseOsBadge")}
+                </Badge>
+              ) : null}
+              {rec.tags?.includes("cts-deviceinfo") ? (
+                <Badge variant="outline" className="selftest-cts-badge">
+                  CTS
+                </Badge>
+              ) : null}
+              {isCompare ? (
+                <Badge variant="secondary" className="selftest-badge-baseline">
+                  {t("selftest.diffCompareBadge")}
+                </Badge>
+              ) : null}
+              {recordTags.checks ? (
+                <Badge
+                  variant={checkStatusVariant(rec.check_status)}
+                  className={checkStatusTone(rec.check_status)}
+                >
+                  {checkStatusLabel(rec.check_status)}
+                  {rec.check_errors
+                    ? ` ${rec.check_errors}`
+                    : rec.check_warnings
+                      ? ` ${rec.check_warnings}`
+                      : ""}
+                </Badge>
+              ) : null}
+              {recordTags.verdict ? (
+                <Badge
+                  variant={
+                    rec.verdict === "pass"
+                      ? "secondary"
+                      : rec.verdict === "fail"
+                        ? "destructive"
+                        : "outline"
+                  }
+                >
+                  {t(`selftest.verdict.${rec.verdict}`)}
+                </Badge>
+              ) : null}
+              {recordTags.review ? (
+                <Badge
+                  variant="outline"
+                  className={
+                    rec.review_status === "ready"
+                      ? "selftest-tone-pass"
+                      : rec.review_status === "blocked"
+                        ? "selftest-tone-error"
+                        : "selftest-tone-warn"
+                  }
+                >
+                  {t(`selftest.review.state.${rec.review_status || "pending"}`)}
+                  {rec.review_pending ? " " + rec.review_pending : ""}
+                </Badge>
+              ) : null}
+            </div>
+            {sidebarDensity !== "compact" &&
+            ((recordTags.soc &&
+              rec.soc_vendor &&
+              rec.soc_vendor !== "Unknown" &&
+              rec.soc_vendor !== "(not set)") ||
+              (recordTags.android && rec.android)) ? (
+              <div className="selftest-record-hw">
+                {recordTags.soc &&
+                rec.soc_vendor &&
+                rec.soc_vendor !== "Unknown" &&
+                rec.soc_vendor !== "(not set)" ? (
+                  <span>
+                    {rec.soc_vendor}
+                    {rec.soc_model && rec.soc_model !== "(not set)"
+                      ? ` · ${rec.soc_model}`
+                      : ""}
+                  </span>
+                ) : null}
+                {recordTags.android && rec.android ? (
+                  <span>Android {rec.android}</span>
+                ) : null}
+              </div>
+            ) : null}
+            {sidebarDensity !== "compact" &&
+            recordTags.tags &&
+            rec.tags.length ? (
+              <p className="selftest-record-tags">{rec.tags.join(" · ")}</p>
+            ) : null}
+            {sidebarDensity !== "compact" && rec.note ? (
+              <p className="selftest-record-note">{rec.note}</p>
+            ) : null}
+          </Button>
+          <div className="selftest-card-actions">
+            {onTogglePin ? (
+              <Button
+                variant="plain"
+                size="plain"
+                type="button"
+                className={`selftest-pin-btn${isPinned ? " is-pinned" : ""}`}
+                aria-label={pinLabel}
+                title={pinLabel}
+                aria-pressed={isPinned}
+                onClick={() => onTogglePin(rec.id)}
+              >
+                <Pin size={12} aria-hidden="true" />
+              </Button>
+            ) : null}
+            {hasOtherDetail ? (
+              <Button
+                variant="plain"
+                size="plain"
+                type="button"
+                className="selftest-quick-compare"
+                aria-label={compareLabel}
+                title={compareLabel}
+                onClick={() => {
+                  setCompareId(rec.id);
+                  showDiff();
+                }}
+              >
+                <GitCompare size={13} aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      </ContextTarget>
+    </li>
+  );
+});
+
+export const RecordSidebar = memo(function RecordSidebar({
   recordTags,
   records,
   filteredRecords,
@@ -67,6 +401,7 @@ export function RecordSidebar({
   selectedId,
   compareId,
   detail,
+  detailId,
   selectedIds,
   recordQuery,
   typeFilter,
@@ -114,7 +449,8 @@ export function RecordSidebar({
   loadingRecords: boolean;
   selectedId: string | null;
   compareId: string;
-  detail: SelfTestRecord | null;
+  detail?: SelfTestRecord | null;
+  detailId?: string | null;
   selectedIds: string[];
   recordQuery: string;
   typeFilter: string;
@@ -159,7 +495,159 @@ export function RecordSidebar({
   const filtersId = useId();
   const [filtersOpen, setFiltersOpen] = useState(false);
   const shiftKeyRef = useRef(false);
-  const pinnedSet = new Set(pinnedIds);
+  const listRef = useRef<HTMLUListElement>(null);
+  const rowElementsRef = useRef<Map<string, HTMLLIElement>>(new Map());
+  const [measuredHeights, setMeasuredHeights] = useState<Map<string, number>>(
+    () => new Map(),
+  );
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const scrollRafRef = useRef<number | null>(null);
+  const currentDetailId =
+    detailId !== undefined ? detailId : (detail?.id ?? null);
+  const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const virtualRows = useMemo<VirtualRow[]>(() => {
+    const out: VirtualRow[] = [];
+    for (const group of recordGroups) {
+      out.push({
+        kind: "header",
+        key: `group:${group.key}`,
+        label: group.label,
+      });
+      for (const rec of group.items) {
+        out.push({
+          kind: "item",
+          key: `item:${rec.id}`,
+          rec,
+        });
+      }
+    }
+    return out;
+  }, [recordGroups]);
+  const isVirtualized = virtualRows.length > VIRTUALIZE_THRESHOLD;
+  const { offsets, totalHeight } = useMemo(() => {
+    const nextOffsets = new Array<number>(virtualRows.length + 1);
+    nextOffsets[0] = 0;
+    for (let i = 0; i < virtualRows.length; i += 1) {
+      const row = virtualRows[i];
+      const key = `${sidebarDensity}:${row.key}`;
+      const height =
+        measuredHeights.get(key) ?? estimateRowHeight(row, sidebarDensity);
+      nextOffsets[i + 1] = nextOffsets[i] + height + LIST_GAP;
+    }
+    const lastOffset = nextOffsets[virtualRows.length];
+    return {
+      offsets: nextOffsets,
+      totalHeight: lastOffset > LIST_GAP ? lastOffset - LIST_GAP : 0,
+    };
+  }, [virtualRows, sidebarDensity, measuredHeights]);
+
+  const effectiveViewport =
+    viewportHeight > 0 ? viewportHeight : DEFAULT_VIEWPORT_HEIGHT;
+  const effectiveScrollTop = Math.min(
+    scrollTop,
+    Math.max(0, totalHeight - effectiveViewport),
+  );
+  const startIndex = isVirtualized
+    ? Math.max(0, findOffsetIndex(offsets, effectiveScrollTop) - OVERSCAN)
+    : 0;
+  const endIndex = isVirtualized
+    ? Math.min(
+        virtualRows.length,
+        findOffsetIndex(offsets, effectiveScrollTop + effectiveViewport) +
+          1 +
+          OVERSCAN,
+      )
+    : virtualRows.length;
+  const topPad =
+    isVirtualized && startIndex > 0
+      ? Math.max(0, offsets[startIndex] - LIST_GAP)
+      : 0;
+  const bottomPad =
+    isVirtualized && endIndex < virtualRows.length
+      ? Math.max(0, totalHeight - offsets[endIndex])
+      : 0;
+
+  const registerRowElement = useCallback(
+    (key: string, node: HTMLLIElement | null) => {
+      if (node) rowElementsRef.current.set(key, node);
+      else rowElementsRef.current.delete(key);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || !isVirtualized) return;
+    const updateHeight = () => {
+      const next = el.clientHeight;
+      setViewportHeight((prev) => (prev === next ? prev : next));
+    };
+    updateHeight();
+    const onScroll = () => {
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = window.requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        setScrollTop(el.scrollTop);
+      });
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    const observer =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(updateHeight)
+        : null;
+    observer?.observe(el);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [isVirtualized, loadingRecords]);
+
+  useLayoutEffect(() => {
+    if (!isVirtualized) return;
+    const updates: Array<[string, number]> = [];
+    for (const [key, node] of rowElementsRef.current) {
+      if (!node.isConnected) continue;
+      const measured = measureElementHeight(node, key.startsWith("group:"));
+      if (measured <= 0) continue;
+      const cacheKey = `${sidebarDensity}:${key}`;
+      updates.push([cacheKey, measured]);
+    }
+    if (!updates.length) return;
+    setMeasuredHeights((prev) => {
+      let next: Map<string, number> | null = null;
+      for (const [cacheKey, measured] of updates) {
+        const previous = prev.get(cacheKey);
+        if (previous === undefined || Math.abs(previous - measured) > 1) {
+          if (!next) next = new Map(prev);
+          next.set(cacheKey, measured);
+        }
+      }
+      return next ?? prev;
+    });
+  }, [isVirtualized, startIndex, endIndex, sidebarDensity, virtualRows]);
+
+  useEffect(() => {
+    if (!isVirtualized || !selectedId) return;
+    const el = listRef.current;
+    if (!el || el.clientHeight <= 0) return;
+    const rowIndex = virtualRows.findIndex(
+      (row) => row.kind === "item" && row.rec.id === selectedId,
+    );
+    if (rowIndex < 0) return;
+    const top = offsets[rowIndex];
+    const bottom = offsets[rowIndex + 1] - LIST_GAP;
+    if (top < el.scrollTop) {
+      el.scrollTop = top;
+    } else if (bottom > el.scrollTop + el.clientHeight) {
+      el.scrollTop = Math.max(0, bottom - el.clientHeight);
+    }
+  }, [isVirtualized, selectedId, virtualRows, offsets]);
   const activeFilters: Array<{
     key: "type" | "result" | "review" | "model" | "sort";
     label: string;
@@ -216,56 +704,38 @@ export function RecordSidebar({
           </strong>
           <div className="local-row-actions">
             {records.length ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("selftest.exportAllCsv")}
-                      onClick={() => void handleExport("__all__", "csv")}
-                    >
-                      <Download aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <TooltipContent>{t("selftest.exportAllCsv")}</TooltipContent>
-              </Tooltip>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("selftest.exportAllCsv")}
+                title={t("selftest.exportAllCsv")}
+                onClick={() => void handleExport("__all__", "csv")}
+              >
+                <Download aria-hidden="true" />
+              </Button>
             ) : null}
             {onImportCts ? (
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("settings.ctsImport")}
-                      disabled={loadingRecords}
-                      onClick={onImportCts}
-                    >
-                      <Upload aria-hidden="true" />
-                    </Button>
-                  }
-                />
-                <TooltipContent>{t("settings.ctsImport")}</TooltipContent>
-              </Tooltip>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t("settings.ctsImport")}
+                title={t("settings.ctsImport")}
+                disabled={loadingRecords}
+                onClick={onImportCts}
+              >
+                <Upload aria-hidden="true" />
+              </Button>
             ) : null}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t("selftest.refreshRecords")}
-                    disabled={loadingRecords}
-                    onClick={() => void refreshList(selectedId ?? undefined)}
-                  >
-                    <RefreshCw aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <TooltipContent>{t("selftest.refreshRecords")}</TooltipContent>
-            </Tooltip>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("selftest.refreshRecords")}
+              title={t("selftest.refreshRecords")}
+              disabled={loadingRecords}
+              onClick={() => void refreshList(selectedId ?? undefined)}
+            >
+              <RefreshCw aria-hidden="true" />
+            </Button>
           </div>
         </div>
         <div className="selftest-record-search">
@@ -405,9 +875,7 @@ export function RecordSidebar({
               <Checkbox
                 checked={
                   filteredRecords.length > 0 &&
-                  filteredRecords.every((record) =>
-                    selectedIds.includes(record.id),
-                  )
+                  filteredRecords.every((record) => selectedSet.has(record.id))
                 }
                 onCheckedChange={toggleSelectAll}
                 aria-label={t("selftest.selectAll")}
@@ -554,311 +1022,120 @@ export function RecordSidebar({
           />
         )
       ) : (
-        <ul className="selftest-record-list">
-          {recordGroups.map((group) => (
-            <Fragment key={group.key}>
-              <li className="selftest-group-label" role="presentation">
-                {group.label}
-              </li>
-              {group.items.map((rec) => {
-                const isPinned = pinnedSet.has(rec.id);
-                return (
+        <ul ref={listRef} className="selftest-record-list">
+          {isVirtualized ? (
+            <>
+              {startIndex > 0 ? (
+                <li
+                  key="spacer-top"
+                  aria-hidden="true"
+                  role="presentation"
+                  style={{
+                    height: topPad,
+                    flexShrink: 0,
+                    margin: 0,
+                    padding: 0,
+                    border: 0,
+                    listStyle: "none",
+                  }}
+                />
+              ) : null}
+              {virtualRows.slice(startIndex, endIndex).map((row) =>
+                row.kind === "header" ? (
                   <li
-                    key={rec.id}
-                    data-status={rec.check_status}
-                    className={`selftest-record-item${selectedId === rec.id ? " is-active" : ""}${compareId === rec.id ? " is-baseline" : ""}${isPinned ? " is-pinned" : ""}${capturedId === rec.id ? " is-fresh" : ""}`}
+                    key={row.key}
+                    ref={(node) => registerRowElement(row.key, node)}
+                    className="selftest-group-label"
+                    role="presentation"
+                    style={{ flexShrink: 0 }}
                   >
-                    <ContextTarget
-                      title={`${rec.model_code || rec.model} · ${rec.build}`}
-                      actions={recordContextActions(rec)}
-                    >
-                      <div className="selftest-record-card">
-                        <span
-                          className="selftest-record-check-wrap"
-                          onClickCapture={(e) => {
-                            shiftKeyRef.current = e.shiftKey;
-                          }}
-                        >
-                          <Checkbox
-                            className="selftest-record-check"
-                            checked={selectedIds.includes(rec.id)}
-                            onCheckedChange={() => {
-                              const shift = shiftKeyRef.current;
-                              shiftKeyRef.current = false;
-                              toggleSelected(rec.id, shift);
-                            }}
-                            aria-label={`${t("selftest.selectRecordCheckbox")}: ${rec.name || rec.model_code || rec.model}`}
-                          />
-                        </span>
-                        <Button
-                          variant="plain"
-                          size="plain"
-                          type="button"
-                          className="selftest-record-btn"
-                          aria-current={
-                            selectedId === rec.id ? "true" : undefined
-                          }
-                          onClick={(e) => {
-                            if (e.altKey && detail && detail.id !== rec.id) {
-                              e.preventDefault();
-                              setCompareId(rec.id);
-                              showDiff();
-                              return;
-                            }
-                            void handleSelectRecord(rec.id);
-                          }}
-                        >
-                          {(() => {
-                            const identity = parseRecordIdentity(rec);
-                            const primaryLabel = formatRecordPrimaryLabel(rec);
-                            const trimmedQuery = recordQuery
-                              .trim()
-                              .toLowerCase();
-                            const showRawBuildForSearch =
-                              Boolean(trimmedQuery) &&
-                              !primaryLabel
-                                .toLowerCase()
-                                .includes(trimmedQuery) &&
-                              (rec.build.toLowerCase().includes(trimmedQuery) ||
-                                rec.name.toLowerCase().includes(trimmedQuery));
-                            const secondaryText = showRawBuildForSearch
-                              ? [identity.testType, rec.build]
-                                  .filter(Boolean)
-                                  .join(" · ")
-                              : [
-                                  identity.testType,
-                                  identity.isCustomName
-                                    ? identity.versionLabel
-                                    : null,
-                                  identity.patch || identity.buildDate,
-                                  identity.nonUserBuildType,
-                                ]
-                                  .filter(Boolean)
-                                  .join(" · ");
-                            return (
-                              <>
-                                <div className="selftest-record-top">
-                                  <strong title={identity.tooltip}>
-                                    <Smartphone size={13} aria-hidden="true" />
-                                    <span>
-                                      <HighlightText
-                                        text={primaryLabel}
-                                        query={recordQuery}
-                                      />
-                                    </span>
-                                  </strong>
-                                </div>
-                                <div className="selftest-record-meta">
-                                  <span
-                                    className="selftest-record-build"
-                                    title={identity.fullBuild || undefined}
-                                  >
-                                    <HighlightText
-                                      text={secondaryText || rec.build}
-                                      query={recordQuery}
-                                    />
-                                  </span>
-                                  <time
-                                    className="quiet"
-                                    dateTime={rec.collected_at}
-                                    title={formatIsoTimestamp(rec.collected_at)}
-                                  >
-                                    {formatRelativeTime(
-                                      rec.collected_at,
-                                      locale(),
-                                    )}
-                                  </time>
-                                </div>
-                              </>
-                            );
-                          })()}
-                          <div className="selftest-record-badges">
-                            {rec.is_preflight && (
-                              <Badge variant="secondary">
-                                {t("selftest.pf.short")}
-                              </Badge>
-                            )}
-                            {rec.locked_baseline ? (
-                              <Badge
-                                variant="outline"
-                                className="selftest-badge-locked-baseline"
-                              >
-                                <Lock size={10} aria-hidden="true" />
-                                <ShieldCheck size={11} aria-hidden="true" />
-                                {baseOsReferencedIds?.has(rec.id)
-                                  ? t("selftest.baseline.baseOsLockedBadge")
-                                  : t("selftest.baseline.lockedBadge")}
-                              </Badge>
-                            ) : baseOsReferencedIds?.has(rec.id) ? (
-                              <Badge
-                                variant="outline"
-                                className="selftest-cts-badge"
-                              >
-                                {t("selftest.baseline.baseOsBadge")}
-                              </Badge>
-                            ) : null}
-                            {rec.tags?.includes("cts-deviceinfo") ? (
-                              <Badge
-                                variant="outline"
-                                className="selftest-cts-badge"
-                              >
-                                CTS
-                              </Badge>
-                            ) : null}
-                            {compareId === rec.id ? (
-                              <Badge
-                                variant="secondary"
-                                className="selftest-badge-baseline"
-                              >
-                                {t("selftest.diffCompareBadge")}
-                              </Badge>
-                            ) : null}
-                            {recordTags.checks ? (
-                              <Badge
-                                variant={checkStatusVariant(rec.check_status)}
-                                className={checkStatusTone(rec.check_status)}
-                              >
-                                {checkStatusLabel(rec.check_status)}
-                                {rec.check_errors
-                                  ? ` ${rec.check_errors}`
-                                  : rec.check_warnings
-                                    ? ` ${rec.check_warnings}`
-                                    : ""}
-                              </Badge>
-                            ) : null}
-                            {recordTags.verdict ? (
-                              <Badge
-                                variant={
-                                  rec.verdict === "pass"
-                                    ? "secondary"
-                                    : rec.verdict === "fail"
-                                      ? "destructive"
-                                      : "outline"
-                                }
-                              >
-                                {t(`selftest.verdict.${rec.verdict}`)}
-                              </Badge>
-                            ) : null}
-                            {recordTags.review ? (
-                              <Badge
-                                variant="outline"
-                                className={
-                                  rec.review_status === "ready"
-                                    ? "selftest-tone-pass"
-                                    : rec.review_status === "blocked"
-                                      ? "selftest-tone-error"
-                                      : "selftest-tone-warn"
-                                }
-                              >
-                                {t(
-                                  `selftest.review.state.${rec.review_status || "pending"}`,
-                                )}
-                                {rec.review_pending
-                                  ? " " + rec.review_pending
-                                  : ""}
-                              </Badge>
-                            ) : null}
-                          </div>
-                          {sidebarDensity !== "compact" &&
-                          ((recordTags.soc &&
-                            rec.soc_vendor &&
-                            rec.soc_vendor !== "Unknown" &&
-                            rec.soc_vendor !== "(not set)") ||
-                            (recordTags.android && rec.android)) ? (
-                            <div className="selftest-record-hw">
-                              {recordTags.soc &&
-                              rec.soc_vendor &&
-                              rec.soc_vendor !== "Unknown" &&
-                              rec.soc_vendor !== "(not set)" ? (
-                                <span>
-                                  {rec.soc_vendor}
-                                  {rec.soc_model &&
-                                  rec.soc_model !== "(not set)"
-                                    ? ` · ${rec.soc_model}`
-                                    : ""}
-                                </span>
-                              ) : null}
-                              {recordTags.android && rec.android ? (
-                                <span>Android {rec.android}</span>
-                              ) : null}
-                            </div>
-                          ) : null}
-                          {sidebarDensity !== "compact" &&
-                          recordTags.tags &&
-                          rec.tags.length ? (
-                            <p className="selftest-record-tags">
-                              {rec.tags.join(" · ")}
-                            </p>
-                          ) : null}
-                          {sidebarDensity !== "compact" && rec.note ? (
-                            <p className="selftest-record-note">{rec.note}</p>
-                          ) : null}
-                        </Button>
-                        <div className="selftest-card-actions">
-                          {onTogglePin ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    variant="plain"
-                                    size="plain"
-                                    type="button"
-                                    className={`selftest-pin-btn${isPinned ? " is-pinned" : ""}`}
-                                    aria-label={
-                                      isPinned
-                                        ? t("selftest.ctxUnpin")
-                                        : t("selftest.ctxPin")
-                                    }
-                                    aria-pressed={isPinned}
-                                    onClick={() => onTogglePin(rec.id)}
-                                  >
-                                    <Pin size={12} aria-hidden="true" />
-                                  </Button>
-                                }
-                              />
-                              <TooltipContent>
-                                {isPinned
-                                  ? t("selftest.ctxUnpin")
-                                  : t("selftest.ctxPin")}
-                              </TooltipContent>
-                            </Tooltip>
-                          ) : null}
-                          {detail && detail.id !== rec.id ? (
-                            <Tooltip>
-                              <TooltipTrigger
-                                render={
-                                  <Button
-                                    variant="plain"
-                                    size="plain"
-                                    type="button"
-                                    className="selftest-quick-compare"
-                                    aria-label={t(
-                                      "selftest.ctxCompareWithCurrent",
-                                    )}
-                                    onClick={() => {
-                                      setCompareId(rec.id);
-                                      showDiff();
-                                    }}
-                                  >
-                                    <GitCompare size={13} aria-hidden="true" />
-                                  </Button>
-                                }
-                              />
-                              <TooltipContent>
-                                {t("selftest.ctxCompareWithCurrent")}
-                              </TooltipContent>
-                            </Tooltip>
-                          ) : null}
-                        </div>
-                      </div>
-                    </ContextTarget>
+                    {row.label}
                   </li>
-                );
-              })}
-            </Fragment>
-          ))}
+                ) : (
+                  <RecordRow
+                    key={row.key}
+                    rowKey={row.key}
+                    rec={row.rec}
+                    recordTags={recordTags}
+                    recordQuery={recordQuery}
+                    isSelected={selectedId === row.rec.id}
+                    isCompare={compareId === row.rec.id}
+                    isPinned={pinnedSet.has(row.rec.id)}
+                    isCaptured={capturedId === row.rec.id}
+                    isChecked={selectedSet.has(row.rec.id)}
+                    isBaseOsReferenced={Boolean(
+                      baseOsReferencedIds?.has(row.rec.id),
+                    )}
+                    hasOtherDetail={
+                      Boolean(currentDetailId) && currentDetailId !== row.rec.id
+                    }
+                    sidebarDensity={sidebarDensity}
+                    shiftKeyRef={shiftKeyRef}
+                    toggleSelected={toggleSelected}
+                    setCompareId={setCompareId}
+                    showDiff={showDiff}
+                    handleSelectRecord={handleSelectRecord}
+                    recordContextActions={recordContextActions}
+                    onTogglePin={onTogglePin}
+                    onMeasureRow={registerRowElement}
+                  />
+                ),
+              )}
+              {endIndex < virtualRows.length ? (
+                <li
+                  key="spacer-bottom"
+                  aria-hidden="true"
+                  role="presentation"
+                  style={{
+                    height: bottomPad,
+                    flexShrink: 0,
+                    margin: 0,
+                    padding: 0,
+                    border: 0,
+                    listStyle: "none",
+                  }}
+                />
+              ) : null}
+            </>
+          ) : (
+            recordGroups.map((group) => (
+              <Fragment key={group.key}>
+                <li className="selftest-group-label" role="presentation">
+                  {group.label}
+                </li>
+                {group.items.map((rec) => (
+                  <RecordRow
+                    key={rec.id}
+                    rowKey={`item:${rec.id}`}
+                    rec={rec}
+                    recordTags={recordTags}
+                    recordQuery={recordQuery}
+                    isSelected={selectedId === rec.id}
+                    isCompare={compareId === rec.id}
+                    isPinned={pinnedSet.has(rec.id)}
+                    isCaptured={capturedId === rec.id}
+                    isChecked={selectedSet.has(rec.id)}
+                    isBaseOsReferenced={Boolean(
+                      baseOsReferencedIds?.has(rec.id),
+                    )}
+                    hasOtherDetail={
+                      Boolean(currentDetailId) && currentDetailId !== rec.id
+                    }
+                    sidebarDensity={sidebarDensity}
+                    shiftKeyRef={shiftKeyRef}
+                    toggleSelected={toggleSelected}
+                    setCompareId={setCompareId}
+                    showDiff={showDiff}
+                    handleSelectRecord={handleSelectRecord}
+                    recordContextActions={recordContextActions}
+                    onTogglePin={onTogglePin}
+                  />
+                ))}
+              </Fragment>
+            ))
+          )}
         </ul>
       )}
     </aside>
   );
-}
+});

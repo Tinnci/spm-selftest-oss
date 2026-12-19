@@ -11,6 +11,7 @@ import App from "../src/App";
 import {
   CURRENT_ANNOUNCEMENT_ID,
   WhatsNewDialog,
+  isWhatsNewManifest,
 } from "../src/components/whats-new-dialog";
 import { setLanguage } from "../src/i18n";
 import { readPreferences } from "../src/preferences";
@@ -203,5 +204,57 @@ describe("WhatsNewDialog", () => {
       screen.queryByRole("img", { name: "Demo preview animation" }),
     ).toBeNull();
     expect(screen.getByText("DEMO-user.pac")).toBeTruthy();
+  });
+
+  it("validates manifest shape and shares image failure state by URL", async () => {
+    expect(isWhatsNewManifest(null)).toBe(false);
+    expect(isWhatsNewManifest({ id: "bad", slides: "nope" })).toBe(false);
+    const manifest = {
+      id: "v0.3.0",
+      version: "v0.3.0",
+      publishedAt: null,
+      title: "What's new",
+      titleZh: "新功能速览",
+      subtitle: "Highlights",
+      subtitleZh: "亮点",
+      slides: [
+        {
+          id: "first",
+          badge: null,
+          badgeZh: null,
+          title: "First slide",
+          titleZh: "第一页",
+          description: "First",
+          descriptionZh: "第一",
+          image: "https://example.com/shared.gif",
+          alt: "Shared first",
+          altZh: "共享一",
+          visual: "preflight" as const,
+          points: [],
+          pointsZh: [],
+        },
+        {
+          id: "second",
+          badge: null,
+          badgeZh: null,
+          title: "Second slide",
+          titleZh: "第二页",
+          description: "Second",
+          descriptionZh: "第二",
+          image: "https://example.com/shared.gif",
+          alt: "Shared second",
+          altZh: "共享二",
+          visual: "safety" as const,
+          points: [],
+          pointsZh: [],
+        },
+      ],
+    };
+    expect(isWhatsNewManifest(manifest)).toBe(true);
+    render(<WhatsNewDialog open onOpenChange={() => {}} manifest={manifest} />);
+    const firstImg = await screen.findByRole("img", { name: "Shared first" });
+    fireEvent.error(firstImg);
+    expect(screen.queryByRole("img", { name: "Shared first" })).toBeNull();
+    expect(screen.queryByRole("img", { name: "Shared second" })).toBeNull();
   });
 });

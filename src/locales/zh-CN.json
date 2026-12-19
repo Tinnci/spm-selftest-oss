@@ -299,6 +299,7 @@
   "selftest.pf.checklist.multipleCandidates": "发现 {{count}} 个候选文件",
   "selftest.pf.checklist.selectRequired": "需选择",
   "selftest.pf.checklist.notFound": "未找到",
+  "selftest.pf.checklist.vendorBootOnly": "仅找到 vendor_boot.img",
   "selftest.pf.checklist.required": "必需",
   "selftest.pf.checklist.byPlatform": "按平台",
   "selftest.pf.checklist.optional": "可选",
