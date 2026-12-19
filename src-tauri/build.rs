@@ -80,7 +80,6 @@ fn main() {
             "check_desktop_update",
             "install_desktop_update",
             "app_log_append",
-            "app_log_path",
             "app_log_overview",
             "app_log_update_config",
             "app_log_prune_now",

@@ -60,24 +60,28 @@ fn install_panic_hook() {
 }
 
 #[tauri::command]
-fn app_log_append(level: String, scope: String, message: String) -> Result<(), String> {
-    let valid_level = app_log::validate_log_level(&level)?;
-    let path = app_log::app_log_file_path()?;
-    match app_log::check_app_log_rate_limit() {
-        app_log::RateDecision::Allow => {
-            app_log::append_log_to(&path, valid_level, &scope, &message)
+async fn app_log_append(level: String, scope: String, message: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let valid_level = app_log::validate_log_level(&level)?;
+        let path = app_log::app_log_file_path()?;
+        match app_log::check_app_log_rate_limit() {
+            app_log::RateDecision::Allow => {
+                app_log::append_log_to(&path, valid_level, &scope, &message)
+            }
+            app_log::RateDecision::AllowWithSuppressed(count) => {
+                let _ = app_log::append_log_to(
+                    &path,
+                    "WARN",
+                    "app_log",
+                    &format!("suppressed {count} log entries due to rate limit"),
+                );
+                app_log::append_log_to(&path, valid_level, &scope, &message)
+            }
+            app_log::RateDecision::Suppress => Ok(()),
         }
-        app_log::RateDecision::AllowWithSuppressed(count) => {
-            let _ = app_log::append_log_to(
-                &path,
-                "WARN",
-                "app_log",
-                &format!("suppressed {count} log entries due to rate limit"),
-            );
-            app_log::append_log_to(&path, valid_level, &scope, &message)
-        }
-        app_log::RateDecision::Suppress => Ok(()),
-    }
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -98,89 +102,87 @@ fn smoke_mark_ready(app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn app_log_path() -> Result<String, String> {
-    app_log::ensure_app_log_file()
-}
-
 fn resolved_cache_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let desktop_cache = app.path().app_cache_dir().ok();
     spm_selftest::flash_core::logs::resolve_flash_cache_root(desktop_cache.as_deref())
 }
 
 #[tauri::command]
-fn app_log_overview(app: tauri::AppHandle) -> Result<app_log::LogOverview, String> {
-    let cache_dir = resolved_cache_root(&app)?;
-    app_log::log_overview(&cache_dir)
+async fn app_log_overview(app: tauri::AppHandle) -> Result<app_log::LogOverview, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_dir = resolved_cache_root(&app)?;
+        app_log::log_overview(&cache_dir)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-fn app_log_update_config(
+async fn app_log_update_config(
     app: tauri::AppHandle,
     config: app_log::LogConfig,
 ) -> Result<app_log::LogOverview, String> {
-    app_log::save_log_config(config)?;
-    let cache_dir = resolved_cache_root(&app)?;
-    let deleted_flash = spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
-    let deleted_vendor = spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
-    if deleted_flash > 0 || deleted_vendor > 0 {
-        app_log::log_event(
-            "INFO",
-            "app_log",
-            &format!("config_prune flash={deleted_flash} vendor={deleted_vendor}"),
-        );
-    }
-    app_log::log_overview(&cache_dir)
+    tauri::async_runtime::spawn_blocking(move || {
+        app_log::save_log_config(config)?;
+        let cache_dir = resolved_cache_root(&app)?;
+        let deleted_flash = spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+        let deleted_vendor = spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
+        if deleted_flash > 0 || deleted_vendor > 0 {
+            app_log::log_event(
+                "INFO",
+                "app_log",
+                &format!("config_prune flash={deleted_flash} vendor={deleted_vendor}"),
+            );
+        }
+        app_log::log_overview(&cache_dir)
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-fn app_log_prune_now(app: tauri::AppHandle) -> Result<app_log::LogPruneResponse, String> {
-    let cache_dir = resolved_cache_root(&app)?;
-    let deleted_count = spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
-    let deleted_vendor_count = spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
-    app_log::log_event(
-        "INFO",
-        "app_log",
-        &format!("manual_prune flash={deleted_count} vendor={deleted_vendor_count}"),
-    );
-    let overview = app_log::log_overview(&cache_dir)?;
-    Ok(app_log::LogPruneResponse {
-        overview,
-        deleted_count,
-        deleted_vendor_count,
+async fn app_log_prune_now(app: tauri::AppHandle) -> Result<app_log::LogPruneResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_dir = resolved_cache_root(&app)?;
+        let deleted_count = spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
+        let deleted_vendor_count = spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
+        app_log::log_event(
+            "INFO",
+            "app_log",
+            &format!("manual_prune flash={deleted_count} vendor={deleted_vendor_count}"),
+        );
+        let overview = app_log::log_overview(&cache_dir)?;
+        Ok(app_log::LogPruneResponse {
+            overview,
+            deleted_count,
+            deleted_vendor_count,
+        })
     })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
 async fn app_log_export_bundle(
     app: tauri::AppHandle,
     locale: Option<String>,
-    out_path: Option<String>,
 ) -> Result<Option<app_log::DiagnosticBundleResult>, String> {
-    let target_path = if let Some(raw) = out_path
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-    {
-        std::path::PathBuf::from(raw)
+    let zh = locale.as_deref() != Some("en");
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let title = if zh {
+        "导出诊断日志包 (ZIP)"
     } else {
-        let zh = locale.as_deref() != Some("en");
-        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-        let title = if zh {
-            "导出诊断日志包 (ZIP)"
-        } else {
-            "Export diagnostic bundle (ZIP)"
-        };
-        let Some(picked) = spm_selftest::dialog_util::save_file(&app, |dialog| {
-            dialog
-                .set_title(title)
-                .add_filter("ZIP", &["zip"])
-                .set_file_name(format!("spm-selftest-diagnostics-{stamp}.zip"))
-        })
-        .await
-        else {
-            return Ok(None);
-        };
-        picked
+        "Export diagnostic bundle (ZIP)"
+    };
+    let Some(target_path) = spm_selftest::dialog_util::save_file(&app, |dialog| {
+        dialog
+            .set_title(title)
+            .add_filter("ZIP", &["zip"])
+            .set_file_name(format!("spm-selftest-diagnostics-{stamp}.zip"))
+    })
+    .await
+    else {
+        return Ok(None);
     };
     let desktop_cache = app.path().app_cache_dir().ok();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -626,8 +628,10 @@ fn main() {
         );
     }
     log_job_memory("startup");
-    desktop_update::verify_pending_update_handoff();
-    desktop_update::cleanup_stale_portable_binary();
+    if !smoke_test_enabled() {
+        desktop_update::verify_pending_update_handoff();
+        desktop_update::cleanup_stale_portable_binary();
+    }
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -638,9 +642,22 @@ fn main() {
             tauri_plugin_spm_selftest::Builder::new()
                 .adb_resolver(spm_selftest::device_probe::resolve_adb)
                 .adb_watcher(false)
-                .on_warn(|scope, msg| {
-                    app_log::log_event("WARN", scope, msg);
-                })
+                .on_warn(
+                    |scope, msg| match app_log::check_internal_log_rate_limit() {
+                        app_log::RateDecision::Allow => app_log::log_event("WARN", scope, msg),
+                        app_log::RateDecision::AllowWithSuppressed(count) => {
+                            app_log::log_event(
+                                "WARN",
+                                "app_log",
+                                &format!(
+                                    "suppressed {count} internal log entries due to rate limit"
+                                ),
+                            );
+                            app_log::log_event("WARN", scope, msg);
+                        }
+                        app_log::RateDecision::Suppress => {}
+                    },
+                )
                 .on_op(|event| {
                     if event.elapsed_ms < 250 && event.error_code.is_none() {
                         return;
@@ -659,7 +676,20 @@ fn main() {
                     {
                         line.push_str(&format!(" meta={}", event.meta));
                     }
-                    app_log::log_event(level, "perf", &line);
+                    match app_log::check_internal_log_rate_limit() {
+                        app_log::RateDecision::Allow => app_log::log_event(level, "perf", &line),
+                        app_log::RateDecision::AllowWithSuppressed(count) => {
+                            app_log::log_event(
+                                "WARN",
+                                "app_log",
+                                &format!(
+                                    "suppressed {count} internal log entries due to rate limit"
+                                ),
+                            );
+                            app_log::log_event(level, "perf", &line);
+                        }
+                        app_log::RateDecision::Suppress => {}
+                    }
                 })
                 .build(),
         );
@@ -678,7 +708,9 @@ fn main() {
             {
                 window_tracker_setup.restore_and_attach(&window);
             }
-            if let Ok(cache_dir) = resolved_cache_root(app.handle()) {
+            if !smoke_test_enabled()
+                && let Ok(cache_dir) = resolved_cache_root(app.handle())
+            {
                 std::thread::spawn(move || {
                     spm_selftest::flash_core::execute::prune_flash_logs(&cache_dir);
                     spm_selftest::flash_core::logs::prune_vendor_logs(&cache_dir);
@@ -746,7 +778,6 @@ fn main() {
             firmware_source::python_download::flash_downloader_config_save,
             firmware_catalog::read_firmware_catalog,
             app_log_append,
-            app_log_path,
             app_log_overview,
             app_log_update_config,
             app_log_prune_now,
@@ -761,10 +792,10 @@ fn main() {
         .run(move |_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 window_tracker.flush();
+                log_job_memory("shutdown");
                 if let Some(guard) = single_instance_guard.as_mut() {
                     guard.release();
                 }
-                log_job_memory("shutdown");
             }
         });
 }

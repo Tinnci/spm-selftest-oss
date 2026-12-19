@@ -75,7 +75,6 @@
     "allow-check-desktop-update",
     "allow-install-desktop-update",
     "allow-app-log-append",
-    "allow-app-log-path",
     "allow-app-log-overview",
     "allow-app-log-update-config",
     "allow-app-log-prune-now",

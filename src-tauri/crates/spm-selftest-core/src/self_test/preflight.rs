@@ -98,6 +98,8 @@ pub struct PreflightProgressEvent {
     pub completed: u32,
     pub total: u32,
     pub percent: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 const CHECKLIST_ROLES: [&str; 6] = [
@@ -396,6 +398,7 @@ fn extract_preflight_metadata(
             1
         },
         percent: 15,
+        run_id: None,
     });
     if metadata.target_files_error.is_some() {
         return Ok(metadata);
@@ -617,6 +620,7 @@ pub fn self_test_preflight_release_with_events(
             completed: 1,
             total: 1,
             percent: 100,
+            run_id: None,
         });
     }
 
@@ -887,6 +891,7 @@ fn evaluate_directory_deliverables(
                     completed: completed_checklist,
                     total: total_checklist,
                     percent,
+                    run_id: None,
                 });
             }
             let is_zip = file_name.to_ascii_lowercase().ends_with(".zip");
@@ -947,6 +952,7 @@ fn evaluate_directory_deliverables(
                     completed: completed_checklist,
                     total: total_checklist,
                     percent,
+                    run_id: None,
                 });
             }
             deliverables.push(ReleaseDeliverable {
@@ -974,6 +980,7 @@ fn evaluate_directory_deliverables(
                     completed: completed_checklist,
                     total: total_checklist,
                     percent,
+                    run_id: None,
                 });
             }
             deliverables.push(ReleaseDeliverable {
@@ -995,6 +1002,7 @@ fn evaluate_directory_deliverables(
                 completed: completed_checklist,
                 total: total_checklist,
                 percent,
+                run_id: None,
             });
         }
     }

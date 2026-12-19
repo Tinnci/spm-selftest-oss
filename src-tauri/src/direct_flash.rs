@@ -60,7 +60,7 @@ pub async fn flash_resolve_version(
 ) -> Result<ResolvedFirmware, String> {
     if crate::firmware_source::python_download::is_approved_remote_firmware(&path) {
         return Err(
-            "This configured SMB firmware must be downloaded locally before inspection. Click Download and inspect locally."
+            "[remote_smb_unsupported] This configured SMB firmware must be downloaded locally before inspection. Click Download and inspect locally."
                 .into(),
         );
     }

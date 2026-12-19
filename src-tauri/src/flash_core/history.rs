@@ -1,10 +1,68 @@
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use super::types::{AdbReconnectStatus, DirectFlashResult, FlashEngine, FlashHistoryEntry};
 use super::vendor_runner::vendor_exit_warning;
 
 const MAX_HISTORY_ENTRIES: usize = 100;
+const HISTORY_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
+const HISTORY_LOCK_RETRY_MS: u64 = 15;
+
+#[derive(Debug)]
+enum HistoryLoadError {
+    Io(String),
+    Corrupt(String),
+}
+
+impl std::fmt::Display for HistoryLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(msg) | Self::Corrupt(msg) => f.write_str(msg),
+        }
+    }
+}
+
+struct HistoryLockGuard {
+    file: Option<File>,
+}
+
+impl Drop for HistoryLockGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+
+fn acquire_history_lock(history_path: &Path) -> Result<HistoryLockGuard, String> {
+    let parent = history_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    let lock_path = parent.join("flash-history.lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|err| err.to_string())?;
+    let deadline = Instant::now() + HISTORY_LOCK_TIMEOUT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(HistoryLockGuard { file: Some(file) }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if Instant::now() >= deadline {
+                    return Err("Timed out waiting for flash-history.lock".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(HISTORY_LOCK_RETRY_MS));
+            }
+            Err(std::fs::TryLockError::Error(err)) => return Err(err.to_string()),
+        }
+    }
+}
 
 pub fn extract_log_path_from_error(err: &str) -> Option<PathBuf> {
     let idx = err.rfind("Log: ")?;
@@ -121,25 +179,39 @@ pub fn history_file_path() -> Result<PathBuf, String> {
     crate::self_test::storage::data_file_path("flash-history.json")
 }
 
-pub fn load_history_from(path: &Path) -> Result<Vec<FlashHistoryEntry>, String> {
-    if !path.is_file() {
-        return Ok(Vec::new());
+fn load_history_typed(path: &Path) -> Result<Vec<FlashHistoryEntry>, HistoryLoadError> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(HistoryLoadError::Io(err.to_string())),
+    };
+    if !meta.is_file() {
+        return Err(HistoryLoadError::Io(format!(
+            "History path is not a regular file: {}",
+            path.display()
+        )));
     }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let bytes = fs::read(path).map_err(|error| HistoryLoadError::Io(error.to_string()))?;
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+    serde_json::from_slice(&bytes).map_err(|error| HistoryLoadError::Corrupt(error.to_string()))
+}
+
+pub fn load_history_from(path: &Path) -> Result<Vec<FlashHistoryEntry>, String> {
+    load_history_typed(path).map_err(|err| err.to_string())
 }
 
 fn append_history_to_inner(
     path: &Path,
     entry: FlashHistoryEntry,
 ) -> Result<(Vec<FlashHistoryEntry>, Option<String>), String> {
+    let _lock = acquire_history_lock(path)?;
     let mut warning = None;
-    let mut list = match load_history_from(path) {
+    let mut list = match load_history_typed(path) {
         Ok(items) => items,
-        Err(err) => {
+        Err(HistoryLoadError::Io(err)) => return Err(err),
+        Err(HistoryLoadError::Corrupt(err)) => {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
@@ -359,6 +431,37 @@ mod tests {
             std::fs::read(backups[0].path()).unwrap(),
             b"{not-valid-json"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_history_does_not_wipe_on_io_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-history-io-{}-{}",
+            std::process::id(),
+            crate::flash_core::logs::next_log_seq()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let history_path = dir.join("flash-history.json");
+        std::fs::create_dir(&history_path).unwrap();
+
+        let entry = build_history_entry(
+            "D:\\fw",
+            "demo.pac",
+            FlashEngine::Unisoc,
+            "COM5",
+            None,
+            Some(5),
+            Err("Failed. Log: C:\\logs\\flash-1.log"),
+        );
+        assert!(super::append_history_to_inner(&history_path, entry).is_err());
+        assert!(history_path.is_dir());
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert!(backups.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

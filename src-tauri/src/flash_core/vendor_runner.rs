@@ -13,6 +13,20 @@ use super::vendor_parser::{VendorParsedUpdate, VendorStreamParser, is_vendor_por
 
 const MAX_VENDOR_LINE_BYTES: usize = 8192;
 const MAX_VENDOR_RAW_LOG_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_VENDOR_QUEUE_CHUNKS: usize = 2048;
+const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+const PIPE_EOF_POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PipeStream {
+    Stdout,
+    Stderr,
+}
+
+struct PipeChunk {
+    stream: PipeStream,
+    data: Vec<u8>,
+}
 
 struct ChildKillGuard(Option<Child>);
 
@@ -97,8 +111,9 @@ impl CappedLogWriter {
 
 fn spawn_pipe_pump<R: Read + Send + 'static>(
     mut stream: R,
+    kind: PipeStream,
     writer: Arc<Mutex<CappedLogWriter>>,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::SyncSender<PipeChunk>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let mut buf = [0_u8; 4096];
@@ -109,7 +124,10 @@ fn spawn_pipe_pump<R: Read + Send + 'static>(
                     if let Ok(mut guard) = writer.lock() {
                         guard.write_bytes(&buf[..n]);
                     }
-                    let _ = tx.send(buf[..n].to_vec());
+                    let _ = tx.try_send(PipeChunk {
+                        stream: kind,
+                        data: buf[..n].to_vec(),
+                    });
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
@@ -118,19 +136,47 @@ fn spawn_pipe_pump<R: Read + Send + 'static>(
     })
 }
 
+fn utf8_safe_prefix_inner(bytes: &[u8], max_len: usize, hold_incomplete_tail: bool) -> &[u8] {
+    let cap = bytes.len().min(max_len);
+    let mut end = cap;
+    if bytes.len() > max_len {
+        while end > 0 && (bytes[end] & 0b1100_0000) == 0b1000_0000 {
+            end -= 1;
+        }
+        if end == 0 {
+            end = cap;
+        }
+    }
+    if hold_incomplete_tail && end > 0 {
+        let min_start = end.saturating_sub(4);
+        let mut check = end;
+        while check > min_start {
+            check -= 1;
+            let b = bytes[check];
+            if (b & 0b1100_0000) != 0b1000_0000 {
+                let expected = if b < 0x80 {
+                    1
+                } else if (b & 0b1110_0000) == 0b1100_0000 {
+                    2
+                } else if (b & 0b1111_0000) == 0b1110_0000 {
+                    3
+                } else if (b & 0b1111_1000) == 0b1111_0000 {
+                    4
+                } else {
+                    1
+                };
+                if end - check < expected {
+                    end = check;
+                }
+                break;
+            }
+        }
+    }
+    &bytes[..end]
+}
+
 fn utf8_safe_prefix(bytes: &[u8], max_len: usize) -> &[u8] {
-    if bytes.len() <= max_len {
-        return bytes;
-    }
-    let mut end = max_len;
-    while end > 0 && (bytes[end] & 0b1100_0000) == 0b1000_0000 {
-        end -= 1;
-    }
-    if end == 0 {
-        &bytes[..max_len]
-    } else {
-        &bytes[..end]
-    }
+    utf8_safe_prefix_inner(bytes, max_len, false)
 }
 
 pub(crate) fn drain_vendor_lines(buf: &mut Vec<u8>, eof: bool) -> Vec<String> {
@@ -150,7 +196,10 @@ pub(crate) fn drain_vendor_lines(buf: &mut Vec<u8>, eof: bool) -> Vec<String> {
             continue;
         }
         if buf.len() >= MAX_VENDOR_LINE_BYTES {
-            let cut = utf8_safe_prefix(buf, MAX_VENDOR_LINE_BYTES).len();
+            let cut = utf8_safe_prefix_inner(buf, MAX_VENDOR_LINE_BYTES, !eof).len();
+            if cut == 0 {
+                break;
+            }
             let chunk: Vec<u8> = buf.drain(..cut).collect();
             let text = String::from_utf8_lossy(&chunk).trim().to_owned();
             if !text.is_empty() {
@@ -168,6 +217,30 @@ pub(crate) fn drain_vendor_lines(buf: &mut Vec<u8>, eof: bool) -> Vec<String> {
         }
     }
     lines
+}
+
+fn push_stream_chunk(stdout_buf: &mut Vec<u8>, stderr_buf: &mut Vec<u8>, chunk: PipeChunk) {
+    let target = match chunk.stream {
+        PipeStream::Stdout => stdout_buf,
+        PipeStream::Stderr => stderr_buf,
+    };
+    let cap = MAX_VENDOR_LINE_BYTES.saturating_mul(8);
+    if target.len() < cap {
+        let take = chunk.data.len().min(cap - target.len());
+        target.extend_from_slice(&chunk.data[..take]);
+    }
+}
+
+fn join_pumps_bounded(mut pumps: Vec<thread::JoinHandle<()>>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while pumps.iter().any(|handle| !handle.is_finished()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    for handle in pumps.drain(..) {
+        if handle.is_finished() {
+            let _ = handle.join();
+        }
+    }
 }
 
 pub fn vendor_exit_warning(exit_code: i32) -> Option<String> {
@@ -223,33 +296,47 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut guard = ChildKillGuard::new(cmd.spawn().map_err(|error| error.to_string())?);
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::sync_channel::<PipeChunk>(MAX_VENDOR_QUEUE_CHUNKS);
     let mut pumps = Vec::new();
     if let Some(child) = guard.as_mut() {
         if let Some(stdout) = child.stdout.take() {
-            pumps.push(spawn_pipe_pump(stdout, Arc::clone(&writer), tx.clone()));
+            pumps.push(spawn_pipe_pump(
+                stdout,
+                PipeStream::Stdout,
+                Arc::clone(&writer),
+                tx.clone(),
+            ));
         }
         if let Some(stderr) = child.stderr.take() {
-            pumps.push(spawn_pipe_pump(stderr, Arc::clone(&writer), tx.clone()));
+            pumps.push(spawn_pipe_pump(
+                stderr,
+                PipeStream::Stderr,
+                Arc::clone(&writer),
+                tx.clone(),
+            ));
         }
     }
     drop(tx);
 
     let mut parser = VendorStreamParser::with_partition_plan(engine, partition_plan);
-    let mut complete = Vec::new();
+    let mut stdout_buf = Vec::new();
+    let mut stderr_buf = Vec::new();
+    let mut saw_eof = false;
     loop {
-        let mut saw_eof = false;
-        loop {
-            match rx.try_recv() {
-                Ok(chunk) => complete.extend_from_slice(&chunk),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    saw_eof = true;
-                    break;
+        if !saw_eof {
+            loop {
+                match rx.try_recv() {
+                    Ok(chunk) => push_stream_chunk(&mut stdout_buf, &mut stderr_buf, chunk),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        saw_eof = true;
+                        break;
+                    }
                 }
             }
         }
-        let lines = drain_vendor_lines(&mut complete, saw_eof);
+        let mut lines = drain_vendor_lines(&mut stdout_buf, saw_eof);
+        lines.extend(drain_vendor_lines(&mut stderr_buf, saw_eof));
         for text in lines {
             let parsed = parser.observe(&text);
             if let Err(err) = on_tick(Some((&text, parsed)), &mut parser) {
@@ -265,13 +352,13 @@ where
             .map_err(|error| error.to_string())?;
         if let Some(status) = status {
             guard.disarm();
-            for handle in pumps.drain(..) {
-                let _ = handle.join();
-            }
+            join_pumps_bounded(pumps, PIPE_JOIN_TIMEOUT);
             while let Ok(chunk) = rx.try_recv() {
-                complete.extend_from_slice(&chunk);
+                push_stream_chunk(&mut stdout_buf, &mut stderr_buf, chunk);
             }
-            for text in drain_vendor_lines(&mut complete, true) {
+            let mut tail_lines = drain_vendor_lines(&mut stdout_buf, true);
+            tail_lines.extend(drain_vendor_lines(&mut stderr_buf, true));
+            for text in tail_lines {
                 let parsed = parser.observe(&text);
                 if let Err(err) = on_tick(Some((&text, parsed)), &mut parser) {
                     append_abort_footer(&writer, &err);
@@ -293,9 +380,16 @@ where
             append_abort_footer(&writer, &err);
             return Err(err);
         }
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(chunk) => complete.extend_from_slice(&chunk),
-            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {}
+        if saw_eof {
+            thread::sleep(PIPE_EOF_POLL_INTERVAL);
+        } else {
+            match rx.recv_timeout(PIPE_EOF_POLL_INTERVAL) {
+                Ok(chunk) => push_stream_chunk(&mut stdout_buf, &mut stderr_buf, chunk),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    saw_eof = true;
+                }
+            }
         }
     }
 }
@@ -500,7 +594,10 @@ pub fn run_vendor_streaming(
 
 #[cfg(test)]
 mod tests {
-    use super::{CappedLogWriter, ChildKillGuard, MAX_VENDOR_LINE_BYTES, drain_vendor_lines};
+    use super::{
+        CappedLogWriter, MAX_VENDOR_LINE_BYTES, PipeChunk, PipeStream, drain_vendor_lines,
+        push_stream_chunk,
+    };
 
     #[test]
     fn drains_cr_lf_lines_and_caps_unbounded_line_length_at_8_kib() {
@@ -554,9 +651,63 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[test]
+    fn holds_incomplete_trailing_utf8_at_exact_line_limit() {
+        let mut buf = vec![b'a'; MAX_VENDOR_LINE_BYTES - 1];
+        buf.push("中".as_bytes()[0]);
+        let lines = drain_vendor_lines(&mut buf, false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].len(), MAX_VENDOR_LINE_BYTES - 1);
+        assert_eq!(buf, vec!["中".as_bytes()[0]]);
+
+        buf.extend_from_slice(&"中".as_bytes()[1..]);
+        let rest = drain_vendor_lines(&mut buf, true);
+        assert_eq!(rest, vec!["中"]);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn keeps_stdout_and_stderr_lines_separated() {
+        let mut stdout_buf = Vec::new();
+        let mut stderr_buf = Vec::new();
+        push_stream_chunk(
+            &mut stdout_buf,
+            &mut stderr_buf,
+            PipeChunk {
+                stream: PipeStream::Stdout,
+                data: b"Download Result = ".to_vec(),
+            },
+        );
+        push_stream_chunk(
+            &mut stdout_buf,
+            &mut stderr_buf,
+            PipeChunk {
+                stream: PipeStream::Stderr,
+                data: b"warning: transient\n".to_vec(),
+            },
+        );
+        push_stream_chunk(
+            &mut stdout_buf,
+            &mut stderr_buf,
+            PipeChunk {
+                stream: PipeStream::Stdout,
+                data: b"Passed;\n".to_vec(),
+            },
+        );
+        assert_eq!(
+            drain_vendor_lines(&mut stdout_buf, false),
+            vec!["Download Result = Passed;"]
+        );
+        assert_eq!(
+            drain_vendor_lines(&mut stderr_buf, false),
+            vec!["warning: transient"]
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn child_kill_guard_terminates_process_on_drop() {
+        use super::ChildKillGuard;
         let child = std::process::Command::new("sleep")
             .arg("30")
             .spawn()

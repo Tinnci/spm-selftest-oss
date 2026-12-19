@@ -1,12 +1,13 @@
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
-use regex::Regex;
+use regex::{NoExpand, Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -24,13 +25,26 @@ const RATE_LIMIT_WINDOW: Duration = Duration::from_secs(1);
 const RATE_LIMIT_MAX_PER_WINDOW: u32 = 60;
 const ROTATE_LOCK_RETRIES: usize = 5;
 const ROTATE_LOCK_RETRY_MS: u64 = 15;
-const ROTATE_LOCK_STALE_SECS: u64 = 10;
+
+#[derive(Debug, Clone)]
+struct CachedLogConfig {
+    config: LogConfig,
+    stamp: Option<(u64, SystemTime)>,
+}
+
+#[derive(Debug, Default)]
+struct LogConfigCache {
+    generation: u64,
+    entries: HashMap<PathBuf, CachedLogConfig>,
+}
 
 static APP_LOG_LOCK: Mutex<()> = Mutex::new(());
 static CACHED_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 static CACHED_APP_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
-static LOG_CONFIG_CACHE: Mutex<Option<(PathBuf, LogConfig)>> = Mutex::new(None);
+static LOG_CONFIG_CACHE: Mutex<Option<LogConfigCache>> = Mutex::new(None);
 static APP_LOG_RATE_STATE: Mutex<Option<RateWindow>> = Mutex::new(None);
+static INTERNAL_LOG_RATE_STATE: Mutex<Option<RateWindow>> = Mutex::new(None);
+static BUNDLE_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static LOG_ERROR_COUNT: AtomicU64 = AtomicU64::new(0);
 static ROTATION_ERROR_COUNT: AtomicU64 = AtomicU64::new(0);
 static SERIAL_KV_RE: OnceLock<Regex> = OnceLock::new();
@@ -163,13 +177,31 @@ pub fn log_config_path() -> Result<PathBuf, String> {
     crate::self_test::storage::data_file_path("log-config.json")
 }
 
-pub fn load_log_config_from_with_warn(path: &Path, mut warn: impl FnMut(&str)) -> LogConfig {
-    if let Ok(guard) = LOG_CONFIG_CACHE.lock()
-        && let Some((cached_path, cached_cfg)) = guard.as_ref()
-        && cached_path == path
-    {
-        return cached_cfg.clone();
-    }
+fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file())
+        .and_then(|meta| Some((meta.len(), meta.modified().ok()?)))
+}
+
+fn load_log_config_with_cache(
+    cache: &Mutex<Option<LogConfigCache>>,
+    path: &Path,
+    mut warn: impl FnMut(&str),
+) -> LogConfig {
+    let disk_stamp = file_stamp(path);
+    let start_gen = {
+        let guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = guard.as_ref();
+        if let Some(entry) = state.and_then(|s| s.entries.get(path))
+            && entry.stamp == disk_stamp
+        {
+            return entry.config.clone();
+        }
+        state.map(|s| s.generation).unwrap_or(0)
+    };
     let (loaded, backup): (LogConfig, Option<PathBuf>) =
         crate::self_test::storage::load_json_or_backup_default(path);
     if let Some(backup_path) = backup {
@@ -179,10 +211,28 @@ pub fn load_log_config_from_with_warn(path: &Path, mut warn: impl FnMut(&str)) -
         ));
     }
     let loaded = loaded.clamped();
-    if let Ok(mut guard) = LOG_CONFIG_CACHE.lock() {
-        *guard = Some((path.to_path_buf(), loaded.clone()));
+    let after_stamp = file_stamp(path);
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = guard.get_or_insert_with(LogConfigCache::default);
+    if state.generation == start_gen {
+        if state.entries.len() >= 64 && !state.entries.contains_key(path) {
+            state.entries.clear();
+        }
+        state.entries.insert(
+            path.to_path_buf(),
+            CachedLogConfig {
+                config: loaded.clone(),
+                stamp: after_stamp,
+            },
+        );
     }
     loaded
+}
+
+pub fn load_log_config_from_with_warn(path: &Path, warn: impl FnMut(&str)) -> LogConfig {
+    load_log_config_with_cache(&LOG_CONFIG_CACHE, path, warn)
 }
 
 pub fn load_log_config_from(path: &Path) -> LogConfig {
@@ -204,13 +254,34 @@ pub fn load_log_config() -> LogConfig {
     cfg
 }
 
-pub fn save_log_config_to(path: &Path, config: LogConfig) -> Result<LogConfig, String> {
+fn save_log_config_to_with_cache(
+    cache: &Mutex<Option<LogConfigCache>>,
+    path: &Path,
+    config: LogConfig,
+) -> Result<LogConfig, String> {
     let clamped = config.clamped();
     crate::self_test::storage::save_json_atomic(path, &clamped)?;
-    if let Ok(mut guard) = LOG_CONFIG_CACHE.lock() {
-        *guard = Some((path.to_path_buf(), clamped.clone()));
+    let stamp = file_stamp(path);
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let state = guard.get_or_insert_with(LogConfigCache::default);
+    state.generation = state.generation.saturating_add(1);
+    if state.entries.len() >= 64 && !state.entries.contains_key(path) {
+        state.entries.clear();
     }
+    state.entries.insert(
+        path.to_path_buf(),
+        CachedLogConfig {
+            config: clamped.clone(),
+            stamp,
+        },
+    );
     Ok(clamped)
+}
+
+pub fn save_log_config_to(path: &Path, config: LogConfig) -> Result<LogConfig, String> {
+    save_log_config_to_with_cache(&LOG_CONFIG_CACHE, path, config)
 }
 
 pub fn save_log_config(config: LogConfig) -> Result<LogConfig, String> {
@@ -285,33 +356,15 @@ pub fn write_crash_marker_to(path: &Path, marker: &CrashMarker) {
     let Ok(bytes) = serde_json::to_vec_pretty(&sanitized) else {
         return;
     };
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
+    let target = if path
+        .parent()
+        .is_some_and(|parent| parent.as_os_str().is_empty())
     {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = path.with_file_name(format!(".crash-marker.json.tmp-{}", std::process::id()));
-    let wrote = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp)
-        .and_then(|mut file| {
-            file.write_all(&bytes)?;
-            file.flush()
-        })
-        .is_ok();
-    if !wrote {
-        let _ = fs::remove_file(&tmp);
-        return;
-    }
-    #[cfg(windows)]
-    if fs::symlink_metadata(path).is_ok() {
-        let _ = fs::remove_file(path);
-    }
-    if fs::rename(&tmp, path).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+        Path::new(".").join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let _ = crate::self_test::storage::write_atomic(&target, &bytes);
 }
 
 pub fn write_crash_marker(marker: &CrashMarker) {
@@ -365,6 +418,27 @@ fn strip_ansi_sequences(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
+        if ch == '\u{009b}' {
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009d}' | '\u{009e}' | '\u{009f}'
+        ) {
+            let mut prev_esc = false;
+            for next in chars.by_ref() {
+                if next == '\x07' || next == '\u{009c}' || (prev_esc && next == '\\') {
+                    break;
+                }
+                prev_esc = next == '\x1b';
+            }
+            continue;
+        }
         if ch == '\x1b' {
             match chars.peek().copied() {
                 Some('[') => {
@@ -376,7 +450,7 @@ fn strip_ansi_sequences(input: &str) -> String {
                     }
                     continue;
                 }
-                Some(']') => {
+                Some(']') | Some('P') | Some('X') | Some('^') | Some('_') => {
                     chars.next();
                     let mut prev_esc = false;
                     for next in chars.by_ref() {
@@ -402,7 +476,11 @@ fn strip_ansi_sequences(input: &str) -> String {
 fn is_bidi_or_line_sep(ch: char) -> bool {
     matches!(
         ch,
-        '\u{2028}'
+        '\u{0085}'
+            | '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{2028}'
             | '\u{2029}'
             | '\u{202a}'..='\u{202e}'
             | '\u{2066}'..='\u{2069}'
@@ -414,12 +492,15 @@ fn clean_control_chars(input: &str) -> String {
     let mut out = String::with_capacity(stripped.len());
     for ch in stripped.chars() {
         if ch == '\r' || ch == '\n' || ch == '\t' || is_bidi_or_line_sep(ch) {
-            if matches!(ch, '\r' | '\n' | '\t' | '\u{2028}' | '\u{2029}') {
+            if matches!(
+                ch,
+                '\r' | '\n' | '\t' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+            ) {
                 out.push(' ');
             }
             continue;
         }
-        if (ch as u32) < 0x20 || ch == '\x7f' {
+        if (ch as u32) < 0x20 || ch == '\x7f' || ('\u{0080}'..='\u{009f}').contains(&ch) {
             continue;
         }
         out.push(ch);
@@ -502,6 +583,42 @@ pub fn check_app_log_rate_limit() -> RateDecision {
     check_rate_limit_at(&mut guard, Instant::now(), RATE_LIMIT_MAX_PER_WINDOW)
 }
 
+pub fn check_internal_log_rate_limit() -> RateDecision {
+    let mut guard = INTERNAL_LOG_RATE_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    check_rate_limit_at(&mut guard, Instant::now(), RATE_LIMIT_MAX_PER_WINDOW)
+}
+
+fn replace_file_atomic(tmp: &Path, dest: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+
+        let src: Vec<u16> = tmp.as_os_str().encode_wide().chain([0]).collect();
+        let dst: Vec<u16> = dest.as_os_str().encode_wide().chain([0]).collect();
+        let ok = unsafe {
+            MoveFileExW(
+                src.as_ptr(),
+                dst.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error().to_string())
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(tmp, dest).map_err(|err| err.to_string())
+    }
+}
+
 pub fn rotated_log_path(path: &Path) -> PathBuf {
     let mut name: OsString = path
         .file_name()
@@ -515,12 +632,14 @@ pub fn rotated_log_path(path: &Path) -> PathBuf {
 }
 
 struct RotateLockGuard {
-    path: PathBuf,
+    file: Option<File>,
 }
 
 impl Drop for RotateLockGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if let Some(file) = self.file.take() {
+            let _ = file.unlock();
+        }
     }
 }
 
@@ -532,28 +651,25 @@ fn acquire_rotate_lock(path: &Path) -> Option<RotateLockGuard> {
     name.push(".lock");
     let lock_path = path
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.join(&name))
         .unwrap_or_else(|| PathBuf::from(&name));
-    for _ in 0..ROTATE_LOCK_RETRIES {
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock_path)
-        {
-            Ok(_) => return Some(RotateLockGuard { path: lock_path }),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let stale = fs::symlink_metadata(&lock_path)
-                    .and_then(|meta| meta.modified())
-                    .ok()
-                    .and_then(|modified| modified.elapsed().ok())
-                    .is_some_and(|age| age >= Duration::from_secs(ROTATE_LOCK_STALE_SECS));
-                if stale {
-                    let _ = fs::remove_file(&lock_path);
-                    continue;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()?;
+    for attempt in 0..ROTATE_LOCK_RETRIES {
+        match file.try_lock() {
+            Ok(()) => return Some(RotateLockGuard { file: Some(file) }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if attempt + 1 < ROTATE_LOCK_RETRIES {
+                    std::thread::sleep(Duration::from_millis(ROTATE_LOCK_RETRY_MS));
                 }
-                std::thread::sleep(Duration::from_millis(ROTATE_LOCK_RETRY_MS));
             }
-            Err(_) => return None,
+            Err(std::fs::TryLockError::Error(_)) => return None,
         }
     }
     None
@@ -569,7 +685,9 @@ fn try_rotate_log(path: &Path, max_bytes: u64) {
     if !meta.is_file() || meta.len() < max_bytes {
         return;
     }
-    let _lock = acquire_rotate_lock(path);
+    let Some(_lock) = acquire_rotate_lock(path) else {
+        return;
+    };
     let Ok(meta_locked) = fs::symlink_metadata(path) else {
         return;
     };
@@ -579,10 +697,7 @@ fn try_rotate_log(path: &Path, max_bytes: u64) {
     let backup = rotated_log_path(path);
     let mut rotated = false;
     for attempt in 0..3 {
-        if backup.exists() {
-            let _ = fs::remove_file(&backup);
-        }
-        if fs::rename(path, &backup).is_ok() {
+        if replace_file_atomic(path, &backup).is_ok() {
             rotated = true;
             break;
         }
@@ -648,8 +763,15 @@ pub fn append_log_to(path: &Path, level: &str, scope: &str, message: &str) -> Re
 
 pub fn append_panic_log_to(path: &Path, message: &str, max_bytes: u64) {
     let sanitized = format_log_line("ERROR", "panic", message);
-    let written = if let Ok(_guard) = APP_LOG_LOCK.try_lock() {
-        if let Some(parent) = path.parent() {
+    let guard = match APP_LOG_LOCK.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    };
+    let written = if let Some(_guard) = guard {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             let _ = fs::create_dir_all(parent);
         }
         try_rotate_log(path, max_bytes);
@@ -666,7 +788,9 @@ pub fn append_panic_log_to(path: &Path, message: &str, max_bytes: u64) {
         false
     };
     if !written {
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             let _ = fs::create_dir_all(parent);
         }
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
@@ -678,10 +802,18 @@ pub fn append_panic_log_to(path: &Path, message: &str, max_bytes: u64) {
 
 pub fn append_panic_log(message: &str) {
     if let Some(path) = try_app_log_file_path_nonblocking() {
+        let cfg_path = try_data_dir_nonblocking().map(|dir| dir.join("log-config.json"));
         let max_bytes = LOG_CONFIG_CACHE
             .try_lock()
             .ok()
-            .and_then(|guard| guard.as_ref().map(|(_, cfg)| cfg.max_app_log_mb))
+            .and_then(|guard| {
+                let state = guard.as_ref()?;
+                let key = cfg_path.as_ref()?;
+                state
+                    .entries
+                    .get(key)
+                    .map(|entry| entry.config.max_app_log_mb)
+            })
             .unwrap_or_else(|| LogConfig::default().max_app_log_mb)
             .saturating_mul(1024 * 1024);
         append_panic_log_to(&path, message, max_bytes);
@@ -756,11 +888,26 @@ fn collect_redaction_patterns() -> Vec<(String, &'static str)> {
     patterns
 }
 
-pub fn redact_diagnostic_text(input: &str, patterns: &[(String, &'static str)]) -> String {
+fn replace_env_pattern(input: &str, needle: &str, token: &str, case_insensitive: bool) -> String {
+    if !case_insensitive {
+        return input.replace(needle, token);
+    }
+    RegexBuilder::new(&regex::escape(needle))
+        .case_insensitive(true)
+        .build()
+        .map(|re| re.replace_all(input, NoExpand(token)).into_owned())
+        .unwrap_or_else(|_| input.replace(needle, token))
+}
+
+fn redact_diagnostic_text_with_case(
+    input: &str,
+    patterns: &[(String, &'static str)],
+    case_insensitive_paths: bool,
+) -> String {
     let mut out = input.to_owned();
     for (needle, token) in patterns {
         if needle.len() >= 3 {
-            out = out.replace(needle.as_str(), token);
+            out = replace_env_pattern(&out, needle.as_str(), token, case_insensitive_paths);
         }
     }
     let home_unix =
@@ -769,16 +916,23 @@ pub fn redact_diagnostic_text(input: &str, patterns: &[(String, &'static str)]) 
         Regex::new(r"(?i)([A-Z]:[\\/]+Users[\\/]+)[^\\/\s:,;\x22\x27\]]+").unwrap()
     });
     let serial_kv = SERIAL_KV_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b(serial|device_serial|adb_serial)(\s*[:=]\s*)[^\s,;\]\x22\x27]+")
-            .unwrap()
+        Regex::new(
+            r"(?i)(^|[^A-Za-z0-9_])((?:fastboot_serial|adb_serial|device_serial|serial))([\x22\x27]?\s*[:=]\s*[\x22\x27]?)([^\s,;\]\}\x22\x27]+)",
+        )
+        .unwrap()
     });
     let cli_serial = CLI_SERIAL_RE.get_or_init(|| {
-        Regex::new(r"(?i)\b((?:adb|fastboot)(?:\.exe)?\s+-s\s+)[^\s\x22\x27]+").unwrap()
+        Regex::new(r"(?i)\b((?:adb|fastboot)(?:\.exe)?\s+-s\s+[\x22\x27]?)([^\s\x22\x27]+)")
+            .unwrap()
     });
     let out = home_unix.replace_all(&out, "${1}<USER>");
     let out = home_win.replace_all(&out, "${1}<USER>");
-    let out = serial_kv.replace_all(&out, "${1}${2}<REDACTED>");
+    let out = serial_kv.replace_all(&out, "${1}${2}${3}<REDACTED>");
     cli_serial.replace_all(&out, "${1}<REDACTED>").into_owned()
+}
+
+pub fn redact_diagnostic_text(input: &str, patterns: &[(String, &'static str)]) -> String {
+    redact_diagnostic_text_with_case(input, patterns, cfg!(windows))
 }
 
 fn read_non_symlink_tail(path: &Path, max_bytes: u64) -> Option<(String, u64, bool)> {
@@ -865,8 +1019,9 @@ pub fn export_diagnostic_bundle_to(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    let seq = BUNDLE_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_path = out_path.with_file_name(format!(
-        ".{}.tmp-{}",
+        ".{}.tmp-{}-{seq}",
         out_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -884,7 +1039,11 @@ pub fn export_diagnostic_bundle_to(
     let vendor_stats = crate::flash_core::logs::vendor_logs_stats(cache_root);
 
     let write_res = (|| -> Result<(usize, bool), String> {
-        let file = fs::File::create(&tmp_path).map_err(|err| err.to_string())?;
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|err| err.to_string())?;
         let mut writer = ZipWriter::new(file);
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         let mut entries = Vec::new();
@@ -980,7 +1139,8 @@ pub fn export_diagnostic_bundle_to(
         writer
             .write_all(meta_json.as_bytes())
             .map_err(|err| err.to_string())?;
-        writer.finish().map_err(|err| err.to_string())?;
+        let file = writer.finish().map_err(|err| err.to_string())?;
+        file.sync_all().map_err(|err| err.to_string())?;
         Ok((included_files, has_crash_marker))
     })();
 
@@ -991,13 +1151,14 @@ pub fn export_diagnostic_bundle_to(
             return Err(err);
         }
     };
-    #[cfg(windows)]
-    if out_path.exists() {
-        let _ = fs::remove_file(out_path);
-    }
-    fs::rename(&tmp_path, out_path).map_err(|err| {
+    if let Ok(meta) = fs::symlink_metadata(out_path)
+        && meta.file_type().is_symlink()
+    {
         let _ = fs::remove_file(&tmp_path);
-        err.to_string()
+        return Err("Refusing to overwrite symlink destination".to_owned());
+    }
+    replace_file_atomic(&tmp_path, out_path).inspect_err(|_| {
+        let _ = fs::remove_file(&tmp_path);
     })?;
     let size_bytes = non_symlink_file_len(out_path);
     Ok(DiagnosticBundleResult {
@@ -1103,8 +1264,8 @@ mod tests {
         assert_eq!(sanitize_scope("a[b]c\x1b[31m\x00"), "a_b_c");
         assert_eq!(sanitize_scope(&"x".repeat(90)).chars().count(), 64);
 
-        let dirty = "ok\x1b[31mred\x1b[0m\x1b]0;title\x07\x00\u{202e}\u{2028}end";
-        assert_eq!(sanitize_message(dirty), "okred end");
+        let dirty = "ok\x1b[31mred\x1b[0m\x1b]0;title\x07\x1bPsecret\x1b\\\x00\u{202e}\u{200f}\u{009b}31m\u{009d}0;osc\u{009c}\u{0085}\u{2028}end";
+        assert_eq!(sanitize_message(dirty), "okred  end");
 
         let multibyte = "中".repeat(2000);
         let truncated = sanitize_message(&multibyte);
@@ -1130,8 +1291,11 @@ mod tests {
         let dir = temp_dir("cfg");
         fs::create_dir_all(&dir).unwrap();
         let cfg_path = dir.join("log-config.json");
+        let other_path = dir.join("other-log-config.json");
+        let local_cache: Mutex<Option<LogConfigCache>> = Mutex::new(None);
 
-        let saved = save_log_config_to(
+        let saved = save_log_config_to_with_cache(
+            &local_cache,
             &cfg_path,
             LogConfig {
                 max_flash_log_files: 1,
@@ -1146,10 +1310,61 @@ mod tests {
         assert_eq!(saved.max_flash_log_mb, 10);
         assert_eq!(saved.max_app_log_mb, 20);
 
-        fs::write(&cfg_path, b"{not-json").unwrap();
-        assert_eq!(load_log_config_from(&cfg_path), saved);
+        save_log_config_to_with_cache(&local_cache, &other_path, LogConfig::default()).unwrap();
+        assert_eq!(
+            load_log_config_with_cache(&local_cache, &cfg_path, |_| {}),
+            saved
+        );
 
-        let updated = save_log_config_to(
+        let stale = LogConfig {
+            max_app_log_mb: 3,
+            ..saved.clone()
+        };
+        if let Ok(mut guard) = local_cache.lock()
+            && let Some(state) = guard.as_mut()
+        {
+            state.generation = state.generation.saturating_add(1);
+            state.entries.insert(
+                cfg_path.clone(),
+                CachedLogConfig {
+                    config: saved.clone(),
+                    stamp: file_stamp(&cfg_path),
+                },
+            );
+        }
+        let stale_gen = {
+            let guard = local_cache.lock().unwrap();
+            guard.as_ref().unwrap().generation.saturating_sub(1)
+        };
+        {
+            let mut guard = local_cache.lock().unwrap();
+            let state = guard.as_mut().unwrap();
+            if state.generation == stale_gen {
+                state.entries.insert(
+                    cfg_path.clone(),
+                    CachedLogConfig {
+                        config: stale,
+                        stamp: None,
+                    },
+                );
+            }
+        }
+        assert_eq!(
+            load_log_config_with_cache(&local_cache, &cfg_path, |_| {}),
+            saved
+        );
+
+        fs::write(&cfg_path, b"{not-json").unwrap();
+        let mut warnings = Vec::new();
+        assert_eq!(
+            load_log_config_with_cache(&local_cache, &cfg_path, |msg| warnings
+                .push(msg.to_owned())),
+            LogConfig::default()
+        );
+        assert_eq!(warnings.len(), 1);
+
+        let updated = save_log_config_to_with_cache(
+            &local_cache,
             &cfg_path,
             LogConfig {
                 max_app_log_mb: 5,
@@ -1157,7 +1372,10 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(load_log_config_from(&cfg_path), updated);
+        assert_eq!(
+            load_log_config_with_cache(&local_cache, &cfg_path, |_| {}),
+            updated
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1350,6 +1568,39 @@ mod tests {
             .unwrap();
         assert!(newest_flash.starts_with("[truncated to last "));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redacts_fastboot_serial_quoted_json_and_case_insensitive_env_paths() {
+        let patterns = vec![(
+            r"D:\Profiles\Alice\AppData\Local".to_owned(),
+            "<LOCALAPPDATA>",
+        )];
+        let input = r#"fastboot_serial: FB998877 adb_serial: ADB111 "serial": "JSON222" serial="QUOTED333" adb -s "CLI444" path=d:\profiles\alice\appdata\local\logs"#;
+        let redacted = redact_diagnostic_text_with_case(input, &patterns, true);
+        assert!(!redacted.contains("FB998877"));
+        assert!(!redacted.contains("ADB111"));
+        assert!(!redacted.contains("JSON222"));
+        assert!(!redacted.contains("QUOTED333"));
+        assert!(!redacted.contains("CLI444"));
+        assert!(!redacted.to_ascii_lowercase().contains("alice"));
+        assert!(redacted.contains("<LOCALAPPDATA>"));
+    }
+
+    #[test]
+    fn append_panic_log_recovers_poisoned_app_log_lock() {
+        let dir = temp_dir("panic-poisoned");
+        let log_path = dir.join("app.log");
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = APP_LOG_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            panic!("poison test lock");
+        });
+        append_panic_log_to(&log_path, "after poison", 1024);
+        let text = fs::read_to_string(&log_path).unwrap();
+        assert!(text.contains("[ERROR] [panic] after poison"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -867,7 +867,7 @@ type InspectedPackageEntries = (Vec<FirmwareCandidate>, Vec<FastbootImage>, Vec<
 
 fn inspect_zip_entries(archive_path: &Path) -> Result<InspectedPackageEntries, String> {
     super::archive::ensure_not_dlp_encrypted(archive_path)?;
-    let file = File::open(archive_path).map_err(|error| error.to_string())?;
+    let file = File::open(archive_path).map_err(|error| format!("[io_error] {error}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
     let mut candidates = Vec::new();
     let mut images = Vec::new();
@@ -1073,8 +1073,12 @@ pub fn resolve_version(
 ) -> Result<ResolvedFirmware, String> {
     let normalized = normalize_path(raw_path)?;
     let is_remote = is_remote_path(&normalized);
-    let metadata = fs::metadata(&normalized)
-        .map_err(|error| format!("Could not access {}: {error}", normalized.display()))?;
+    let metadata = fs::metadata(&normalized).map_err(|error| {
+        format!(
+            "[io_error] Could not access {}: {error}",
+            normalized.display()
+        )
+    })?;
 
     if metadata.is_file() {
         if metadata.len() == 0 {

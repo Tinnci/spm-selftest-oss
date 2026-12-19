@@ -17,7 +17,7 @@ const MIN_OVERLAP_X: i64 = 120;
 const MIN_OVERLAP_Y: i64 = 80;
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowState {
     pub x: Option<i32>,
@@ -25,6 +25,8 @@ pub struct WindowState {
     pub width: u32,
     pub height: u32,
     pub maximized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_factor: Option<f64>,
 }
 
 impl Default for WindowState {
@@ -35,16 +37,18 @@ impl Default for WindowState {
             width: DEFAULT_WIDTH,
             height: DEFAULT_HEIGHT,
             maximized: false,
+            scale_factor: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MonitorRect {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+    pub scale_factor: f64,
 }
 
 pub fn window_state_path() -> Result<PathBuf, String> {
@@ -83,7 +87,38 @@ fn overlap_len(a_start: i64, a_len: i64, b_start: i64, b_len: i64) -> i64 {
     (end - start).max(0)
 }
 
+fn normalize_scale(scale: Option<f64>) -> f64 {
+    scale
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(1.0)
+        .clamp(0.5, 4.0)
+}
+
+fn scaled_dim(value: u32, saved_scale: f64, target_scale: f64) -> u32 {
+    if (saved_scale - target_scale).abs() < f64::EPSILON {
+        return value;
+    }
+    ((f64::from(value) * target_scale) / saved_scale)
+        .round()
+        .clamp(1.0, f64::from(u32::MAX)) as u32
+}
+
+fn clamp_axis(pos: i32, len: u32, mon_pos: i32, mon_len: u32) -> i32 {
+    if len >= mon_len {
+        return mon_pos;
+    }
+    let max_pos = i64::from(mon_pos) + i64::from(mon_len) - i64::from(len);
+    i64::from(pos).clamp(i64::from(mon_pos), max_pos) as i32
+}
+
 pub fn sanitize_window_state(raw: WindowState, monitors: &[MonitorRect]) -> WindowState {
+    let saved_scale = normalize_scale(raw.scale_factor);
+    let primary_scale = monitors
+        .first()
+        .map(|m| normalize_scale(Some(m.scale_factor)))
+        .unwrap_or(saved_scale);
+    let min_w = (f64::from(MIN_WIDTH) * primary_scale).round() as u32;
+    let min_h = (f64::from(MIN_HEIGHT) * primary_scale).round() as u32;
     let (max_w, max_h) = if monitors.is_empty() {
         (FALLBACK_MAX_WIDTH, FALLBACK_MAX_HEIGHT)
     } else {
@@ -92,17 +127,17 @@ pub fn sanitize_window_state(raw: WindowState, monitors: &[MonitorRect]) -> Wind
             .map(|m| m.width)
             .max()
             .unwrap_or(DEFAULT_WIDTH)
-            .max(MIN_WIDTH);
+            .max(min_w);
         let mh = monitors
             .iter()
             .map(|m| m.height)
             .max()
             .unwrap_or(DEFAULT_HEIGHT)
-            .max(MIN_HEIGHT);
+            .max(min_h);
         (mw, mh)
     };
-    let mut width = raw.width.clamp(MIN_WIDTH, max_w);
-    let mut height = raw.height.clamp(MIN_HEIGHT, max_h);
+    let mut width = scaled_dim(raw.width, saved_scale, primary_scale).clamp(min_w, max_w);
+    let mut height = scaled_dim(raw.height, saved_scale, primary_scale).clamp(min_h, max_h);
     let (Some(x), Some(y)) = (raw.x, raw.y) else {
         return WindowState {
             x: None,
@@ -110,6 +145,7 @@ pub fn sanitize_window_state(raw: WindowState, monitors: &[MonitorRect]) -> Wind
             width,
             height,
             maximized: raw.maximized,
+            scale_factor: Some(primary_scale),
         };
     };
     if monitors.is_empty() {
@@ -119,6 +155,7 @@ pub fn sanitize_window_state(raw: WindowState, monitors: &[MonitorRect]) -> Wind
             width,
             height,
             maximized: raw.maximized,
+            scale_factor: Some(primary_scale),
         };
     }
     let matched = monitors.iter().find(|mon| {
@@ -139,25 +176,35 @@ pub fn sanitize_window_state(raw: WindowState, monitors: &[MonitorRect]) -> Wind
     });
     let Some(mon) = matched else {
         let primary = monitors[0];
-        width = width.min(primary.width.max(MIN_WIDTH));
-        height = height.min(primary.height.max(MIN_HEIGHT));
+        width = width.min(primary.width.max(min_w));
+        height = height.min(primary.height.max(min_h));
         return WindowState {
             x: None,
             y: None,
             width,
             height,
             maximized: raw.maximized,
+            scale_factor: Some(primary_scale),
         };
     };
-    width = width.min(mon.width.max(MIN_WIDTH));
-    height = height.min(mon.height.max(MIN_HEIGHT));
-    let clamped_y = y.max(mon.y);
+    let target_scale = normalize_scale(Some(mon.scale_factor));
+    let target_min_w = (f64::from(MIN_WIDTH) * target_scale).round() as u32;
+    let target_min_h = (f64::from(MIN_HEIGHT) * target_scale).round() as u32;
+    width = scaled_dim(raw.width, saved_scale, target_scale)
+        .max(target_min_w)
+        .min(mon.width.max(target_min_w));
+    height = scaled_dim(raw.height, saved_scale, target_scale)
+        .max(target_min_h)
+        .min(mon.height.max(target_min_h));
+    let clamped_x = clamp_axis(x, width, mon.x, mon.width);
+    let clamped_y = clamp_axis(y, height, mon.y, mon.height);
     WindowState {
-        x: Some(x),
+        x: Some(clamped_x),
         y: Some(clamped_y),
         width,
         height,
         maximized: raw.maximized,
+        scale_factor: Some(target_scale),
     }
 }
 
@@ -165,6 +212,7 @@ pub fn update_bounds_if_normal(
     current: &mut WindowState,
     pos: Option<(i32, i32)>,
     size: Option<(u32, u32)>,
+    scale_factor: Option<f64>,
     maximized: bool,
     minimized: bool,
 ) -> bool {
@@ -174,6 +222,13 @@ pub fn update_bounds_if_normal(
     let mut changed = current.maximized != maximized;
     current.maximized = maximized;
     if !maximized {
+        let effective_scale = normalize_scale(scale_factor.or(current.scale_factor));
+        if scale_factor.is_some() && current.scale_factor != Some(effective_scale) {
+            current.scale_factor = Some(effective_scale);
+            changed = true;
+        }
+        let min_w = (f64::from(MIN_WIDTH) * effective_scale).round() as u32;
+        let min_h = (f64::from(MIN_HEIGHT) * effective_scale).round() as u32;
         if let Some((x, y)) = pos
             && (current.x != Some(x) || current.y != Some(y))
         {
@@ -182,8 +237,8 @@ pub fn update_bounds_if_normal(
             changed = true;
         }
         if let Some((width, height)) = size
-            && width >= MIN_WIDTH
-            && height >= MIN_HEIGHT
+            && width >= min_w
+            && height >= min_h
             && (current.width != width || current.height != height)
         {
             current.width = width;
@@ -200,11 +255,14 @@ struct SharedState {
     current: WindowState,
     dirty: bool,
     flushing: bool,
+    generation: u64,
+    last_written_gen: u64,
 }
 
 #[derive(Clone, Default)]
 pub struct WindowStateTracker {
     inner: Arc<Mutex<SharedState>>,
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl WindowStateTracker {
@@ -224,6 +282,7 @@ impl WindowStateTracker {
                     y: p.y,
                     width: s.width,
                     height: s.height,
+                    scale_factor: normalize_scale(Some(mon.scale_factor())),
                 }
             })
             .collect();
@@ -233,13 +292,13 @@ impl WindowStateTracker {
         .map(|raw| sanitize_window_state(raw, &monitors))
         .unwrap_or_default();
 
+        if let (Some(x), Some(y)) = (initial.x, initial.y) {
+            let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+        }
         let _ = window.set_size(Size::Physical(PhysicalSize::new(
             initial.width,
             initial.height,
         )));
-        if let (Some(x), Some(y)) = (initial.x, initial.y) {
-            let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-        }
         if initial.maximized {
             let _ = window.maximize();
         }
@@ -247,6 +306,8 @@ impl WindowStateTracker {
             guard.path = Some(path);
             guard.current = initial;
             guard.dirty = false;
+            guard.generation = 0;
+            guard.last_written_gen = 0;
         }
 
         let tracker = self.clone();
@@ -255,12 +316,25 @@ impl WindowStateTracker {
             WindowEvent::Moved(pos) => {
                 let maximized = win_handle.is_maximized().unwrap_or(false);
                 let minimized = win_handle.is_minimized().unwrap_or(false);
-                tracker.record(Some((pos.x, pos.y)), None, maximized, minimized);
+                let scale = win_handle.scale_factor().ok();
+                tracker.record(Some((pos.x, pos.y)), None, scale, maximized, minimized);
             }
             WindowEvent::Resized(size) => {
                 let maximized = win_handle.is_maximized().unwrap_or(false);
                 let minimized = win_handle.is_minimized().unwrap_or(false);
-                tracker.record(None, Some((size.width, size.height)), maximized, minimized);
+                let scale = win_handle.scale_factor().ok();
+                tracker.record(
+                    None,
+                    Some((size.width, size.height)),
+                    scale,
+                    maximized,
+                    minimized,
+                );
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let maximized = win_handle.is_maximized().unwrap_or(false);
+                let minimized = win_handle.is_minimized().unwrap_or(false);
+                tracker.record(None, None, Some(*scale_factor), maximized, minimized);
             }
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
                 tracker.flush();
@@ -269,73 +343,25 @@ impl WindowStateTracker {
         });
     }
 
-    fn record(
-        &self,
-        pos: Option<(i32, i32)>,
-        size: Option<(u32, u32)>,
-        maximized: bool,
-        minimized: bool,
-    ) {
-        let should_spawn = {
-            let Ok(mut guard) = self.inner.lock() else {
-                return;
-            };
-            if guard.path.is_none() {
-                return;
-            }
-            if !update_bounds_if_normal(&mut guard.current, pos, size, maximized, minimized) {
-                return;
-            }
-            guard.dirty = true;
-            if guard.flushing {
-                false
-            } else {
-                guard.flushing = true;
-                true
-            }
-        };
-        if should_spawn {
-            let inner = self.inner.clone();
-            std::thread::spawn(move || {
-                loop {
-                    std::thread::sleep(SAVE_DEBOUNCE);
-                    let snapshot = {
-                        let Ok(mut guard) = inner.lock() else {
-                            return;
-                        };
-                        if !guard.dirty {
-                            guard.flushing = false;
-                            return;
-                        }
-                        guard.dirty = false;
-                        guard
-                            .path
-                            .as_ref()
-                            .map(|path| (path.clone(), guard.current.clone()))
-                    };
-                    if let Some((path, state)) = snapshot
-                        && let Err(err) = save_window_state_to(&path, &state)
-                    {
-                        app_log::log_event(
-                            "WARN",
-                            "window_state",
-                            &format!("save_failed error={err}"),
-                        );
-                    }
-                }
-            });
-        }
-    }
-
-    pub fn flush(&self) {
+    fn persist_snapshot(&self, clear_flushing_when_clean: bool) -> bool {
+        let _write_guard = self
+            .write_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let snapshot = {
-            let Ok(mut guard) = self.inner.lock() else {
-                return;
-            };
-            if !guard.dirty {
-                return;
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !guard.dirty || guard.generation <= guard.last_written_gen {
+                if clear_flushing_when_clean {
+                    guard.flushing = false;
+                }
+                return false;
             }
+            let next_gen = guard.generation;
             guard.dirty = false;
+            guard.last_written_gen = next_gen;
             guard
                 .path
                 .as_ref()
@@ -344,8 +370,61 @@ impl WindowStateTracker {
         if let Some((path, state)) = snapshot
             && let Err(err) = save_window_state_to(&path, &state)
         {
-            app_log::log_event("WARN", "window_state", &format!("flush_failed error={err}"));
+            app_log::log_event("WARN", "window_state", &format!("save_failed error={err}"));
         }
+        true
+    }
+
+    fn record(
+        &self,
+        pos: Option<(i32, i32)>,
+        size: Option<(u32, u32)>,
+        scale_factor: Option<f64>,
+        maximized: bool,
+        minimized: bool,
+    ) {
+        let should_spawn = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.path.is_none() {
+                return;
+            }
+            if !update_bounds_if_normal(
+                &mut guard.current,
+                pos,
+                size,
+                scale_factor,
+                maximized,
+                minimized,
+            ) {
+                return;
+            }
+            guard.dirty = true;
+            guard.generation = guard.generation.saturating_add(1);
+            if guard.flushing {
+                false
+            } else {
+                guard.flushing = true;
+                true
+            }
+        };
+        if should_spawn {
+            let tracker = self.clone();
+            std::thread::spawn(move || {
+                loop {
+                    std::thread::sleep(SAVE_DEBOUNCE);
+                    if !tracker.persist_snapshot(true) {
+                        return;
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn flush(&self) {
+        let _ = self.persist_snapshot(false);
     }
 }
 
@@ -371,6 +450,7 @@ mod tests {
             y: 0,
             width: 1440,
             height: 900,
+            scale_factor: 1.0,
         }];
         let offscreen = WindowState {
             x: Some(3000),
@@ -378,6 +458,7 @@ mod tests {
             width: 2400,
             height: 1600,
             maximized: false,
+            scale_factor: None,
         };
         let restored = sanitize_window_state(offscreen, &laptop);
         assert_eq!(restored.x, None);
@@ -391,12 +472,36 @@ mod tests {
             width: 200,
             height: 100,
             maximized: false,
+            scale_factor: None,
         };
         let clamped = sanitize_window_state(undersized, &laptop);
         assert_eq!(clamped.x, Some(100));
         assert_eq!(clamped.y, Some(0));
         assert_eq!(clamped.width, MIN_WIDTH);
         assert_eq!(clamped.height, MIN_HEIGHT);
+
+        let hidpi = [MonitorRect {
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            scale_factor: 2.0,
+        }];
+        let scaled = sanitize_window_state(
+            WindowState {
+                x: Some(3700),
+                y: Some(100),
+                width: 1000,
+                height: 700,
+                maximized: false,
+                scale_factor: Some(1.0),
+            },
+            &hidpi,
+        );
+        assert_eq!(scaled.width, 2000);
+        assert_eq!(scaled.height, 1400);
+        assert_eq!(scaled.x, Some(1840));
+        assert_eq!(scaled.scale_factor, Some(2.0));
 
         let empty_monitors = sanitize_window_state(
             WindowState {
@@ -405,6 +510,7 @@ mod tests {
                 width: 1200,
                 height: 800,
                 maximized: true,
+                scale_factor: None,
             },
             &[],
         );
@@ -420,6 +526,7 @@ mod tests {
             &mut state,
             Some((120, 80)),
             Some((1280, 760)),
+            Some(1.0),
             false,
             false
         ));
@@ -427,6 +534,7 @@ mod tests {
             &mut state,
             Some((0, 0)),
             Some((1920, 1080)),
+            Some(1.0),
             true,
             false
         ));
@@ -439,6 +547,7 @@ mod tests {
             &mut state,
             Some((-32000, -32000)),
             Some((160, 28)),
+            Some(1.0),
             false,
             true
         ));
@@ -455,6 +564,7 @@ mod tests {
             width: 1200,
             height: 860,
             maximized: true,
+            scale_factor: Some(1.5),
         };
         save_window_state_to(&path, &expected).unwrap();
         let mut warnings = Vec::new();
@@ -477,6 +587,28 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
             .collect();
         assert_eq!(backups.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flush_serializes_with_pending_debounce_and_writes_latest_bounds() {
+        let dir = temp_dir("flush-order");
+        let path = dir.join("window-state.json");
+        let tracker = WindowStateTracker::default();
+        {
+            let mut guard = tracker.inner.lock().unwrap();
+            guard.path = Some(path.clone());
+            guard.current = WindowState::default();
+        }
+        tracker.record(Some((100, 100)), Some((1000, 700)), Some(1.0), false, false);
+        tracker.record(Some((300, 200)), Some((1200, 800)), Some(1.0), false, false);
+        tracker.flush();
+        std::thread::sleep(SAVE_DEBOUNCE + Duration::from_millis(100));
+        let loaded = load_window_state_from_with_warn(&path, |_| {}).expect("saved state");
+        assert_eq!(loaded.x, Some(300));
+        assert_eq!(loaded.y, Some(200));
+        assert_eq!(loaded.width, 1200);
+        assert_eq!(loaded.height, 800);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

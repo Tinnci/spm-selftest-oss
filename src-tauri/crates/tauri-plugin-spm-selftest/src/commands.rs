@@ -1110,11 +1110,16 @@ pub async fn self_test_pick_release<R: Runtime>(
     app: AppHandle<R>,
     directory: bool,
 ) -> Option<String> {
-    let configure = |dialog: tauri_plugin_dialog::FileDialogBuilder<R>| {
-        if let Some(folder) = self_test::data_dir()
+    let initial_dir = tokio::task::spawn_blocking(|| {
+        self_test::data_dir()
             .ok()
             .and_then(|root| read_release_directory(&root))
-        {
+    })
+    .await
+    .ok()
+    .flatten();
+    let configure = move |dialog: tauri_plugin_dialog::FileDialogBuilder<R>| {
+        if let Some(folder) = initial_dir {
             dialog.set_directory(folder)
         } else {
             dialog
@@ -1218,11 +1223,23 @@ pub async fn self_test_preflight<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, PluginState>,
     input: self_test::PreflightInput,
+    run_id: Option<String>,
 ) -> Result<SelfTestRecord, SelfTestError> {
     use std::sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     };
+    static PREFLIGHT_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
+    let active_run_id = run_id
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "pf-{}-{}",
+                std::process::id(),
+                PREFLIGHT_RUN_SEQ.fetch_add(1, Ordering::Relaxed)
+            )
+        });
     let cancel = Arc::new(tokio::sync::Notify::new());
     {
         let mut slot = state.preflight.lock().unwrap_or_else(|err| {
@@ -1238,15 +1255,27 @@ pub async fn self_test_preflight<R: Runtime>(
         }
         *slot = Some(cancel.clone());
     }
-    if let Ok(mut prescan_slot) = state.prescan.lock()
-        && let Some(prev) = prescan_slot.take()
     {
-        prev.store(true, Ordering::Relaxed);
+        let mut prescan_slot = state.prescan.lock().unwrap_or_else(|err| {
+            emit_warn(
+                &state,
+                "plugin",
+                "self_test_preflight: recovering poisoned prescan mutex",
+            );
+            err.into_inner()
+        });
+        if let Some(prev) = prescan_slot.take() {
+            prev.store(true, Ordering::Relaxed);
+        }
     }
     let started = Instant::now();
     let emit_handle = app.clone();
     let warn_hook = state.on_warn.clone();
     let progress_warn = warn_hook.clone();
+    let collect_emit_warned = Arc::new(AtomicBool::new(false));
+    let preflight_emit_warned = Arc::new(AtomicBool::new(false));
+    let collect_run_id = active_run_id.clone();
+    let deliverable_run_id = active_run_id;
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
     let worker = tokio::task::spawn_blocking(move || {
@@ -1272,8 +1301,10 @@ pub async fn self_test_preflight<R: Runtime>(
                             percent: stage * 33 - 22,
                             elapsed_ms: started.elapsed().as_millis() as u64,
                             detail: None,
+                            run_id: Some(collect_run_id.clone()),
                         },
-                    ) {
+                    ) && !collect_emit_warned.swap(true, Ordering::Relaxed)
+                    {
                         emit_warn_hook(
                             warn_hook.as_ref(),
                             "plugin",
@@ -1283,8 +1314,11 @@ pub async fn self_test_preflight<R: Runtime>(
                 }
                 Ok(())
             },
-            move |event| {
-                if let Err(err) = emit_app.emit("self-test:preflight-progress", &event) {
+            move |mut event| {
+                event.run_id = Some(deliverable_run_id.clone());
+                if let Err(err) = emit_app.emit("self-test:preflight-progress", &event)
+                    && !preflight_emit_warned.swap(true, Ordering::Relaxed)
+                {
                     emit_warn_hook(
                         progress_warn.as_ref(),
                         "plugin",

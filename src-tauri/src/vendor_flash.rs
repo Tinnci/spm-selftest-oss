@@ -139,8 +139,17 @@ fn move_dir_with_fallback(src: &Path, dst: &Path) -> std::io::Result<()> {
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(_) => {
-            copy_dir_recursive(src, dst)?;
-            let _ = fs::remove_dir_all(src);
+            if let Err(err) = copy_dir_recursive(src, dst) {
+                let _ = fs::remove_dir_all(dst);
+                return Err(err);
+            }
+            if let Err(err) = fs::remove_dir_all(src) {
+                spm_selftest::app_log::log_event(
+                    "WARN",
+                    "vendor-flash",
+                    &format!("source_cleanup_failed path={} error={err}", src.display()),
+                );
+            }
             Ok(())
         }
     }

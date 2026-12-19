@@ -400,10 +400,11 @@ pub fn load_json_or_backup_default<T>(path: &Path) -> (T, Option<PathBuf>)
 where
     T: serde::de::DeserializeOwned + Default,
 {
+    const MAX_CONFIG_JSON_BYTES: u64 = 1024 * 1024;
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return (T::default(), None);
     };
-    if !meta.is_file() {
+    if !meta.is_file() || meta.len() > MAX_CONFIG_JSON_BYTES {
         return (T::default(), None);
     }
     let Ok(bytes) = std::fs::read(path) else {

@@ -106,16 +106,17 @@ pub fn resolve_flash_cache_root_with(
     if let Some(root) = env_override.filter(|value| !value.as_os_str().is_empty()) {
         return Some(root.join("cache"));
     }
-    if let Some(dir) = desktop_cache_dir {
-        return Some(dir.to_path_buf());
+    if let Some(base) = platform_base {
+        return Some(base.join("SPM-SelfTest").join("cache"));
     }
-    platform_base.map(|base| base.join("SPM-SelfTest").join("cache"))
+    desktop_cache_dir.map(Path::to_path_buf)
 }
 
 pub fn resolve_flash_cache_root(desktop_cache_dir: Option<&Path>) -> Result<PathBuf, String> {
     let cfg = crate::self_test::storage::storage_config();
-    let env_override = std::env::var_os("SPM_SELFTEST_HOME")
-        .filter(|value| !value.is_empty())
+    let non_empty = |key: &str| std::env::var_os(key).filter(|value| !value.is_empty());
+    let env_override = non_empty("SPM_SELFTEST_HOME")
+        .or_else(|| cfg.legacy_env_vars.iter().find_map(|key| non_empty(key)))
         .map(PathBuf::from);
     if let Some(resolved) = resolve_flash_cache_root_with(
         cfg.root_override,
@@ -251,7 +252,7 @@ fn prune_flash_logs_with_keys(
     let mut kept_unprotected_bytes = 0u64;
     let mut deleted = 0usize;
 
-    for (idx, (path, modified, len)) in files.into_iter().enumerate() {
+    for (path, modified, len) in files {
         if protected_keys.contains(&normalize_path_key(&path)) {
             continue;
         }
@@ -259,8 +260,9 @@ fn prune_flash_logs_with_keys(
             .duration_since(modified)
             .map(|age| age > max_age)
             .unwrap_or(false);
-        let too_many = idx > 0 && kept_unprotected_count >= max_files;
-        let too_big = idx > 0 && kept_unprotected_bytes.saturating_add(len) > max_bytes;
+        let too_many = kept_unprotected_count > 0 && kept_unprotected_count >= max_files;
+        let too_big =
+            kept_unprotected_count > 0 && kept_unprotected_bytes.saturating_add(len) > max_bytes;
         if too_old || too_many || too_big {
             if fs::remove_file(&path).is_ok() {
                 deleted += 1;
@@ -284,9 +286,20 @@ pub fn prune_flash_logs_with_limits(
     prune_flash_logs_with_keys(log_dir, &protected_keys, max_files, max_age, max_bytes)
 }
 
-pub fn prune_flash_logs_excluding(cache_root: &Path, extra_protected: &[PathBuf]) -> usize {
-    let cfg = crate::app_log::load_log_config();
-    let mut history = super::history::load_history().unwrap_or_default();
+fn prune_flash_logs_with_history_result(
+    log_dir: &Path,
+    history_res: Result<Vec<super::FlashHistoryEntry>, String>,
+    extra_protected: &[PathBuf],
+    cfg: &crate::app_log::LogConfig,
+    mut warn: impl FnMut(&str),
+) -> usize {
+    let mut history = match history_res {
+        Ok(entries) => entries,
+        Err(err) => {
+            warn(&format!("prune_skipped_history_error error={err}"));
+            return 0;
+        }
+    };
     history.sort_by(|a, b| {
         let ta = chrono::DateTime::parse_from_rfc3339(&a.timestamp).ok();
         let tb = chrono::DateTime::parse_from_rfc3339(&b.timestamp).ok();
@@ -306,11 +319,22 @@ pub fn prune_flash_logs_excluding(cache_root: &Path, extra_protected: &[PathBuf]
     }
     protected_keys.extend(active_keys(false));
     prune_flash_logs_with_keys(
-        &cache_root.join("direct-flash-logs"),
+        log_dir,
         &protected_keys,
         cfg.max_flash_log_files,
         Duration::from_secs(cfg.max_flash_log_days.saturating_mul(24 * 60 * 60)),
         cfg.max_flash_log_mb.saturating_mul(1024 * 1024),
+    )
+}
+
+pub fn prune_flash_logs_excluding(cache_root: &Path, extra_protected: &[PathBuf]) -> usize {
+    let cfg = crate::app_log::load_log_config();
+    prune_flash_logs_with_history_result(
+        &cache_root.join("direct-flash-logs"),
+        super::history::load_history(),
+        extra_protected,
+        &cfg,
+        |msg| crate::app_log::log_event("WARN", "flash-logs", msg),
     )
 }
 
@@ -348,7 +372,7 @@ pub fn prune_vendor_logs_with_limits(
     let mut kept_bytes = 0u64;
     let mut deleted = 0usize;
 
-    for (idx, (path, modified, len)) in sessions.into_iter().enumerate() {
+    for (path, modified, len) in sessions {
         if active_keys.contains(&normalize_path_key(&path)) {
             continue;
         }
@@ -356,8 +380,8 @@ pub fn prune_vendor_logs_with_limits(
             .duration_since(modified)
             .map(|age| age > max_age)
             .unwrap_or(false);
-        let too_many = idx > 0 && kept_count >= max_sessions;
-        let too_big = idx > 0 && kept_bytes.saturating_add(len) > max_bytes;
+        let too_many = kept_count > 0 && kept_count >= max_sessions;
+        let too_big = kept_count > 0 && kept_bytes.saturating_add(len) > max_bytes;
         if too_old || too_many || too_big {
             if fs::remove_dir_all(&path).is_ok() {
                 deleted += 1;
@@ -483,6 +507,14 @@ mod tests {
         assert!(p1.is_file());
         assert!(p2.is_file());
 
+        let mut newest_protected = HashSet::new();
+        newest_protected.insert(super::normalize_path_key(&p2));
+        let deleted_with_newest_protected =
+            prune_flash_logs_with_keys(&dir, &newest_protected, 1, Duration::from_secs(3600), 10);
+        assert_eq!(deleted_with_newest_protected, 0);
+        assert!(p1.is_file());
+        assert!(p2.is_file());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -524,11 +556,11 @@ mod tests {
         );
         assert_eq!(
             resolve_flash_cache_root_with(None, None, Some(desktop), Some(base.clone())),
-            Some(desktop.to_path_buf())
+            Some(base.join("SPM-SelfTest").join("cache"))
         );
         assert_eq!(
-            resolve_flash_cache_root_with(None, None, None, Some(base.clone())),
-            Some(base.join("SPM-SelfTest").join("cache"))
+            resolve_flash_cache_root_with(None, None, Some(desktop), None),
+            Some(desktop.to_path_buf())
         );
     }
 
@@ -607,5 +639,33 @@ mod tests {
         assert!(target_dir.is_dir());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_skips_deletion_when_history_load_errors() {
+        let dir = temp_dir("history-err");
+        let p1 = dir.join("flash-1.log");
+        let p2 = dir.join("flash-2.log");
+        std::fs::write(&p1, vec![b'a'; 50]).unwrap();
+        std::fs::write(&p2, vec![b'b'; 50]).unwrap();
+        let mut warnings = Vec::new();
+        let cfg = crate::app_log::LogConfig {
+            max_flash_log_files: 0,
+            max_flash_log_days: 0,
+            max_flash_log_mb: 0,
+            max_app_log_mb: 1,
+        };
+        let deleted = super::prune_flash_logs_with_history_result(
+            &dir,
+            Err("corrupt history".into()),
+            &[],
+            &cfg,
+            |msg| warnings.push(msg.to_owned()),
+        );
+        assert_eq!(deleted, 0);
+        assert_eq!(warnings.len(), 1);
+        assert!(p1.is_file());
+        assert!(p2.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

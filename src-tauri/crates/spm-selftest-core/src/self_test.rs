@@ -829,6 +829,8 @@ pub struct SelfTestCollectProgress {
     pub elapsed_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -892,6 +894,7 @@ where
             percent,
             elapsed_ms: started.elapsed().as_millis() as u64,
             detail,
+            run_id: None,
         });
     };
     let device = capture::Device {
