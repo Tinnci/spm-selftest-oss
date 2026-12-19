@@ -524,9 +524,6 @@ pub fn self_test_import_cts_device_info(
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::sync::Mutex;
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -540,14 +537,8 @@ mod tests {
 
     #[test]
     fn imports_cts_device_info_directory_and_catches_smr_board_api_level_addition() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let store_dir = temp_dir("store_dir");
+        let _store = super::super::storage::test_storage("cts_dir");
         let cts_dir = temp_dir("cts_dir");
-        configure_storage(StorageConfig {
-            root_override: Some(store_dir.clone()),
-            auto_import_legacy: false,
-            ..Default::default()
-        });
 
         let prop_json = r#"{
           "ro_property": [
@@ -615,20 +606,13 @@ mod tests {
                 && c.params.get("prop").map(String::as_str) == Some("ro.board.api_level")
         }));
 
-        let _ = std::fs::remove_dir_all(&store_dir);
         let _ = std::fs::remove_dir_all(&cts_dir);
     }
 
     #[test]
     fn imports_cts_device_info_from_zip_archive() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let store_dir = temp_dir("store_zip");
+        let _store = super::super::storage::test_storage("cts_zip");
         let work_dir = temp_dir("work_zip");
-        configure_storage(StorageConfig {
-            root_override: Some(store_dir.clone()),
-            auto_import_legacy: false,
-            ..Default::default()
-        });
 
         let zip_path = work_dir.join("cts_results.zip");
         let file = File::create(&zip_path).unwrap();
@@ -673,20 +657,13 @@ mod tests {
             Some("36")
         );
 
-        let _ = std::fs::remove_dir_all(&store_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
     }
 
     #[test]
     fn imports_extended_cts_device_info_and_enforces_clientid_and_preview_sdk() {
-        let _guard = TEST_LOCK.lock().unwrap();
-        let store_dir = temp_dir("store_ext");
+        let _store = super::super::storage::test_storage("cts_ext");
         let cts_dir = temp_dir("cts_ext");
-        configure_storage(StorageConfig {
-            root_override: Some(store_dir.clone()),
-            auto_import_legacy: false,
-            ..Default::default()
-        });
 
         let info_dir = cts_dir.join("device-info-files");
         std::fs::create_dir_all(&info_dir).unwrap();
@@ -837,7 +814,6 @@ mod tests {
             Some("250412000")
         );
 
-        let _ = std::fs::remove_dir_all(&store_dir);
         let _ = std::fs::remove_dir_all(&cts_dir);
     }
 }

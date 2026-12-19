@@ -1365,6 +1365,7 @@ mod tests {
 
     #[test]
     fn preflight_directory_detects_deliverables_ota_mismatch_and_identical_vendor_boot() {
+        let _store = super::super::storage::test_storage("preflight_dir");
         let dir = std::env::temp_dir().join(format!("spm_preflight_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
@@ -1521,6 +1522,7 @@ mod tests {
 
     #[test]
     fn prescan_keeps_ascending_order_for_non_target_duplicates_and_corrupt_target_emits_corrupt() {
+        let _store = super::super::storage::test_storage("preflight_order");
         let dir = std::env::temp_dir().join(format!(
             "spm-prescan-order-test-{}-{}",
             std::process::id(),

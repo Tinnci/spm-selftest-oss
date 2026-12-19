@@ -1143,6 +1143,45 @@ pub fn save_model_mada_scope(rec: &SelfTestRecord, scope: &str) -> Result<(), Se
 }
 
 #[cfg(test)]
+pub(crate) struct TestStorageGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: StorageConfig,
+    dir: PathBuf,
+}
+
+#[cfg(test)]
+impl Drop for TestStorageGuard {
+    fn drop(&mut self) {
+        configure_storage(self.previous.clone());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_storage(label: &str) -> TestStorageGuard {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = storage_config();
+    let dir = std::env::temp_dir().join(format!(
+        "spm_selftest_store_{label}_{}_{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    configure_storage(StorageConfig {
+        root_override: Some(dir.clone()),
+        auto_import_legacy: false,
+        ..Default::default()
+    });
+    TestStorageGuard {
+        _lock: lock,
+        previous,
+        dir,
+    }
+}
+
+#[cfg(test)]
 mod migration_tests {
     use super::*;
     use std::collections::BTreeMap;
