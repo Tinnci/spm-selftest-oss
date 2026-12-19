@@ -15,9 +15,10 @@ function runTask(label, cmd, args) {
       env: process.env,
     });
     const out = [];
-    child.stdout.on("data", (d) => out.push(d));
-    child.stderr.on("data", (d) => out.push(d));
-    child.on("close", (code) => {
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
       const ms = Math.round(performance.now() - start);
       resolve({
         label,
@@ -26,7 +27,16 @@ function runTask(label, cmd, args) {
         ms,
         output: Buffer.concat(out).toString("utf8"),
       });
+    };
+    child.stdout.on("data", (d) => out.push(d));
+    child.stderr.on("data", (d) => out.push(d));
+    child.on("error", (err) => {
+      out.push(
+        Buffer.from(`${err instanceof Error ? err.message : String(err)}\n`),
+      );
+      finish(1);
     });
+    child.on("close", (code) => finish(code));
   });
 }
 

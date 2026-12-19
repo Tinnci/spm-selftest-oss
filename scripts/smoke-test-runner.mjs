@@ -167,12 +167,12 @@ try {
     if (res.stdout) console.error("--- stdout ---\n" + res.stdout);
     if (res.stderr) console.error("--- stderr ---\n" + res.stderr);
     if (logText) console.error("--- app.log ---\n" + logText);
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    console.log(
+      `Desktop smoke test PASSED (v${expectedVersion}, ui_ready reached).`,
+    );
   }
-
-  console.log(
-    `Desktop smoke test PASSED (v${expectedVersion}, ui_ready reached).`,
-  );
 } finally {
   rmSync(sandbox, { recursive: true, force: true });
 }

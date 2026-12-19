@@ -1039,7 +1039,7 @@ function main() {
     }
 
     if (report.comparison.status === "fail") {
-      process.exit(1);
+      process.exitCode = 1;
     }
   } finally {
     if (!opts.keepTemp) {
