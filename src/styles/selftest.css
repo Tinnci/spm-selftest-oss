@@ -378,6 +378,24 @@
   .selftest-tabs > [role="tab"][aria-selected="true"] {
     border-block-end: 2px solid Highlight;
   }
+  .selftest-record-item.is-active {
+    border: 2px solid Highlight;
+  }
+  .selftest-record-item[data-status] {
+    border-inline-start: 3px solid CanvasText;
+  }
+  .selftest-diff-scopes > .is-active {
+    border: 1px solid Highlight;
+  }
+  .selftest-error-banner {
+    border: 1px solid CanvasText;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .selftest-tabs-indicator,
+  .selftest-record-item {
+    transition: none;
+  }
 }
 .selftest-tabs-indicator {
   position: absolute;

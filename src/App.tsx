@@ -54,7 +54,20 @@ import {
 import { desktop, formatErrorMessage } from "./api/transport";
 import { useDesktopUpdate } from "./hooks/useDesktopUpdate";
 import { useHostPerfMode } from "./hooks/useHostPerfMode";
-import { appendAppLog, appVersion } from "./api/shell";
+import {
+  appendAppLog,
+  appVersion,
+  copyText,
+  dismissCrashMarker,
+  exportDiagnosticBundle,
+  getCrashMarker,
+  markSmokeReady,
+  revealPath,
+  runShellAction,
+  type CrashMarker,
+} from "./api/shell";
+import { formatLocaleDateTime, formatLocaleNumber } from "./lib/format";
+import { formatBytes } from "./selftest/flash-i18n";
 import { locale, setLanguage, t, type LanguagePreference } from "./i18n";
 import {
   readPreferences,
@@ -67,6 +80,8 @@ import { formatBackupImportMessage } from "./selftest/report";
 function AppShell() {
   useTranslation();
   const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const selfTestAdapter = useMemo(
     () => ({
       toast,
@@ -93,7 +108,13 @@ function AppShell() {
       checkedTools.current = true;
       notifyToolScan(toast, overview, openTools, true);
     };
-    const timer = window.setTimeout(() => void check().catch(() => {}), 750);
+    const timer = window.setTimeout(
+      () =>
+        void check().catch((error) => {
+          void appendAppLog("WARN", "tools-scan", formatErrorMessage(error));
+        }),
+      750,
+    );
     return () => {
       active = false;
       window.clearTimeout(timer);
@@ -124,6 +145,8 @@ function AppShell() {
   const hasUnreadAnnouncement =
     preferences.lastSeenAnnouncement !== CURRENT_ANNOUNCEMENT_ID;
   const [closePromptKey, setClosePromptKey] = useState<string | null>(null);
+  const [crashMarker, setCrashMarker] = useState<CrashMarker | null>(null);
+  const [exportingCrashBundle, setExportingCrashBundle] = useState(false);
   const [version, setVersion] = useState("");
   const [busy, setBusy] = useState(false);
   const [recordsRevision, setRecordsRevision] = useState(0);
@@ -150,19 +173,45 @@ function AppShell() {
   };
 
   useEffect(() => {
-    let lastError = "";
-    let lastTime = 0;
-    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-      const msg = formatErrorMessage(event.reason);
+    const seen = new Map<string, number>();
+    const reportError = (scope: string, error: unknown) => {
+      const msg = formatErrorMessage(error);
       if (!msg) return;
       const now = Date.now();
-      if (msg === lastError && now - lastTime < 3000) return;
-      lastError = msg;
-      lastTime = now;
-      toast.error(msg);
-      void appendAppLog("ERROR", "unhandledrejection", msg);
+      for (const [key, at] of seen) {
+        if (now - at >= 3000) seen.delete(key);
+      }
+      const prev = seen.get(msg);
+      if (prev !== undefined && now - prev < 3000) return;
+      if (seen.size >= 32) {
+        const oldest = seen.keys().next().value;
+        if (oldest !== undefined) seen.delete(oldest);
+      }
+      seen.set(msg, now);
+      toastRef.current.error(msg);
+      void appendAppLog("ERROR", scope, msg);
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      reportError("unhandledrejection", event.reason);
+    };
+    const onWindowError = (event: ErrorEvent) => {
+      const payload =
+        event.error ??
+        (event.message
+          ? `${event.message}${event.filename ? ` (${event.filename}:${event.lineno})` : ""}`
+          : "");
+      if (payload) reportError("window-error", payload);
+    };
+    const onPreloadError = (event: Event) => {
+      const payload =
+        (event as CustomEvent<{ payload?: unknown }>).detail ??
+        (event as Event & { payload?: unknown }).payload ??
+        "preload_error";
+      reportError("preload-error", payload);
     };
     window.addEventListener("unhandledrejection", onUnhandledRejection);
+    window.addEventListener("error", onWindowError);
+    window.addEventListener("vite:preloadError", onPreloadError);
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
       const { busy: b, flashingBusy: fb } = activeWorkRef.current;
       if (!b && !fb) return;
@@ -204,15 +253,21 @@ function AppShell() {
           if (active) unlisten = fn;
           else fn();
         })
-        .catch(() => {});
+        .catch((error) => {
+          const msg = formatErrorMessage(error);
+          void appendAppLog("ERROR", "close-guard", `setup_failed: ${msg}`);
+          toastRef.current.error(t("app.closeGuardFailed"));
+        });
     }
     return () => {
       active = false;
       window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("vite:preloadError", onPreloadError);
       window.removeEventListener("beforeunload", onBeforeUnload);
       unlisten?.();
     };
-  }, [toast]);
+  }, []);
 
   const updatePreferences = useCallback(
     (changes: Parameters<typeof savePreferences>[0]) => {
@@ -225,7 +280,39 @@ function AppShell() {
   useEffect(() => {
     void appVersion()
       .then(setVersion)
-      .catch(() => {});
+      .catch((error) => {
+        void appendAppLog(
+          "WARN",
+          "app",
+          `version_failed: ${formatErrorMessage(error)}`,
+        );
+        setVersion(__APP_VERSION__);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!desktop()) return;
+    let active = true;
+    void getCrashMarker()
+      .then((marker) => {
+        if (!active || !marker) return;
+        setCrashMarker(marker);
+        void appendAppLog(
+          "WARN",
+          "crash-recovery",
+          `detected previous crash at ${marker.timestampUtc}: ${marker.location}`,
+        );
+      })
+      .catch((error) => {
+        void appendAppLog(
+          "WARN",
+          "crash-recovery",
+          `read_failed: ${formatErrorMessage(error)}`,
+        );
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -276,7 +363,9 @@ function AppShell() {
       update.status === "checkFailed";
     if (!settled) return;
     uiReadyLoggedRef.current = true;
-    void appendAppLog("INFO", "app", "ui_ready");
+    void appendAppLog("INFO", "app", "ui_ready").finally(() => {
+      void markSmokeReady();
+    });
   }, [version, update.enabled, update.checkState, update.status]);
 
   const chooseTheme = useCallback((theme: Theme) => {
@@ -419,7 +508,12 @@ function AppShell() {
                     }),
                   );
                 })
-                .catch(() => {
+                .catch((error) => {
+                  void appendAppLog(
+                    "WARN",
+                    "tool-drop",
+                    formatErrorMessage(error),
+                  );
                   if (flashingBusy) return;
                   setDirectFlashAutoStart(false);
                   setDirectFlashPath(first);
@@ -440,7 +534,14 @@ function AppShell() {
             if (zipPath) {
               void (async () => {
                 const route = await routeFirmwarePath(zipPath).catch(
-                  () => undefined,
+                  (error) => {
+                    void appendAppLog(
+                      "WARN",
+                      "zip-drop",
+                      `route_failed: ${formatErrorMessage(error)}`,
+                    );
+                    return undefined;
+                  },
                 );
                 if (route && route.action !== "local") {
                   if (flashingBusy) return;
@@ -457,7 +558,17 @@ function AppShell() {
                   setDirectFlashPath(zipPath);
                   setDirectFlashSeq((n) => n + 1);
                   setView("flash");
-                } catch {
+                } catch (error) {
+                  const message = formatErrorMessage(error);
+                  const isIoOrPermission =
+                    /permission|denied|no such file|not found|enoent|eacces|i\/o|cannot open|failed to open/i.test(
+                      message,
+                    );
+                  if (isIoOrPermission) {
+                    void appendAppLog("ERROR", "zip-drop", message);
+                    toast.error(message);
+                    return;
+                  }
                   await handleImportPath(zipPath);
                 }
               })();
@@ -469,7 +580,13 @@ function AppShell() {
         if (active) unlisten = fn;
         else fn();
       })
-      .catch(() => {});
+      .catch((error) => {
+        void appendAppLog(
+          "ERROR",
+          "drag-drop",
+          `setup_failed: ${formatErrorMessage(error)}`,
+        );
+      });
     return () => {
       active = false;
       unlisten?.();
@@ -712,6 +829,109 @@ function AppShell() {
         {desktop() ? <WindowControls /> : null}
       </header>
 
+      {crashMarker ? (
+        <div
+          className="welcome-strip"
+          role="alert"
+          aria-label={t("crashRecovery.title")}
+        >
+          <div className="welcome-strip-text">
+            <strong>{t("crashRecovery.title")}</strong>
+            <span className="quiet">
+              {t("crashRecovery.summary", {
+                time: formatLocaleDateTime(crashMarker.timestampUtc, language),
+                detail: crashMarker.location || crashMarker.message,
+              })}
+            </span>
+          </div>
+          <div className="welcome-strip-actions">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                runShellAction(
+                  "copy-crash-marker",
+                  async () => {
+                    await copyText(
+                      [
+                        `time=${crashMarker.timestampUtc}`,
+                        `version=${crashMarker.version}`,
+                        `os=${crashMarker.os}/${crashMarker.arch}`,
+                        `thread=${crashMarker.thread}`,
+                        `location=${crashMarker.location}`,
+                        `message=${crashMarker.message}`,
+                      ].join("\n"),
+                    );
+                    toast.success(t("crashRecovery.copied"));
+                  },
+                  (msg) => toast.error(msg),
+                )
+              }
+            >
+              {t("crashRecovery.copy")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={exportingCrashBundle}
+              onClick={() => {
+                setExportingCrashBundle(true);
+                void exportDiagnosticBundle({ locale: language })
+                  .then((result) => {
+                    if (!result) return;
+                    toast.success(
+                      t("logSettings.exportedBundle", {
+                        count: formatLocaleNumber(result.includedFiles),
+                        size: formatBytes(result.sizeBytes),
+                      }),
+                      {
+                        description: result.path,
+                        timeout: 5000,
+                        action: {
+                          label: t("settings.reveal"),
+                          onClick: () =>
+                            runShellAction(
+                              "reveal-bundle",
+                              () => revealPath(result.path),
+                              (msg) => toast.error(msg),
+                            ),
+                        },
+                      },
+                    );
+                  })
+                  .catch((error) => {
+                    const msg = formatErrorMessage(error);
+                    void appendAppLog("ERROR", "crash-recovery", msg);
+                    toast.error(
+                      t("logSettings.exportBundleFailed", { message: msg }),
+                    );
+                  })
+                  .finally(() => setExportingCrashBundle(false));
+              }}
+            >
+              {t("crashRecovery.export")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("crashRecovery.dismiss")}
+              onClick={() => {
+                setCrashMarker(null);
+                void dismissCrashMarker().catch((error) => {
+                  void appendAppLog(
+                    "WARN",
+                    "crash-recovery",
+                    `dismiss_failed: ${formatErrorMessage(error)}`,
+                  );
+                });
+              }}
+            >
+              <X aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {view === "selftest" && !preferences.guideDismissed ? (
         <div
           className="welcome-strip"
@@ -886,9 +1106,17 @@ function AppShell() {
               onClick={() => {
                 void appendAppLog("WARN", "close-guard", "close_anyway");
                 setClosePromptKey(null);
-                void import("@tauri-apps/api/window").then(
-                  ({ getCurrentWindow }) => getCurrentWindow().destroy(),
-                );
+                void import("@tauri-apps/api/window")
+                  .then(({ getCurrentWindow }) => getCurrentWindow().destroy())
+                  .catch((error) => {
+                    const msg = formatErrorMessage(error);
+                    void appendAppLog(
+                      "ERROR",
+                      "close-guard",
+                      `destroy_failed: ${msg}`,
+                    );
+                    toast.error(msg);
+                  });
               }}
             >
               {t("app.closeAnyway")}

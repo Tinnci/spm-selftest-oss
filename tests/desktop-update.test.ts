@@ -310,6 +310,7 @@ it("displays downloaded size, speed, and ETA during desktop update download", ()
           etaSeconds: 5,
         },
         installerPath: null,
+        restartError: "",
         checkForUpdate: vi.fn(),
         install: vi.fn(),
       },

@@ -1,6 +1,6 @@
 import { patchCountdown } from "@/selftest/date";
-import type { RefObject } from "react";
-import { ChevronDown, Lock, Unlock } from "lucide-react";
+import { useEffect, useRef, type RefObject } from "react";
+import { ChevronDown, Lock, Redo2, Undo2, Unlock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type {
   MadaLockScope,
@@ -54,6 +54,10 @@ export function RecordMetaForm({
   setEditNote,
   onResetMeta,
   onSaveMeta,
+  canUndo = false,
+  canRedo = false,
+  onUndoMeta,
+  onRedoMeta,
   lockedBaseline = false,
   onRequestUnlock,
   updatingMadaScope = false,
@@ -86,12 +90,42 @@ export function RecordMetaForm({
   setEditNote: (value: string) => void;
   onResetMeta: () => void;
   onSaveMeta: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndoMeta?: () => void;
+  onRedoMeta?: () => void;
   lockedBaseline?: boolean;
   onRequestUnlock?: () => void;
   updatingMadaScope?: boolean;
   onSetMadaLockScope?: (scope: MadaLockScope) => void;
 }) {
   const { t } = useTranslation();
+  const fieldsetRef = useRef<HTMLFieldSetElement>(null);
+
+  useEffect(() => {
+    if (!metaOpen || lockedBaseline || (!onUndoMeta && !onRedoMeta)) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const meta = event.metaKey || event.ctrlKey;
+      if (!meta || event.altKey) return;
+      const target = event.target as Node | null;
+      if (!target || !fieldsetRef.current?.contains(target)) return;
+      const key = event.key.toLowerCase();
+      if (key === "z" && !event.shiftKey && onUndoMeta && canUndo) {
+        event.preventDefault();
+        onUndoMeta();
+      } else if (
+        ((key === "z" && event.shiftKey) || (key === "y" && !event.shiftKey)) &&
+        onRedoMeta &&
+        canRedo
+      ) {
+        event.preventDefault();
+        onRedoMeta();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [metaOpen, lockedBaseline, canUndo, canRedo, onUndoMeta, onRedoMeta]);
+
   const dates =
     (detail.rules_version ?? 0) >= 2
       ? patchCountdown(detail.fields.patch ?? "", editPatchReference)
@@ -152,6 +186,7 @@ export function RecordMetaForm({
             </div>
           ) : null}
           <fieldset
+            ref={fieldsetRef}
             className="selftest-meta-fieldset"
             disabled={lockedBaseline}
           >
@@ -323,6 +358,30 @@ export function RecordMetaForm({
                   {metaDirty ? t("selftest.unsaved") : "\u00a0"}
                 </span>
                 <div className="selftest-submit-actions">
+                  {onUndoMeta ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("selftest.metaUndo")}
+                      title={t("selftest.metaUndo")}
+                      disabled={savingMeta || !canUndo}
+                      onClick={onUndoMeta}
+                    >
+                      <Undo2 aria-hidden="true" />
+                    </Button>
+                  ) : null}
+                  {onRedoMeta ? (
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("selftest.metaRedo")}
+                      title={t("selftest.metaRedo")}
+                      disabled={savingMeta || !canRedo}
+                      onClick={onRedoMeta}
+                    >
+                      <Redo2 aria-hidden="true" />
+                    </Button>
+                  ) : null}
                   {metaDirty ? (
                     <Button
                       variant="ghost"

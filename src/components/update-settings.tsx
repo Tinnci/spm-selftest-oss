@@ -5,8 +5,9 @@ import {
   FolderOpen,
   RefreshCw,
 } from "lucide-react";
-import { openReleases, revealPath } from "@/api/shell";
+import { openReleases, revealPath, runShellAction } from "@/api/shell";
 import { desktop } from "@/api/transport";
+import { useToast } from "@/components/ui/toast";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
@@ -29,6 +30,7 @@ export function UpdateSettings({
   channel?: UpdateChannel;
   onChannelChange?: (channel: UpdateChannel) => void;
 }) {
+  const toast = useToast();
   const {
     status,
     checkState,
@@ -149,7 +151,10 @@ export function UpdateSettings({
             variant="outline"
             size="sm"
             onClick={() => {
-              if (desktop()) void openReleases().catch(() => {});
+              if (desktop())
+                runShellAction("open-releases", openReleases, (msg) =>
+                  toast.error(msg),
+                );
             }}
           >
             <ExternalLink aria-hidden="true" size={14} />
@@ -161,7 +166,13 @@ export function UpdateSettings({
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void revealPath(installerPath).catch(() => {})}
+            onClick={() =>
+              runShellAction(
+                "reveal-installer",
+                () => revealPath(installerPath),
+                (msg) => toast.error(msg),
+              )
+            }
           >
             <FolderOpen aria-hidden="true" size={14} />
             {t("settings.update.openInstaller")}
@@ -177,6 +188,11 @@ export function UpdateSettings({
           ) : null}
         </span>
       </div>
+      {update.restartError ? (
+        <p role="alert" className="text-xs text-destructive">
+          {t("app.restartFailed")}
+        </p>
+      ) : null}
       {status === "installing" ? (
         <Progress
           value={progressValue}

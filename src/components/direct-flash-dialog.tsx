@@ -8,8 +8,8 @@ import {
   rememberOrigins,
   pathRisk,
 } from "@/selftest/firmware-path";
-import { revealPath, readClipboardText } from "@/api/shell";
-import { desktop } from "@/api/transport";
+import { appendAppLog, revealPath, readClipboardText } from "@/api/shell";
+import { desktop, formatErrorMessage } from "@/api/transport";
 import {
   cancelFirmwareDownload,
   clearFlashHistory,
@@ -500,8 +500,13 @@ export function DirectFlashDialog({
       .then((enabled) => {
         if (active) setCanDownload(enabled);
       })
-      .catch(() => {
+      .catch((error) => {
         if (active) setCanDownload(false);
+        void appendAppLog(
+          "WARN",
+          "direct-flash",
+          `downloader_enabled_check_failed: ${formatErrorMessage(error)}`,
+        );
       });
     return () => {
       active = false;
@@ -1037,7 +1042,13 @@ export function DirectFlashDialog({
   function handleUseCachedEntry(entry: CacheEntry) {
     void touchFirmwareCacheEntry(entry.key)
       .then(() => loadCachedEntries())
-      .catch(() => {});
+      .catch((error) => {
+        void appendAppLog(
+          "WARN",
+          "firmware-cache",
+          `touch_failed: ${formatErrorMessage(error)}`,
+        );
+      });
     rememberOrigins([
       [entry.payloadPath, firmwareOrigin(entry.sourcePath, cachedEntries)],
     ]);

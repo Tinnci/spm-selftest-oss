@@ -43,6 +43,8 @@ import { EmptyState } from "@/components/empty-state";
 import { ReviewDialog } from "@/components/review-dialog";
 import { Spinner } from "@/components/ui/spinner";
 import { useToast } from "@/components/ui/toast";
+import { appendAppLog } from "@/api/shell";
+import { formatErrorMessage } from "@/api/transport";
 import {
   ContextMenuProvider,
   useHasContextMenuProvider,
@@ -289,6 +291,10 @@ export const SelfTestPage = memo(function SelfTestPage({
   const searchRef = useRef<HTMLInputElement>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const openSeqRef = useRef(0);
+  const navHistoryRef = useRef<{ stack: string[]; index: number }>({
+    stack: [],
+    index: -1,
+  });
   const renameTimerRef = useRef<number | undefined>(undefined);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<SelfTestRecord | null>(null);
@@ -514,6 +520,7 @@ export const SelfTestPage = memo(function SelfTestPage({
       if (target) {
         const rec = await client.get(target);
         if (seq !== openSeqRef.current) return list;
+        pushHistory(rec.id);
         applyDetail(
           rec,
           list,
@@ -766,7 +773,22 @@ export const SelfTestPage = memo(function SelfTestPage({
     [],
   );
 
-  const openRecord = async (id: string) => {
+  const pushHistory = (id: string) => {
+    const h = navHistoryRef.current;
+    if (h.stack[h.index] === id) return;
+    const nextStack = h.stack.slice(0, h.index + 1);
+    nextStack.push(id);
+    if (nextStack.length > 50) nextStack.shift();
+    navHistoryRef.current = {
+      stack: nextStack,
+      index: nextStack.length - 1,
+    };
+  };
+
+  const openRecord = async (
+    id: string,
+    options?: { skipHistory?: boolean },
+  ) => {
     const seq = ++openSeqRef.current;
     setSelectedId(id);
     setExportedPath("");
@@ -776,6 +798,7 @@ export const SelfTestPage = memo(function SelfTestPage({
     try {
       const rec = await client.get(id);
       if (seq !== openSeqRef.current) return;
+      if (!options?.skipHistory) pushHistory(rec.id);
       applyDetail(rec);
       if (window.innerWidth <= 620) {
         document
@@ -787,6 +810,20 @@ export const SelfTestPage = memo(function SelfTestPage({
     } finally {
       if (seq === openSeqRef.current) setLoadingDetail(false);
     }
+  };
+
+  const stepHistory = (delta: -1 | 1) => {
+    const h = navHistoryRef.current;
+    const nextIndex = h.index + delta;
+    if (nextIndex < 0 || nextIndex >= h.stack.length) return;
+    const targetId = h.stack[nextIndex];
+    if (!targetId || targetId === selectedId) return;
+    if (detail && metaDirty) {
+      setPendingSwitch(targetId);
+      return;
+    }
+    h.index = nextIndex;
+    void openRecord(targetId, { skipHistory: true });
   };
 
   const handleSelectRecord = async (id: string) => {
@@ -1093,7 +1130,9 @@ export const SelfTestPage = memo(function SelfTestPage({
           );
       if (!outPath) return;
       setExportedPath(outPath);
-      await Promise.resolve(revealPath(outPath)).catch(() => undefined);
+      await Promise.resolve(revealPath(outPath)).catch((error) => {
+        void appendAppLog("WARN", "reveal-export", formatErrorMessage(error));
+      });
       toast.success(t("selftest.exportedToast"), {
         description: outPath,
         timeout: 5000,
@@ -1707,6 +1746,14 @@ export const SelfTestPage = memo(function SelfTestPage({
       ]
     : [];
 
+  const hasJumpHighlight = Boolean(
+    fieldTarget ||
+    diffJumpTarget ||
+    gmsCddPropTarget ||
+    headerBaselineTarget ||
+    metaTestTypeTarget,
+  );
+
   useSelfTestShortcuts({
     active,
     filteredRecords,
@@ -1725,6 +1772,8 @@ export const SelfTestPage = memo(function SelfTestPage({
     onToggleShortcuts: () => setShortcutsOpen(!shortcutsOpen),
     onSaveMeta: saveMetaDraft,
     onExportExcel: (id) => handleExport(id, "xlsx"),
+    onHistoryBack: hasJumpHighlight ? undefined : () => stepHistory(-1),
+    onHistoryForward: () => stepHistory(1),
   });
 
   const sidebarActionsRef = useRef({
@@ -2075,6 +2124,10 @@ export const SelfTestPage = memo(function SelfTestPage({
             setEditNote={metaEditor.setEditNote}
             onResetMeta={handleResetMeta}
             onSaveMeta={handleSaveMeta}
+            canUndo={metaEditor.canUndo}
+            canRedo={metaEditor.canRedo}
+            onUndoMeta={metaEditor.undoMeta}
+            onRedoMeta={metaEditor.redoMeta}
             updatingMadaScope={updatingMadaScope}
             onSetMadaLockScope={(scope) => void handleSetMadaLockScope(scope)}
           />

@@ -44,6 +44,11 @@ const selfTestOverlayLookup = vi.fn();
 vi.mock("../src/api/transport", () => ({
   desktop: () => true,
   call: vi.fn(),
+  formatErrorMessage: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  formatErrorWithStack: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  truncateLogText: (text: string) => text,
   desktopOnly: () => {
     throw new Error("desktop only");
   },

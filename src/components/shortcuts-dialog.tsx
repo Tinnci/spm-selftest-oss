@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { SHORTCUT_DEFINITIONS } from "@/hooks/useSelfTestShortcuts";
 import {
   Dialog,
   DialogContent,
@@ -6,21 +7,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-
-const SHORTCUTS = [
-  { keys: ["Ctrl/⌘", "K"], labelKey: "selftest.shortcuts.search" },
-  { keys: ["Ctrl/⌘", "S"], labelKey: "selftest.shortcuts.saveMeta" },
-  { keys: ["Ctrl/⌘", "E"], labelKey: "selftest.shortcuts.exportExcel" },
-  { keys: ["Ctrl/⌘", "Enter"], labelKey: "selftest.shortcuts.collect" },
-  { keys: ["↑ / ↓", "J / K"], labelKey: "selftest.shortcuts.navigate" },
-  { keys: ["1 – 7"], labelKey: "selftest.shortcuts.tabs" },
-  { keys: ["N"], labelKey: "selftest.shortcuts.newCollect" },
-  { keys: ["R"], labelKey: "selftest.shortcuts.recheck" },
-  { keys: ["Esc"], labelKey: "selftest.shortcuts.clear" },
-  { keys: ["?"], labelKey: "selftest.shortcuts.help" },
-  { keys: ["Alt + Click"], labelKey: "selftest.shortcuts.altCompare" },
-  { keys: ["Shift + Click"], labelKey: "selftest.shortcuts.shiftSelect" },
-] as const;
 
 export function ShortcutsDialog({
   open,
@@ -42,7 +28,7 @@ export function ShortcutsDialog({
           </DialogDescription>
         </DialogHeader>
         <dl className="shortcuts-grid">
-          {SHORTCUTS.map((item) => (
+          {SHORTCUT_DEFINITIONS.map((item) => (
             <div key={item.labelKey} className="shortcuts-row">
               <dt className="shortcuts-keys">
                 {item.keys.map((key) => (

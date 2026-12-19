@@ -1,7 +1,8 @@
 import { FolderOpen, Search } from "lucide-react";
 import type { FlashEngine, ResolvedFirmware } from "@/api/flash";
-import { revealPath } from "@/api/shell";
+import { revealPath, runShellAction } from "@/api/shell";
 import { desktop } from "@/api/transport";
+import { useToast } from "@/components/ui/toast";
 import { t } from "@/i18n";
 import { FlashFileDisplay } from "./path-display";
 import { localizeFlashText } from "@/selftest/flash-i18n";
@@ -70,6 +71,7 @@ export function FirmwareSummaryCard({
   cachedHit?: boolean;
   busy: boolean;
 }) {
+  const toast = useToast();
   return (
     <div className="grid gap-2 rounded-md border p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -101,7 +103,11 @@ export function FirmwareSummaryCard({
             size="sm"
             className="ml-auto h-6 px-2 text-xs"
             onClick={() =>
-              void revealPath(resolved.normalizedPath).catch(() => {})
+              runShellAction(
+                "reveal-firmware",
+                () => revealPath(resolved.normalizedPath),
+                (msg) => toast.error(msg),
+              )
             }
           >
             <FolderOpen aria-hidden="true" size={13} />

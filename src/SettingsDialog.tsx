@@ -42,9 +42,11 @@ import {
   selfTestStorage,
 } from "./api/self_test";
 import {
+  appendAppLog,
   openReleases,
   openRepository,
   revealPath,
+  runShellAction,
   SOURCE_REPOSITORY,
 } from "./api/shell";
 import { desktop, formatErrorMessage } from "./api/transport";
@@ -216,8 +218,13 @@ export function SettingsDialog({
       .then((path) => {
         if (active) setStorage(path);
       })
-      .catch(() => {
+      .catch((error) => {
         if (active) setStorage("");
+        void appendAppLog(
+          "WARN",
+          "settings",
+          `storage_lookup_failed: ${formatErrorMessage(error)}`,
+        );
       })
       .finally(() => {
         if (active) setLoadingStorage(false);
@@ -386,7 +393,13 @@ export function SettingsDialog({
                     variant="outline"
                     size="sm"
                     disabled={!storage || !desktop()}
-                    onClick={() => void revealPath(storage).catch(() => {})}
+                    onClick={() =>
+                      runShellAction(
+                        "reveal-storage",
+                        () => revealPath(storage),
+                        (msg) => toast.error(msg),
+                      )
+                    }
                   >
                     {loadingStorage ? (
                       <Spinner aria-hidden="true" />
@@ -619,7 +632,9 @@ export function SettingsDialog({
                     onClick={(event) => {
                       if (!desktop()) return;
                       event.preventDefault();
-                      void openReleases().catch(() => {});
+                      runShellAction("open-releases", openReleases, (msg) =>
+                        toast.error(msg),
+                      );
                     }}
                   >
                     {t("settings.update.changelogLink")}
@@ -633,7 +648,9 @@ export function SettingsDialog({
                     onClick={(event) => {
                       if (!desktop()) return;
                       event.preventDefault();
-                      void openRepository().catch(() => {});
+                      runShellAction("open-repository", openRepository, (msg) =>
+                        toast.error(msg),
+                      );
                     }}
                   >
                     {t("settings.repository")}

@@ -19,6 +19,11 @@ import { readPreferences } from "../src/preferences";
 vi.mock("../src/api/transport", () => ({
   desktop: () => false,
   call: vi.fn(),
+  formatErrorMessage: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  formatErrorWithStack: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  truncateLogText: (text: string) => text,
   desktopOnly: () => {
     throw new Error("desktop only");
   },
@@ -31,6 +36,13 @@ vi.mock("../src/api/shell", () => ({
   revealPath: vi.fn(),
   copyText: vi.fn(),
   appendAppLog: vi.fn(() => Promise.resolve()),
+  markSmokeReady: vi.fn(() => Promise.resolve()),
+  exportDiagnosticBundle: vi.fn(() => Promise.resolve(null)),
+  getCrashMarker: vi.fn(() => Promise.resolve(null)),
+  dismissCrashMarker: vi.fn(() => Promise.resolve()),
+  runShellAction: vi.fn(
+    (_scope: string, action: () => Promise<unknown>) => void action(),
+  ),
 }));
 
 vi.mock("../src/api/self_test", () => ({

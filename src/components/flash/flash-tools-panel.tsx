@@ -23,7 +23,7 @@ import {
   PathAction,
   PlatformToolsInstall,
 } from "@/components/tool-setup";
-import { revealPath } from "@/api/shell";
+import { revealPath, runShellAction } from "@/api/shell";
 import { t } from "@/i18n";
 import { localizeFlashText } from "@/selftest/flash-i18n";
 import { Badge } from "@/components/ui/badge";
@@ -210,7 +210,11 @@ export function FlashToolsPanel({
                       aria-label={t("flashTools.openPath")}
                       title={t("flashTools.openPath")}
                       onClick={() =>
-                        void revealPath(item.path!).catch(() => {})
+                        runShellAction(
+                          "reveal-tool-path",
+                          () => revealPath(item.path!),
+                          (msg) => toast.error(msg),
+                        )
                       }
                     >
                       <FolderOpen aria-hidden="true" size={13} />

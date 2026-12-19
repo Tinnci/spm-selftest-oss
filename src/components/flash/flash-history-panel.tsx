@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { FileText, History, Trash2 } from "lucide-react";
 import type { FlashHistoryEntry, FlashOutcomeKind } from "@/api/flash";
-import { revealPath } from "@/api/shell";
+import { revealPath, runShellAction } from "@/api/shell";
 import { desktop } from "@/api/transport";
+import { useToast } from "@/components/ui/toast";
 import { t } from "@/i18n";
 import { formatIsoTimestamp } from "@/selftest/date";
 import { vendorAdvice } from "@/selftest/flash-i18n";
@@ -55,6 +56,7 @@ export function FlashHistoryPanel({
   busy: boolean;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const toast = useToast();
   const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
@@ -185,7 +187,11 @@ export function FlashHistoryPanel({
                       className="h-6 px-2 text-xs"
                       disabled={busy}
                       onClick={() =>
-                        void revealPath(entry.logPath!).catch(() => {})
+                        runShellAction(
+                          "reveal-flash-log",
+                          () => revealPath(entry.logPath!),
+                          (msg) => toast.error(msg),
+                        )
                       }
                     >
                       <FileText aria-hidden="true" size={12} />

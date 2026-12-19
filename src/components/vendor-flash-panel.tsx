@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
 import { listFlashComPorts, type ComPortInfo } from "@/api/flash";
-import { call, desktop } from "@/api/transport";
+import { appendAppLog } from "@/api/shell";
+import { call, desktop, formatErrorMessage } from "@/api/transport";
 import { useDeviceWatcher } from "@/hooks/useDeviceWatcher";
 import { t, type Language } from "@/i18n";
 import { formatExitCode } from "@/selftest/flash-i18n";
@@ -62,7 +63,11 @@ export function VendorFlashPanel({
     try {
       const ports = await listFlashComPorts();
       setComPorts(Array.isArray(ports) ? ports : []);
-    } catch {}
+    } catch (error) {
+      const message = formatErrorMessage(error);
+      setStatus(message);
+      void appendAppLog("WARN", "vendor-flash", `com_ports_failed: ${message}`);
+    }
   }, []);
 
   useEffect(() => {

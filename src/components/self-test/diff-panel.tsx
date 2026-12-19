@@ -1,5 +1,5 @@
 import { ArrowLeftRight, ArrowUpLeft, Copy, Upload } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   SelfTestDiff,
@@ -41,7 +41,9 @@ type DiffCounts = {
   drm: number;
 };
 
-export function DiffPanel({
+const CANDIDATE_OPTION_LIMIT = 200;
+
+export const DiffPanel = memo(function DiffPanel({
   detail,
   baselineRecord,
   compareId,
@@ -107,7 +109,69 @@ export function DiffPanel({
   const { t } = useTranslation();
   const copyWithToast = useCopyWithToast();
   const [frozenOnly, setFrozenOnly] = useState(false);
+  const [candidateQuery, setCandidateQuery] = useState("");
   const paneRef = useRef<HTMLDivElement>(null);
+  const detailIdentityInput = useMemo(
+    () => identityInputFromRecord(detail),
+    [detail],
+  );
+  const showCandidateFilter = compareCandidates.length > CANDIDATE_OPTION_LIMIT;
+  const candidateOptions = useMemo(() => {
+    const query = candidateQuery.trim().toLowerCase();
+    let pool = compareCandidates;
+    if (query) {
+      pool = compareCandidates.filter((r) =>
+        `${r.id} ${r.name} ${r.model} ${r.model_code} ${r.build} ${r.collected_at}`
+          .toLowerCase()
+          .includes(query),
+      );
+    }
+    let selected: SelfTestSummary[];
+    if (pool.length <= CANDIDATE_OPTION_LIMIT) {
+      selected = pool;
+    } else {
+      const pinned: SelfTestSummary[] = [];
+      const locked: SelfTestSummary[] = [];
+      const sameModel: SelfTestSummary[] = [];
+      const rest: SelfTestSummary[] = [];
+      for (const r of pool) {
+        if (r.id === compareId || r.id === detail.baseline_id) {
+          pinned.push(r);
+        } else if (r.locked_baseline) {
+          locked.push(r);
+        } else if (isSameModelRecord(r, detailIdentityInput)) {
+          sameModel.push(r);
+        } else {
+          rest.push(r);
+        }
+      }
+      selected = [...pinned, ...locked, ...sameModel, ...rest].slice(
+        0,
+        CANDIDATE_OPTION_LIMIT,
+      );
+    }
+    if (
+      compareId &&
+      !selected.some((r) => r.id === compareId) &&
+      baselineRecord
+    ) {
+      selected = [
+        baselineRecord,
+        ...selected.slice(0, CANDIDATE_OPTION_LIMIT - 1),
+      ];
+    }
+    return selected.map((r) => ({
+      id: r.id,
+      label: formatSelectBaselineOption(r),
+    }));
+  }, [
+    compareCandidates,
+    candidateQuery,
+    compareId,
+    baselineRecord,
+    detail.baseline_id,
+    detailIdentityInput,
+  ]);
   const activeJump =
     jumpTarget &&
     jumpTarget.recordId === detail.id &&
@@ -411,18 +475,34 @@ export function DiffPanel({
       </div>
 
       <div className="selftest-diff-controls">
+        {showCandidateFilter ? (
+          <SearchInput
+            value={candidateQuery}
+            placeholder={t("selftest.compareFilterPlaceholder")}
+            ariaLabel={t("selftest.compareFilterPlaceholder")}
+            onChange={setCandidateQuery}
+          />
+        ) : null}
         <NativeSelect
           aria-label={t("selftest.compareWith")}
           value={compareId}
           onChange={(e) => setCompareId(e.target.value)}
         >
           <option value="">{t("selftest.compareNone")}</option>
-          {compareCandidates.map((r) => (
-            <option key={r.id} value={r.id}>
-              {formatSelectBaselineOption(r)}
+          {candidateOptions.map((option) => (
+            <option key={option.id} value={option.id}>
+              {option.label}
             </option>
           ))}
         </NativeSelect>
+        {showCandidateFilter ? (
+          <span className="quiet text-xs" role="status">
+            {t("selftest.compareFilteredHint", {
+              shown: candidateOptions.length,
+              total: compareCandidates.length,
+            })}
+          </span>
+        ) : null}
         <span className="selftest-toolbar-sep" aria-hidden="true" />
         <Button
           variant="ghost"
@@ -903,4 +983,4 @@ export function DiffPanel({
       ) : null}
     </div>
   );
-}
+});

@@ -36,6 +36,14 @@ vi.mock("@/api/shell", () => ({
   revealPath: vi.fn(),
   appVersion: vi.fn().mockResolvedValue("0.1.6"),
   openRepository: vi.fn(),
+  appendAppLog: vi.fn(() => Promise.resolve()),
+  markSmokeReady: vi.fn(() => Promise.resolve()),
+  exportDiagnosticBundle: vi.fn(() => Promise.resolve(null)),
+  getCrashMarker: vi.fn(() => Promise.resolve(null)),
+  dismissCrashMarker: vi.fn(() => Promise.resolve()),
+  runShellAction: vi.fn(
+    (_scope: string, action: () => Promise<unknown>) => void action(),
+  ),
   SOURCE_REPOSITORY: "https://github.com/Tinnci/spm-selftest-oss",
 }));
 
@@ -450,6 +458,7 @@ describe("UX polish helpers and components", () => {
       portableReplace: false,
       progress: null,
       installerPath: null,
+      restartError: "",
       checkForUpdate,
       install,
     };

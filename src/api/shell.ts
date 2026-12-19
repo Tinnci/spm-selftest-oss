@@ -2,9 +2,20 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
-import { call, desktop, desktopOnly } from "./transport";
+import {
+  call,
+  desktop,
+  desktopOnly,
+  formatErrorMessage,
+  truncateLogText,
+} from "./transport";
 
 export const SOURCE_REPOSITORY = "https://github.com/Tinnci/spm-selftest-oss";
+const MAX_LOG_SCOPE_CHARS = 64;
+const LOG_WARN_COOLDOWN_MS = 10_000;
+let lastAppLogWarnAt = 0;
+
+export type AppLogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
 
 export function openRepository() {
   return openUrl(SOURCE_REPOSITORY);
@@ -42,19 +53,57 @@ export async function appVersion(): Promise<string> {
 }
 
 export function appendAppLog(
-  level: "INFO" | "WARN" | "ERROR",
+  level: AppLogLevel,
   scope: string,
   message: string,
 ): Promise<void> {
   if (!desktop()) return Promise.resolve();
-  return call("app_log_append", { level, scope, message })
+  const safeScope = Array.from(scope.trim())
+    .slice(0, MAX_LOG_SCOPE_CHARS)
+    .join("");
+  const safeMessage = truncateLogText(message);
+  return Promise.resolve()
+    .then(() =>
+      call("app_log_append", {
+        level,
+        scope: safeScope || "app",
+        message: safeMessage,
+      }),
+    )
     .then(() => undefined)
-    .catch(() => {});
+    .catch((error) => {
+      if (import.meta.env?.DEV) {
+        const now = Date.now();
+        if (now - lastAppLogWarnAt >= LOG_WARN_COOLDOWN_MS) {
+          lastAppLogWarnAt = now;
+          console.warn("app_log_append failed", error);
+        }
+      }
+    });
 }
 
-export function getAppLogPath(): Promise<string> {
-  if (!desktop()) return desktopOnly();
-  return call<string>("app_log_path") as Promise<string>;
+export function markSmokeReady(): Promise<void> {
+  if (!desktop()) return Promise.resolve();
+  return Promise.resolve()
+    .then(() => call("smoke_mark_ready"))
+    .then(() => undefined)
+    .catch((error) => {
+      void appendAppLog("WARN", "smoke", formatErrorMessage(error));
+    });
+}
+
+export function runShellAction(
+  scope: string,
+  action: () => Promise<unknown>,
+  onError?: (message: string) => void,
+): void {
+  void Promise.resolve()
+    .then(action)
+    .catch((error) => {
+      const message = formatErrorMessage(error);
+      onError?.(message);
+      void appendAppLog("WARN", scope, message);
+    });
 }
 
 export type LogConfig = {
@@ -68,9 +117,19 @@ export type LogOverview = {
   config: LogConfig;
   appLogPath: string;
   appLogBytes: number;
+  appLogBackupBytes: number;
   flashLogDir: string;
   flashLogCount: number;
   flashLogBytes: number;
+  otherFlashLogBytes: number;
+  vendorLogCount: number;
+  vendorLogBytes: number;
+};
+
+export type LogPruneResponse = {
+  overview: LogOverview;
+  deletedCount: number;
+  deletedVendorCount: number;
 };
 
 export function getLogOverview(): Promise<LogOverview> {
@@ -85,7 +144,50 @@ export function updateLogConfig(config: LogConfig): Promise<LogOverview> {
   }) as Promise<LogOverview>;
 }
 
-export function pruneFlashLogsNow(): Promise<LogOverview> {
+export function pruneFlashLogsNow(): Promise<LogPruneResponse> {
   if (!desktop()) return desktopOnly();
-  return call<LogOverview>("app_log_prune_now") as Promise<LogOverview>;
+  return call<LogPruneResponse>(
+    "app_log_prune_now",
+  ) as Promise<LogPruneResponse>;
+}
+
+export type DiagnosticBundleResult = {
+  path: string;
+  sizeBytes: number;
+  includedFiles: number;
+  hasCrashMarker: boolean;
+};
+
+export function exportDiagnosticBundle(args?: {
+  locale?: string;
+  outPath?: string;
+}): Promise<DiagnosticBundleResult | null> {
+  if (!desktop()) return desktopOnly();
+  return call<DiagnosticBundleResult | null>(
+    "app_log_export_bundle",
+    args,
+  ) as Promise<DiagnosticBundleResult | null>;
+}
+
+export type CrashMarker = {
+  version: string;
+  os: string;
+  arch: string;
+  pid: number;
+  thread: string;
+  location: string;
+  message: string;
+  timestampUtc: string;
+};
+
+export function getCrashMarker(): Promise<CrashMarker | null> {
+  if (!desktop()) return Promise.resolve(null);
+  return call<CrashMarker | null>(
+    "app_crash_marker_get",
+  ) as Promise<CrashMarker | null>;
+}
+
+export function dismissCrashMarker(): Promise<void> {
+  if (!desktop()) return Promise.resolve();
+  return call("app_crash_marker_dismiss").then(() => undefined);
 }

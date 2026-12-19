@@ -1,7 +1,8 @@
 import { Fragment, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { openReleases } from "@/api/shell";
+import { openReleases, runShellAction } from "@/api/shell";
 import { desktop } from "@/api/transport";
+import { useToast } from "@/components/ui/toast";
 import { Button } from "@/components/ui/button";
 import { t } from "@/i18n";
 
@@ -26,6 +27,7 @@ export function UpdateNotes({
   notes: string;
   releaseUrl?: string | null;
 }) {
+  const toast = useToast();
   const [expanded, setExpanded] = useState(false);
   const lines = notes
     .split(/\r?\n/)
@@ -49,7 +51,9 @@ export function UpdateNotes({
             onClick={(event) => {
               if (!desktop()) return;
               event.preventDefault();
-              void openReleases().catch(() => {});
+              runShellAction("open-releases", openReleases, (msg) =>
+                toast.error(msg),
+              );
             }}
           >
             {t("settings.update.viewChangelog")}

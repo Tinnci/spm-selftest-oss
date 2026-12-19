@@ -30,7 +30,7 @@ import {
   updateFirmwareCacheConfig,
   type FirmwareCacheOverview,
 } from "@/api/flash";
-import { revealPath } from "@/api/shell";
+import { revealPath, runShellAction } from "@/api/shell";
 import { desktop, formatErrorMessage } from "@/api/transport";
 import { t } from "@/i18n";
 import { formatBytes, localizeFlashText } from "@/selftest/flash-i18n";
@@ -215,7 +215,13 @@ export function FirmwareCachePanel({
           size="sm"
           className="shrink-0"
           disabled={effectiveBusy}
-          onClick={() => void revealPath(overview.resolvedDir).catch(() => {})}
+          onClick={() =>
+            runShellAction(
+              "reveal-cache-dir",
+              () => revealPath(overview.resolvedDir),
+              (msg) => toast.error(msg),
+            )
+          }
         >
           {t("flashCache.openDir")}
         </Button>
@@ -252,7 +258,13 @@ export function FirmwareCachePanel({
             variant="ghost"
             size="sm"
             disabled={effectiveBusy}
-            onClick={() => void revealPath(overview.logPath).catch(() => {})}
+            onClick={() =>
+              runShellAction(
+                "reveal-cache-log",
+                () => revealPath(overview.logPath),
+                (msg) => toast.error(msg),
+              )
+            }
           >
             {t("flashCache.openLog")}
           </Button>

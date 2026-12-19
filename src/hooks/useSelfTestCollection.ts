@@ -10,6 +10,8 @@ import type {
   SelfTestSummary,
   TestType,
 } from "@/api/self_test";
+import { appendAppLog } from "@/api/shell";
+import { formatErrorMessage } from "@/api/transport";
 import { listenForPreflightDrop } from "@/selftest/preflight-drop";
 import { cleanIdentity, codeKey } from "@/selftest/model-identity";
 import { complianceCandidates } from "@/selftest/report";
@@ -215,6 +217,11 @@ export function useSelfTestCollection({
       })
       .catch((err) => {
         console.warn("Failed to listen for self-test:collect-progress", err);
+        void appendAppLog(
+          "WARN",
+          "selftest-collect",
+          `collect_progress_listen_failed: ${formatErrorMessage(err)}`,
+        );
       });
     return () => {
       active = false;
@@ -311,6 +318,11 @@ export function useSelfTestCollection({
       })
       .catch((err) => {
         console.warn("Failed to listen for self-test:preflight-progress", err);
+        void appendAppLog(
+          "WARN",
+          "selftest-preflight",
+          `preflight_progress_listen_failed: ${formatErrorMessage(err)}`,
+        );
       });
     return () => {
       active = false;
@@ -448,6 +460,11 @@ export function useSelfTestCollection({
           console.warn(
             "Failed to parse multiple_target_files payload",
             parseError,
+          );
+          void appendAppLog(
+            "WARN",
+            "selftest-preflight",
+            `parse_multiple_target_files_failed: ${formatErrorMessage(parseError)}`,
           );
         }
       }

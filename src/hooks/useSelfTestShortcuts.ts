@@ -2,6 +2,23 @@ import { useEffect, useRef, type RefObject } from "react";
 import type { SelfTestRecord, SelfTestSummary } from "@/api/self_test";
 import type { ScrollableTabItem } from "@/components/ui/scrollable-tabs";
 
+export const SHORTCUT_DEFINITIONS = [
+  { keys: ["Ctrl/⌘", "K"], labelKey: "selftest.shortcuts.search" },
+  { keys: ["Ctrl/⌘", "S"], labelKey: "selftest.shortcuts.saveMeta" },
+  { keys: ["Ctrl/⌘", "Z / ⇧+Z"], labelKey: "selftest.shortcuts.undoRedo" },
+  { keys: ["Ctrl/⌘", "E"], labelKey: "selftest.shortcuts.exportExcel" },
+  { keys: ["Ctrl/⌘", "Enter"], labelKey: "selftest.shortcuts.collect" },
+  { keys: ["Alt + ← / →"], labelKey: "selftest.shortcuts.history" },
+  { keys: ["↑ / ↓", "J / K"], labelKey: "selftest.shortcuts.navigate" },
+  { keys: ["1 – 7"], labelKey: "selftest.shortcuts.tabs" },
+  { keys: ["N"], labelKey: "selftest.shortcuts.newCollect" },
+  { keys: ["R"], labelKey: "selftest.shortcuts.recheck" },
+  { keys: ["Esc"], labelKey: "selftest.shortcuts.clear" },
+  { keys: ["?"], labelKey: "selftest.shortcuts.help" },
+  { keys: ["Alt + Click"], labelKey: "selftest.shortcuts.altCompare" },
+  { keys: ["Shift + Click"], labelKey: "selftest.shortcuts.shiftSelect" },
+] as const;
+
 export function useSelfTestShortcuts<T extends string>({
   active,
   filteredRecords,
@@ -20,6 +37,8 @@ export function useSelfTestShortcuts<T extends string>({
   onToggleShortcuts,
   onSaveMeta,
   onExportExcel,
+  onHistoryBack,
+  onHistoryForward,
 }: {
   active: boolean;
   filteredRecords: SelfTestSummary[];
@@ -38,6 +57,8 @@ export function useSelfTestShortcuts<T extends string>({
   onToggleShortcuts: () => void;
   onSaveMeta: () => Promise<boolean> | void;
   onExportExcel: (id: string) => Promise<void> | void;
+  onHistoryBack?: () => void;
+  onHistoryForward?: () => void;
 }) {
   const actions = {
     run: onRun,
@@ -53,6 +74,8 @@ export function useSelfTestShortcuts<T extends string>({
     exportExcel: () => {
       if (detail) void onExportExcel(detail.id);
     },
+    historyBack: onHistoryBack,
+    historyForward: onHistoryForward,
     metaDirty,
     visibleTabs,
   };
@@ -62,6 +85,13 @@ export function useSelfTestShortcuts<T extends string>({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const element = event.target instanceof Element ? event.target : null;
+      const target = element as HTMLElement | null;
+      const dialogOpen =
+        Boolean(document.querySelector('[role="dialog"]')) ||
+        Boolean(element?.closest('[role="dialog"]'));
+      if (dialogOpen) return;
+
       const meta = event.metaKey || event.ctrlKey;
       if (meta && event.key.toLowerCase() === "k") {
         event.preventDefault();
@@ -90,14 +120,31 @@ export function useSelfTestShortcuts<T extends string>({
         void actionRef.current.run();
         return;
       }
-      const target = event.target as HTMLElement | null;
       const tag = target?.tagName ?? "";
-      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      const typing =
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        Boolean(target?.isContentEditable);
+      if (typing) return;
+
+      if (event.altKey && !meta && event.key === "ArrowLeft") {
+        if (actionRef.current.historyBack) {
+          event.preventDefault();
+          actionRef.current.historyBack();
+        }
+        return;
+      }
+      if (event.altKey && !meta && event.key === "ArrowRight") {
+        if (actionRef.current.historyForward) {
+          event.preventDefault();
+          actionRef.current.historyForward();
+        }
+        return;
+      }
+
       if (
-        typing ||
-        target?.closest(
-          '[role="dialog"], .selftest-checks, .selftest-detail [role="tabpanel"]',
-        )
+        element?.closest('.selftest-checks, .selftest-detail [role="tabpanel"]')
       )
         return;
       const lower = event.key.toLowerCase();

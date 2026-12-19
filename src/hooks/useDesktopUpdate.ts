@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { appendAppLog } from "@/api/shell";
+import { formatErrorMessage } from "@/api/transport";
 import type { UpdateChannel } from "@/preferences";
 
 export type UpdateCheckState =
@@ -65,6 +67,7 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
   const [promotedEquivalent, setPromotedEquivalent] = useState(false);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
   const [installerPath, setInstallerPath] = useState<string | null>(null);
+  const [restartError, setRestartError] = useState("");
   const installing = useRef(false);
   const checkSeqRef = useRef(0);
 
@@ -85,7 +88,13 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
         if (active) unlisten = fn;
         else safeUnlisten(fn);
       })
-      .catch(() => undefined);
+      .catch((error) => {
+        void appendAppLog(
+          "WARN",
+          "updater",
+          `progress_listen_failed: ${formatErrorMessage(error)}`,
+        );
+      });
     return () => {
       active = false;
       safeUnlisten(unlisten);
@@ -168,7 +177,12 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
         return;
       }
       setStatus("restartRequired");
-      await relaunch().catch(() => undefined);
+      setRestartError("");
+      await relaunch().catch((error) => {
+        const message = formatErrorMessage(error);
+        setRestartError(message);
+        void appendAppLog("ERROR", "updater", `relaunch_failed: ${message}`);
+      });
     } catch {
       setProgress(null);
       setStatus("installFailed");
@@ -193,6 +207,7 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
     portableReplace: Boolean(update?.portableReplace),
     progress,
     installerPath,
+    restartError,
     checkForUpdate,
     install,
   };

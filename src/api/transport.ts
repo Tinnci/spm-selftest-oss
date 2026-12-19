@@ -85,8 +85,41 @@ export function call<T>(
   return timedInvoke<T>(command, args, invoke);
 }
 
+export const MAX_LOG_MESSAGE_BYTES = 4096;
+
+const utf8Encoder = new TextEncoder();
+
+export function truncateLogText(
+  text: string,
+  maxBytes = MAX_LOG_MESSAGE_BYTES,
+): string {
+  if (maxBytes <= 0) return "";
+  if (utf8Encoder.encode(text).byteLength <= maxBytes) return text;
+  const suffix = "…";
+  const budget = Math.max(0, maxBytes - utf8Encoder.encode(suffix).byteLength);
+  let out = "";
+  let used = 0;
+  for (const ch of text) {
+    const len = utf8Encoder.encode(ch).byteLength;
+    if (used + len > budget) break;
+    out += ch;
+    used += len;
+  }
+  return out + suffix;
+}
+
 export function formatErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
+  if (error instanceof Error) {
+    const coded = error as Error & { code?: unknown };
+    const code = typeof coded.code === "string" ? coded.code.trim() : "";
+    const message = error.message.trim();
+    if (code && message && !message.startsWith(`${code}:`)) {
+      return `${code}: ${message}`;
+    }
+    if (message) return message;
+    if (code) return code;
+    return error.name || "Error";
+  }
   if (typeof error === "string") return error;
   if (error && typeof error === "object") {
     const record = error as { code?: unknown; message?: unknown };
@@ -98,4 +131,26 @@ export function formatErrorMessage(error: unknown): string {
     if (code) return code;
   }
   return String(error);
+}
+
+export function formatErrorWithStack(
+  error: unknown,
+  maxStackLines = 3,
+): string {
+  const message = formatErrorMessage(error);
+  if (!(error instanceof Error) || !error.stack || maxStackLines <= 0) {
+    return truncateLogText(message);
+  }
+  const lines = error.stack
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const frames = lines
+    .filter((line) => line !== message && line !== error.message.trim())
+    .filter((line) => !line.startsWith(`${error.name}:`))
+    .slice(0, maxStackLines);
+  const combined = frames.length
+    ? `${message} | ${frames.join(" <- ")}`
+    : message;
+  return truncateLogText(combined);
 }

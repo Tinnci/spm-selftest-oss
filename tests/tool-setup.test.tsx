@@ -14,7 +14,15 @@ import { DeviceBar } from "../src/components/self-test/device-bar";
 import { SelfTestProvider } from "../src/selftest/host-context";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
-vi.mock("../src/api/transport", () => ({ call: vi.fn(), desktop: () => true }));
+vi.mock("../src/api/transport", () => ({
+  call: vi.fn(),
+  desktop: () => true,
+  formatErrorMessage: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  formatErrorWithStack: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  truncateLogText: (text: string) => text,
+}));
 beforeEach(async () => {
   await setLanguage("zh-CN");
 });

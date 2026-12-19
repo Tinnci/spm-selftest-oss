@@ -18,12 +18,24 @@ import { setTheme } from "../src/theme";
 vi.mock("../src/api/transport", () => ({
   desktop: () => true,
   call: vi.fn(),
+  formatErrorMessage: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  formatErrorWithStack: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  truncateLogText: (text: string) => text,
   desktopOnly: () => {
     throw new Error("desktop only");
   },
 }));
 
 const openRepository = vi.fn(() => Promise.resolve());
+const getCrashMarker = vi.fn<() => Promise<unknown>>(() =>
+  Promise.resolve(null),
+);
+const dismissCrashMarker = vi.fn(() => Promise.resolve());
+const exportDiagnosticBundle = vi.fn<() => Promise<unknown>>(() =>
+  Promise.resolve(null),
+);
 
 vi.mock("../src/api/shell", () => ({
   SOURCE_REPOSITORY: "https://github.com/Tinnci/spm-selftest-oss",
@@ -32,7 +44,10 @@ vi.mock("../src/api/shell", () => ({
   revealPath: vi.fn(),
   copyText: vi.fn(),
   appendAppLog: vi.fn(() => Promise.resolve()),
-  getAppLogPath: vi.fn(() => Promise.resolve(String.raw`C:\logs\app.log`)),
+  markSmokeReady: vi.fn(() => Promise.resolve()),
+  runShellAction: vi.fn(
+    (_scope: string, action: () => Promise<unknown>) => void action(),
+  ),
   getLogOverview: vi.fn(() =>
     Promise.resolve({
       config: {
@@ -43,13 +58,20 @@ vi.mock("../src/api/shell", () => ({
       },
       appLogPath: String.raw`C:\logs\app.log`,
       appLogBytes: 128,
+      appLogBackupBytes: 0,
       flashLogDir: String.raw`C:\logs\direct-flash-logs`,
       flashLogCount: 0,
       flashLogBytes: 0,
+      otherFlashLogBytes: 0,
+      vendorLogCount: 0,
+      vendorLogBytes: 0,
     }),
   ),
   updateLogConfig: vi.fn(),
   pruneFlashLogsNow: vi.fn(),
+  exportDiagnosticBundle: () => exportDiagnosticBundle(),
+  getCrashMarker: () => getCrashMarker(),
+  dismissCrashMarker: () => dismissCrashMarker(),
 }));
 
 vi.mock("../src/api/session", () => ({
@@ -487,5 +509,43 @@ describe("App shell", () => {
         name: "Filter by model / build / serial / note",
       }).value,
     ).toBe("helio");
+  });
+
+  it("shows a dismissible crash-recovery banner with export and dismiss actions", async () => {
+    getCrashMarker.mockResolvedValueOnce({
+      version: "0.1.70",
+      os: "linux",
+      arch: "x86_64",
+      pid: 1234,
+      thread: "main",
+      location: "src/main.rs:42",
+      message: "panic test",
+      timestampUtc: "2026-12-19T10:00:00Z",
+    });
+    exportDiagnosticBundle.mockResolvedValueOnce({
+      path: "/tmp/bundle.zip",
+      sizeBytes: 1024,
+      includedFiles: 3,
+      hasCrashMarker: true,
+    });
+    render(<App />);
+    const user = userEvent.setup();
+    const banner = await screen.findByRole("alert", {
+      name: "Previous session ended unexpectedly",
+    });
+    expect(banner.textContent).toContain("src/main.rs:42");
+
+    await user.click(
+      screen.getByRole("button", { name: "Export diagnostics" }),
+    );
+    expect(exportDiagnosticBundle).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(dismissCrashMarker).toHaveBeenCalledTimes(1);
+    expect(
+      screen.queryByRole("alert", {
+        name: "Previous session ended unexpectedly",
+      }),
+    ).toBeNull();
   });
 });

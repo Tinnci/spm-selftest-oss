@@ -10,6 +10,11 @@ import { setTheme } from "../src/theme";
 vi.mock("../src/api/transport", () => ({
   desktop: () => true,
   call: vi.fn(),
+  formatErrorMessage: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  formatErrorWithStack: (error: unknown) =>
+    error instanceof Error ? error.message : String(error),
+  truncateLogText: (text: string) => text,
   desktopOnly: () => {
     throw Object.assign(new Error("desktop only"), { code: "unsupported" });
   },
@@ -22,7 +27,10 @@ vi.mock("../src/api/shell", () => ({
   revealPath: vi.fn(),
   copyText: vi.fn(),
   appendAppLog: vi.fn(() => Promise.resolve()),
-  getAppLogPath: vi.fn(() => Promise.resolve(String.raw`C:\logs\app.log`)),
+  markSmokeReady: vi.fn(() => Promise.resolve()),
+  runShellAction: vi.fn(
+    (_scope: string, action: () => Promise<unknown>) => void action(),
+  ),
   getLogOverview: vi.fn(() =>
     Promise.resolve({
       config: {
@@ -33,13 +41,20 @@ vi.mock("../src/api/shell", () => ({
       },
       appLogPath: String.raw`C:\logs\app.log`,
       appLogBytes: 128,
+      appLogBackupBytes: 0,
       flashLogDir: String.raw`C:\logs\direct-flash-logs`,
       flashLogCount: 0,
       flashLogBytes: 0,
+      otherFlashLogBytes: 0,
+      vendorLogCount: 0,
+      vendorLogBytes: 0,
     }),
   ),
   updateLogConfig: vi.fn(),
   pruneFlashLogsNow: vi.fn(),
+  exportDiagnosticBundle: vi.fn(() => Promise.resolve(null)),
+  getCrashMarker: vi.fn(() => Promise.resolve(null)),
+  dismissCrashMarker: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("../src/api/session", () => ({

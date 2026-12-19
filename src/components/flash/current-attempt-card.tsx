@@ -24,8 +24,9 @@ import {
 } from "@/api/flash";
 import { vendorAdvice } from "@/selftest/flash-i18n";
 import { PathDisplay } from "./path-display";
-import { revealPath } from "@/api/shell";
+import { revealPath, runShellAction } from "@/api/shell";
 import { desktop } from "@/api/transport";
+import { useToast } from "@/components/ui/toast";
 import { t } from "@/i18n";
 import {
   formatElapsedDuration,
@@ -156,12 +157,19 @@ function BatchLookaheadStrip({
 }
 
 function OpenLogButton({ logPath }: { logPath: string | null }) {
+  const toast = useToast();
   if (!logPath || !desktop()) return null;
   return (
     <Button
       variant="outline"
       size="sm"
-      onClick={() => void revealPath(logPath).catch(() => {})}
+      onClick={() =>
+        runShellAction(
+          "reveal-flash-log",
+          () => revealPath(logPath),
+          (msg) => toast.error(msg),
+        )
+      }
     >
       <FileText aria-hidden="true" size={14} />
       {t("directFlash.openLog")}
@@ -257,6 +265,7 @@ export function CurrentAttemptCard({
   onRetry: () => void;
   onCaptureDevice?: (serial: string, note?: string) => void;
 }) {
+  const toast = useToast();
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [cancellingPrepare, setCancellingPrepare] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -1137,7 +1146,11 @@ export function CurrentAttemptCard({
                       size="sm"
                       className="h-6 shrink-0 px-2 text-xs"
                       onClick={() =>
-                        void revealPath(itemLogPath).catch(() => {})
+                        runShellAction(
+                          "reveal-flash-log",
+                          () => revealPath(itemLogPath),
+                          (msg) => toast.error(msg),
+                        )
                       }
                     >
                       <FileText aria-hidden="true" size={12} />
