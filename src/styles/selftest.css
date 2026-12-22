@@ -2551,6 +2551,12 @@ button.selftest-kv-value:hover {
 .is-jump-highlight.is-warn {
   outline-color: color-mix(in srgb, var(--warning) 78%, transparent);
   background: color-mix(in srgb, var(--warning) 14%, transparent);
+  animation-name: selftest-jump-pulse-warn;
+}
+
+.selftest-record-item.is-jump-highlight {
+  outline-offset: -2px;
+  border-radius: 8px;
 }
 
 @keyframes selftest-jump-pulse {
@@ -2559,6 +2565,18 @@ button.selftest-kv-value:hover {
   }
   50% {
     box-shadow: 0 0 0 4px color-mix(in srgb, var(--info) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes selftest-jump-pulse-warn {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warning) 44%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--warning) 0%, transparent);
   }
   100% {
     box-shadow: 0 0 0 0 transparent;

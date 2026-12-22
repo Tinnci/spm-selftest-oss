@@ -129,6 +129,7 @@ import {
   type DiffJumpTarget,
 } from "./selftest/check-navigation";
 import { patchCountdown } from "./selftest/date";
+import { formatRecordPrimaryLabel } from "./selftest/record-identity";
 import { useRecordBrowser } from "./hooks/useRecordBrowser";
 
 type DetailTab =
@@ -278,6 +279,10 @@ export const SelfTestPage = memo(function SelfTestPage({
   const gmsCddWrapRef = useRef<HTMLDetailsElement>(null);
   const [headerBaselineTarget, setHeaderBaselineTarget] = useState<{
     recordId: string;
+    nonce: number;
+  } | null>(null);
+  const [sidebarJumpTarget, setSidebarJumpTarget] = useState<{
+    ids: string[];
     nonce: number;
   } | null>(null);
   const [metaTestTypeTarget, setMetaTestTypeTarget] = useState<{
@@ -893,8 +898,47 @@ export const SelfTestPage = memo(function SelfTestPage({
   refreshListRef.current = refreshList;
   openRecordRef.current = openRecord;
 
-  const countDependents = (id: string) =>
-    records.filter((r) => r.id !== id && r.baseline_id === id).length;
+  const getBaselineDependents = (targetIds: readonly string[]) => {
+    const blocked = new Set(targetIds);
+    return records.filter(
+      (r) => !blocked.has(r.id) && r.baseline_id && blocked.has(r.baseline_id),
+    );
+  };
+
+  const countDependents = (id: string) => getBaselineDependents([id]).length;
+
+  const notifyBaselineDeleteBlocked = (dependents: SelfTestSummary[]) => {
+    const depIds = dependents.map((r) => r.id);
+    const firstLabel = formatRecordPrimaryLabel(dependents[0]);
+    const description =
+      dependents.length === 1
+        ? t("selftest.baseline.deleteBlockedInUseDetail", { name: firstLabel })
+        : t("selftest.baseline.deleteBlockedInUseDetailMany", {
+            name: firstLabel,
+            count: dependents.length - 1,
+          });
+    const highlightNonce = (jumpNonceRef.current += 1);
+    setSidebarJumpTarget({ ids: depIds, nonce: highlightNonce });
+    toast.error(
+      t("selftest.baseline.deleteBlockedInUse", { count: dependents.length }),
+      {
+        description,
+        action: {
+          label: t("selftest.baseline.viewDependentsAction"),
+          onClick: () => {
+            const visibleIds = new Set(filteredRecords.map((r) => r.id));
+            if (depIds.some((depId) => !visibleIds.has(depId))) {
+              clearFilters();
+            }
+            const nonce = (jumpNonceRef.current += 1);
+            setSidebarJumpTarget({ ids: depIds, nonce });
+            setHeaderBaselineTarget({ recordId: depIds[0], nonce });
+            void handleSelectRecord(depIds[0]);
+          },
+        },
+      },
+    );
+  };
 
   const requestDelete = (id: string, label: string) => {
     const rec = records.find((r) => r.id === id);
@@ -902,9 +946,9 @@ export const SelfTestPage = memo(function SelfTestPage({
       toast.error(t("selftest.baseline.deleteBlockedLocked"));
       return;
     }
-    const deps = countDependents(id);
-    if (deps > 0) {
-      toast.error(t("selftest.baseline.deleteBlockedInUse", { count: deps }));
+    const dependents = getBaselineDependents([id]);
+    if (dependents.length > 0) {
+      notifyBaselineDeleteBlocked(dependents);
       return;
     }
     setPendingDelete({ ids: [id], label });
@@ -919,9 +963,9 @@ export const SelfTestPage = memo(function SelfTestPage({
       toast.error(t("selftest.baseline.deleteBlockedLocked"));
       return;
     }
-    const blockedInUse = ids.some((id) => countDependents(id) > 0);
-    if (blockedInUse) {
-      toast.error(t("selftest.baseline.deleteBlockedInUse", { count: 1 }));
+    const dependents = getBaselineDependents(ids);
+    if (dependents.length > 0) {
+      notifyBaselineDeleteBlocked(dependents);
       return;
     }
     if (ids.length === 1) {
@@ -1429,7 +1473,14 @@ export const SelfTestPage = memo(function SelfTestPage({
         label: t("selftest.delete"),
         icon: Trash2,
         separator: true,
-        disabled: isLocked || isReferenced,
+        disabled: isLocked,
+        tone: !isLocked && isReferenced ? "warning" : undefined,
+        hint:
+          !isLocked && isReferenced
+            ? t("selftest.baseline.deleteBlockedHint", {
+                count: countDependents(rec.id),
+              })
+            : undefined,
         run: () =>
           requestDelete(
             rec.id,
@@ -1645,7 +1696,13 @@ export const SelfTestPage = memo(function SelfTestPage({
   }, [gmsCddPropTarget, gmsCddOpen]);
 
   useEffect(() => {
-    if (!headerBaselineTarget || !baselineBtnRef.current) return;
+    if (
+      !headerBaselineTarget ||
+      headerBaselineTarget.recordId !== detail?.id ||
+      !baselineBtnRef.current
+    ) {
+      return;
+    }
     const btn = baselineBtnRef.current;
     const reduceMotion = window.matchMedia?.(
       "(prefers-reduced-motion: reduce)",
@@ -1660,7 +1717,13 @@ export const SelfTestPage = memo(function SelfTestPage({
       2400,
     );
     return () => window.clearTimeout(timeout);
-  }, [headerBaselineTarget]);
+  }, [headerBaselineTarget, detail?.id]);
+
+  useEffect(() => {
+    if (!sidebarJumpTarget) return;
+    const timeout = window.setTimeout(() => setSidebarJumpTarget(null), 2400);
+    return () => window.clearTimeout(timeout);
+  }, [sidebarJumpTarget]);
 
   useEffect(() => {
     if (!metaTestTypeTarget || !metaOpen || !testTypeSelectRef.current) return;
@@ -2077,6 +2140,7 @@ export const SelfTestPage = memo(function SelfTestPage({
       pinnedIds={pinnedIds}
       baseOsReferencedIds={baseOsReferencedIds}
       capturedId={capturedId}
+      jumpTarget={sidebarJumpTarget}
       sidebarDensity={sidebarDensity}
       onTogglePin={onSidebarTogglePin}
       onToggleDensity={onSidebarToggleDensity}

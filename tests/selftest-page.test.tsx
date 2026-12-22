@@ -11,6 +11,10 @@ import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ContextMenuProvider } from "../src/components/context-menu";
+import {
+  ToastApiOverrideProvider,
+  type ToastApi,
+} from "../src/components/ui/toast";
 import { offerPreflightDrop } from "../src/selftest/preflight-drop";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
 import { SelfTestPage } from "../src/SelfTestPage";
@@ -1585,5 +1589,84 @@ describe("SelfTestPage", () => {
         screen.queryByText("沿用上次目标包 removed-target_files.zip"),
       ).toBeNull(),
     );
+  });
+
+  it("highlights and jumps to dependent records when baseline delete is blocked", async () => {
+    const baseSummary = {
+      ...summary,
+      id: "base-rec",
+      name: "BASE_RECORD",
+      baseline_id: "",
+      locked_baseline: false,
+    };
+    const depSummary = {
+      ...summary,
+      id: "dep-rec",
+      name: "DEP_RECORD",
+      baseline_id: "base-rec",
+      locked_baseline: false,
+    };
+    const baseDetail = { ...detail, ...baseSummary };
+    const depDetail = { ...detail, ...depSummary };
+
+    selfTestList.mockResolvedValue([baseSummary, depSummary]);
+    selfTestGet.mockImplementation((id: string) =>
+      Promise.resolve(id === "dep-rec" ? depDetail : baseDetail),
+    );
+
+    const errorSpy = vi.fn();
+    const toastApi: ToastApi = {
+      show: vi.fn(),
+      success: vi.fn(),
+      warning: vi.fn(),
+      info: vi.fn(),
+      error: errorSpy,
+    };
+
+    render(
+      <ToastApiOverrideProvider api={toastApi}>
+        <ContextMenuProvider>
+          <SelfTestPage />
+        </ContextMenuProvider>
+      </ToastApiOverrideProvider>,
+    );
+
+    const user = userEvent.setup();
+    await screen.findByRole("heading", { name: baseSummary.name });
+
+    const sidebar = screen.getByRole("complementary");
+    const baseBtn = within(sidebar).getByRole("button", {
+      name: /BASE_RECORD/,
+    });
+    fireEvent.contextMenu(baseBtn);
+    const deleteMenuItem = await screen.findByRole("menuitem", {
+      name: /删除记录/,
+    });
+    expect(deleteMenuItem.getAttribute("data-disabled")).toBeNull();
+    expect(deleteMenuItem.getAttribute("data-tone")).toBe("warning");
+    expect(deleteMenuItem.textContent).toContain("被引用 1");
+    await user.click(deleteMenuItem);
+
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const [title, options] = errorSpy.mock.calls[0];
+    expect(title).toContain("1 条记录");
+    expect(options?.description).toContain("DEP_RECORD");
+    expect(options?.action?.label).toBe("定位引用记录");
+
+    const depRow = sidebar.querySelector('[data-record-id="dep-rec"]');
+    expect(depRow?.classList.contains("is-jump-highlight")).toBe(true);
+    expect(depRow?.classList.contains("is-warn")).toBe(true);
+
+    act(() => {
+      options.action.onClick();
+    });
+
+    await waitFor(() => expect(selfTestGet).toHaveBeenCalledWith("dep-rec"));
+    await screen.findByRole("heading", { name: depSummary.name });
+    await waitFor(() => {
+      const trigger = document.querySelector(".selftest-baseline-trigger");
+      expect(trigger?.classList.contains("is-jump-highlight")).toBe(true);
+      expect(trigger?.classList.contains("is-warn")).toBe(true);
+    });
   });
 });

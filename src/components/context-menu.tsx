@@ -23,6 +23,8 @@ export type ContextAction = {
   icon?: LucideIcon;
   disabled?: boolean;
   separator?: boolean;
+  tone?: "default" | "warning" | "destructive";
+  hint?: string;
   run: () => void | Promise<unknown>;
 };
 type Entry = { title?: string; actions: ContextAction[] };
@@ -196,6 +198,11 @@ export function ContextMenuProvider({ children }: { children: ReactNode }) {
                       ) : null}
                       <ContextMenu.Item
                         className="context-menu-item"
+                        data-tone={
+                          action.tone && action.tone !== "default"
+                            ? action.tone
+                            : undefined
+                        }
                         label={action.label}
                         disabled={action.disabled || !!busy}
                         closeOnClick={false}
@@ -220,6 +227,11 @@ export function ContextMenuProvider({ children }: { children: ReactNode }) {
                           <span className="context-menu-icon" />
                         )}
                         <span>{action.label}</span>
+                        {action.hint ? (
+                          <span className="context-menu-hint">
+                            {action.hint}
+                          </span>
+                        ) : null}
                       </ContextMenu.Item>
                     </div>
                   );

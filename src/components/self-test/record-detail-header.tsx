@@ -543,8 +543,20 @@ export function RecordDetailHeader({
               ) : null}
               <DropdownMenuSeparator />
               <DropdownMenuItem
-                variant="destructive"
-                disabled={lockedBaseline || referencedCount > 0}
+                variant={
+                  !lockedBaseline && referencedCount > 0
+                    ? "default"
+                    : "destructive"
+                }
+                disabled={lockedBaseline}
+                className={
+                  !lockedBaseline && referencedCount > 0
+                    ? "text-[var(--warning-strong)] focus:bg-[var(--warning-surface)] focus:text-[var(--warning-strong)] *:[svg]:text-[var(--warning-strong)]"
+                    : undefined
+                }
+                data-baseline-referenced={
+                  !lockedBaseline && referencedCount > 0 ? "true" : undefined
+                }
                 onClick={() =>
                   onRequestDelete(
                     detail.id,
@@ -553,7 +565,14 @@ export function RecordDetailHeader({
                 }
               >
                 <Trash2 aria-hidden="true" />
-                {t("selftest.delete")}
+                <span>{t("selftest.delete")}</span>
+                {!lockedBaseline && referencedCount > 0 ? (
+                  <span className="ml-auto pl-3 text-[11px] tabular-nums opacity-85">
+                    {t("selftest.baseline.deleteBlockedHint", {
+                      count: referencedCount,
+                    })}
+                  </span>
+                ) : null}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

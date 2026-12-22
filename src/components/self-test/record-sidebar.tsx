@@ -118,6 +118,7 @@ const RecordRow = memo(function RecordRow({
   isCaptured,
   isChecked,
   isBaseOsReferenced,
+  isJumpHighlighted,
   hasOtherDetail,
   sidebarDensity,
   shiftKeyRef,
@@ -139,6 +140,7 @@ const RecordRow = memo(function RecordRow({
   isCaptured: boolean;
   isChecked: boolean;
   isBaseOsReferenced: boolean;
+  isJumpHighlighted?: boolean;
   hasOtherDetail: boolean;
   sidebarDensity: "comfortable" | "compact";
   shiftKeyRef: RefObject<boolean>;
@@ -182,9 +184,10 @@ const RecordRow = memo(function RecordRow({
   return (
     <li
       ref={onMeasureRow ? refCallback : undefined}
+      data-record-id={rec.id}
       data-status={rec.check_status}
       style={onMeasureRow ? { flexShrink: 0 } : undefined}
-      className={`selftest-record-item${isSelected ? " is-active" : ""}${isCompare ? " is-baseline" : ""}${isPinned ? " is-pinned" : ""}${isCaptured ? " is-fresh" : ""}`}
+      className={`selftest-record-item${isSelected ? " is-active" : ""}${isCompare ? " is-baseline" : ""}${isPinned ? " is-pinned" : ""}${isCaptured ? " is-fresh" : ""}${isJumpHighlighted ? " is-jump-highlight is-warn" : ""}`}
     >
       <ContextTarget
         title={`${rec.model_code || rec.model} · ${rec.build}`}
@@ -431,6 +434,7 @@ export const RecordSidebar = memo(function RecordSidebar({
   pinnedIds = [],
   baseOsReferencedIds,
   capturedId,
+  jumpTarget,
   sidebarDensity = "comfortable",
   onTogglePin,
   onToggleDensity,
@@ -480,6 +484,7 @@ export const RecordSidebar = memo(function RecordSidebar({
   pinnedIds?: string[];
   baseOsReferencedIds?: ReadonlySet<string>;
   capturedId?: string;
+  jumpTarget?: { ids: string[]; nonce: number } | null;
   sidebarDensity?: "comfortable" | "compact";
   onTogglePin?: (id: string) => void;
   onToggleDensity?: () => void;
@@ -513,6 +518,10 @@ export const RecordSidebar = memo(function RecordSidebar({
     detailId !== undefined ? detailId : (detail?.id ?? null);
   const pinnedSet = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const jumpHighlightSet = useMemo(
+    () => (jumpTarget?.ids.length ? new Set(jumpTarget.ids) : null),
+    [jumpTarget],
+  );
   const virtualRows = useMemo<VirtualRow[]>(() => {
     const out: VirtualRow[] = [];
     for (const group of recordGroups) {
@@ -718,6 +727,54 @@ export const RecordSidebar = memo(function RecordSidebar({
       el.scrollTop = Math.max(0, bottom - el.clientHeight);
     }
   }, [isVirtualized, selectedId, virtualRows, offsets]);
+
+  const lastJumpNonceRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!jumpTarget || !jumpTarget.ids.length) {
+      lastJumpNonceRef.current = null;
+      return;
+    }
+    if (lastJumpNonceRef.current === jumpTarget.nonce) return;
+    const el = listRef.current;
+    if (!el) return;
+    const targetIds = new Set(jumpTarget.ids);
+    const rowIndex = virtualRows.findIndex(
+      (row) => row.kind === "item" && targetIds.has(row.rec.id),
+    );
+    if (rowIndex < 0) return;
+    lastJumpNonceRef.current = jumpTarget.nonce;
+    const reduceMotion = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    if (isVirtualized) {
+      const top = offsets[rowIndex];
+      const bottom = offsets[rowIndex + 1] - LIST_GAP;
+      const desiredTop = Math.max(
+        0,
+        top - Math.max(0, (el.clientHeight - (bottom - top)) / 2),
+      );
+      if (typeof el.scrollTo === "function") {
+        el.scrollTo({
+          top: desiredTop,
+          behavior: reduceMotion ? "auto" : "smooth",
+        });
+      } else {
+        el.scrollTop = desiredTop;
+      }
+      return;
+    }
+    const firstId = (
+      virtualRows[rowIndex] as Extract<VirtualRow, { kind: "item" }>
+    ).rec.id;
+    const esc = (v: string) => v.replace(/["\\]/g, "\\$&");
+    const row = el.querySelector<HTMLElement>(
+      `[data-record-id="${esc(firstId)}"]`,
+    );
+    row?.scrollIntoView?.({
+      block: "center",
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  }, [isVirtualized, jumpTarget, virtualRows, offsets]);
   const activeFilters: Array<{
     key: "type" | "result" | "review" | "model" | "sort";
     label: string;
@@ -1136,6 +1193,9 @@ export const RecordSidebar = memo(function RecordSidebar({
                     isBaseOsReferenced={Boolean(
                       baseOsReferencedIds?.has(row.rec.id),
                     )}
+                    isJumpHighlighted={Boolean(
+                      jumpHighlightSet?.has(row.rec.id),
+                    )}
                     hasOtherDetail={
                       Boolean(currentDetailId) && currentDetailId !== row.rec.id
                     }
@@ -1188,6 +1248,7 @@ export const RecordSidebar = memo(function RecordSidebar({
                     isBaseOsReferenced={Boolean(
                       baseOsReferencedIds?.has(rec.id),
                     )}
+                    isJumpHighlighted={Boolean(jumpHighlightSet?.has(rec.id))}
                     hasOtherDetail={
                       Boolean(currentDetailId) && currentDetailId !== rec.id
                     }
