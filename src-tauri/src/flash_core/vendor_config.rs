@@ -573,7 +573,9 @@ pub fn v5_config_with_mode(
         format!(" com-port=\"{}\"", quick_xml::escape::escape(port.trim()))
     };
     let command_tag = match mode {
-        MtkFlashMode::FirmwareUpgrade => "<firmware-upgrade/>",
+        MtkFlashMode::FirmwareUpgrade => {
+            "<firmware-upgrade><scene>FIRMWARE_UPGRADE</scene></firmware-upgrade>"
+        }
         MtkFlashMode::DownloadOnly => "<download-only/>",
     };
     format!(
@@ -1388,7 +1390,11 @@ mod tests {
             None,
             super::MtkFlashMode::FirmwareUpgrade,
         );
-        assert!(upgrade.contains("<commands><firmware-upgrade/></commands>"));
+        assert!(
+            upgrade.contains(
+                "<commands><firmware-upgrade><scene>FIRMWARE_UPGRADE</scene></firmware-upgrade></commands>"
+            )
+        );
 
         let dl = super::v5_config_with_mode(
             "MT6768",
