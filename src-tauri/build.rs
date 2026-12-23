@@ -121,6 +121,7 @@ fn main() {
             "flash_execute_version",
             "flash_execute_batch",
             "flash_cancel_prepare",
+            "flash_abort_active",
             "vendor_flash_engines",
             "vendor_flash_run",
             "check_firmware_source",
