@@ -742,7 +742,7 @@ pub async fn download_firmware(
                 &root,
                 partial_guard.path(),
                 CacheEntry {
-                    key,
+                    key: key.clone(),
                     kind: "download".into(),
                     source_path: source_str,
                     file_name: name.to_string_lossy().into_owned(),
@@ -759,7 +759,15 @@ pub async fn download_firmware(
                     hits: 0,
                 },
                 dl_ms,
-            )?;
+            )
+            .map_err(|err| {
+                spm_selftest::app_log::log_event(
+                    "WARN",
+                    "firmware-download",
+                    &format!("cache_commit_failed key={key} error={err}"),
+                );
+                err
+            })?;
             return Ok(Some(DownloadedFirmware {
                 path: committed.payload_path,
                 bytes: committed.source_size,
@@ -895,6 +903,29 @@ struct RemoteStat {
     mtime_low: u32,
 }
 
+#[cfg(any(windows, test))]
+fn estimate_dlp_progress(target: &Path, known_total: u64) -> (u64, u64) {
+    let mut sidecar = target.as_os_str().to_os_string();
+    sidecar.push(".tsdebak");
+    let target_size = fs::metadata(target).map(|m| m.len()).unwrap_or(0);
+    let sidecar_size = fs::metadata(Path::new(&sidecar))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if sidecar_size > 0 {
+        let total = known_total.max(sidecar_size).max(target_size);
+        let bytes = if target_size > 0 && target_size < sidecar_size {
+            target_size
+        } else {
+            sidecar_size.min(total)
+        };
+        (bytes, total)
+    } else if known_total > 0 {
+        (target_size.min(known_total), known_total)
+    } else {
+        (0, 0)
+    }
+}
+
 #[cfg(windows)]
 type DlpStallWatch<'a> = (&'a Path, Box<dyn FnMut() + Send>);
 
@@ -938,8 +969,13 @@ where
         .map_err(|error| format!("{spawn_error_label}: {error}"))?;
     let output = child.stdout.take().ok_or(stdout_error_label)?;
     let mut lines = BufReader::new(output).lines();
-    let mut dlp_notified = false;
+    let mut dlp_active = false;
     loop {
+        let poll_delay = if dlp_active {
+            std::time::Duration::from_secs(1)
+        } else {
+            std::time::Duration::from_secs(15)
+        };
         let next = tokio::select! {
             biased;
             _ = download_cancel_state().wait_cancelled() => {
@@ -950,14 +986,15 @@ where
                 }
                 return Err(DOWNLOAD_CANCELLED.into());
             }
-            _ = tokio::time::sleep(std::time::Duration::from_secs(15)), if !dlp_notified && on_dlp_stall.is_some() => {
+            _ = tokio::time::sleep(poll_delay), if on_dlp_stall.is_some() => {
                 if let Some((watch_target, notify)) = on_dlp_stall.as_mut()
-                    && (spm_selftest::flash_core::archive::has_tsd_sidecar(watch_target)
+                    && (dlp_active
+                        || spm_selftest::flash_core::archive::has_tsd_sidecar(watch_target)
                         || spm_selftest::flash_core::archive::has_tsd_encryption_header(
                             watch_target,
                         ))
                 {
-                    dlp_notified = true;
+                    dlp_active = true;
                     notify();
                 }
                 continue;
@@ -967,6 +1004,7 @@ where
         let Some(line) = next else {
             break;
         };
+        dlp_active = false;
         on_line(&line)?;
     }
     if child
@@ -1068,6 +1106,10 @@ async fn copy(
     let mut last_emit: Option<Instant> = None;
     let mut last_phase: Option<Option<String>> = None;
 
+    let known_total = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let dlp_known_total = std::sync::Arc::clone(&known_total);
+    let dlp_target = target.clone();
+    let mut dlp_prev: Option<(Instant, u64)> = None;
     let dlp_progress = progress.clone();
     let run_result = run_python_helper_stream(
         python,
@@ -1078,18 +1120,42 @@ async fn copy(
         Some((
             target.as_path(),
             Box::new(move || {
+                let total_hint = dlp_known_total.load(Ordering::Relaxed);
+                let (bytes, total) = estimate_dlp_progress(&dlp_target, total_hint);
+                let now = Instant::now();
+                let (bytes_per_sec, eta_seconds) = match dlp_prev {
+                    Some((prev_at, prev_bytes)) if bytes > prev_bytes => {
+                        let dt = now.duration_since(prev_at).as_secs_f64();
+                        if dt >= 0.25 {
+                            let speed = (bytes - prev_bytes) as f64 / dt;
+                            let eta = (total > bytes && speed > 1.0)
+                                .then(|| ((total - bytes) as f64 / speed).ceil() as u64);
+                            dlp_prev = Some((now, bytes));
+                            (Some(speed), eta)
+                        } else {
+                            (None, None)
+                        }
+                    }
+                    _ => {
+                        dlp_prev = Some((now, bytes));
+                        (None, None)
+                    }
+                };
                 let _ = dlp_progress.send(DownloadProgress {
-                    bytes: 0,
-                    total: 0,
+                    bytes,
+                    total,
                     phase: Some("dlp_encrypting".into()),
-                    bytes_per_sec: None,
-                    eta_seconds: None,
+                    bytes_per_sec,
+                    eta_seconds,
                 });
             }),
         )),
         |line| {
             match serde_json::from_str::<Event>(line).map_err(|error| error.to_string())? {
                 Event::Progress(update) => {
+                    if update.total > 0 {
+                        known_total.store(update.total, Ordering::Relaxed);
+                    }
                     let phase_changed = last_phase.as_ref() != Some(&update.phase);
                     let boundary = update.bytes == 0 || update.bytes >= update.total;
                     let due = last_emit
@@ -1385,6 +1451,25 @@ fn verify_landed_payload_rejects_tsd_header_sidecar_and_size_drift() {
     std::fs::write(base.join("clean.zip.tsdebak"), b"PK\x03\x04").unwrap();
     let sidecar_err = verify_landed_payload(&clean, 17).unwrap_err();
     assert!(sidecar_err.contains("DLP/TSD"), "unexpected: {sidecar_err}");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn estimate_dlp_progress_tracks_sidecar_and_target_sizes() {
+    let base = std::env::temp_dir().join(format!("spm-dlp-progress-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let target = base.join("fw.zip");
+    assert_eq!(estimate_dlp_progress(&target, 0), (0, 0));
+
+    std::fs::write(&target, vec![0_u8; 40]).unwrap();
+    assert_eq!(estimate_dlp_progress(&target, 100), (40, 100));
+
+    let sidecar = base.join("fw.zip.tsdebak");
+    std::fs::write(&sidecar, vec![0_u8; 120]).unwrap();
+    assert_eq!(estimate_dlp_progress(&target, 100), (40, 120));
 
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -381,7 +381,14 @@ export function formatDownloadPhase(
     case "finalizing":
       return t("flash.phase.finalizing");
     case "dlp_encrypting":
-      return t("flash.phase.dlpEncrypting");
+      return progress.total > 0
+        ? t("flash.phase.dlpEncryptingProgress", {
+            percent: Math.min(
+              100,
+              Math.floor((progress.bytes / progress.total) * 100),
+            ),
+          })
+        : t("flash.phase.dlpEncrypting");
     case "saving_cache":
       return t("flash.phase.savingCache");
     case "cache_hit":

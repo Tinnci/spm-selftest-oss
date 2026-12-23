@@ -646,9 +646,16 @@ pub fn sweep_stale_entries_in(root: &Path) -> usize {
         if partial_owner_pid(&name).is_some_and(is_other_process_alive) {
             continue;
         }
-        if (name.contains(".partial") || !path.join(".ready").is_file())
-            && fs::remove_dir_all(&path).is_ok()
-        {
+        let is_partial = name.contains(".partial");
+        let has_ready = path.join(".ready").is_file();
+        if (is_partial || !has_ready) && fs::remove_dir_all(&path).is_ok() {
+            if is_partial && has_ready {
+                crate::app_log::log_event(
+                    "WARN",
+                    "firmware-cache",
+                    &format!("sweep_removed_ready_partial path={}", path.display()),
+                );
+            }
             removed += 1;
         }
     }
@@ -811,6 +818,56 @@ pub fn prepare_partial_dir_in(
     Ok(guard)
 }
 
+fn is_transient_fs_lock_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn rename_dir_with_retry(from: &Path, to: &Path) -> Result<usize, std::io::Error> {
+    const DELAYS_MS: [u64; 8] = [150, 300, 500, 800, 1200, 1500, 2000, 2500];
+    let mut attempts = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(attempts),
+            Err(err) if is_transient_fs_lock_error(&err) && attempts < DELAYS_MS.len() => {
+                let delay_ms = DELAYS_MS[attempts];
+                attempts += 1;
+                crate::app_log::log_event(
+                    "WARN",
+                    "firmware-cache",
+                    &format!(
+                        "rename_retry attempt={} delay_ms={} os_error={:?} from={} to={} error={err}",
+                        attempts,
+                        delay_ms,
+                        err.raw_os_error(),
+                        from.display(),
+                        to.display(),
+                    ),
+                );
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn remove_dir_all_with_retry(path: &Path) -> Result<(), std::io::Error> {
+    const DELAYS_MS: [u64; 5] = [100, 200, 400, 800, 1200];
+    let mut attempts = 0;
+    loop {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if is_transient_fs_lock_error(&err) && attempts < DELAYS_MS.len() => {
+                let delay_ms = DELAYS_MS[attempts];
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 pub fn commit_entry_in(
     root: &Path,
     partial_dir: &Path,
@@ -823,10 +880,72 @@ pub fn commit_entry_in(
         if is_entry_protected(&entry.key) {
             return Err("This cache entry is currently in use and cannot be deleted.".into());
         }
-        fs::remove_dir_all(&final_dir).map_err(|error| error.to_string())?;
+        remove_dir_all_with_retry(&final_dir).map_err(|error| {
+            let msg = error.to_string();
+            append_log(
+                root,
+                CacheLogEvent {
+                    timestamp: now_iso(),
+                    event: "cache_commit_failed".into(),
+                    key: Some(entry.key.clone()),
+                    source_path: Some(entry.source_path.clone()),
+                    bytes: Some(entry.cached_bytes),
+                    duration_ms: Some(duration_ms),
+                    sha256: entry.sha256.clone(),
+                    detail: Some(format!("remove_existing_failed: {msg}")),
+                },
+            );
+            crate::app_log::log_event(
+                "WARN",
+                "firmware-cache",
+                &format!(
+                    "commit_remove_existing_failed key={} path={} error={msg}",
+                    entry.key,
+                    final_dir.display()
+                ),
+            );
+            msg
+        })?;
     }
     fs::write(partial_dir.join(".ready"), b"ok").map_err(|error| error.to_string())?;
-    fs::rename(partial_dir, &final_dir).map_err(|error| error.to_string())?;
+    let retries = rename_dir_with_retry(partial_dir, &final_dir).map_err(|error| {
+        let msg = error.to_string();
+        append_log(
+            root,
+            CacheLogEvent {
+                timestamp: now_iso(),
+                event: "cache_commit_failed".into(),
+                key: Some(entry.key.clone()),
+                source_path: Some(entry.source_path.clone()),
+                bytes: Some(entry.cached_bytes),
+                duration_ms: Some(duration_ms),
+                sha256: entry.sha256.clone(),
+                detail: Some(format!("rename_failed: {msg}")),
+            },
+        );
+        crate::app_log::log_event(
+            "WARN",
+            "firmware-cache",
+            &format!(
+                "commit_rename_failed key={} from={} to={} os_error={:?} error={msg}",
+                entry.key,
+                partial_dir.display(),
+                final_dir.display(),
+                error.raw_os_error(),
+            ),
+        );
+        msg
+    })?;
+    if retries > 0 {
+        crate::app_log::log_event(
+            "INFO",
+            "firmware-cache",
+            &format!(
+                "commit_rename_recovered key={} retries={retries}",
+                entry.key
+            ),
+        );
+    }
     if let Ok(rel) = entry.payload_path.strip_prefix(partial_dir) {
         entry.payload_path = final_dir.join(rel);
     } else {

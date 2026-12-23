@@ -1264,6 +1264,7 @@
   "flash.phase.checkingSource": "Checking remote source…",
   "flash.phase.finalizing": "Finalizing downloaded file…",
   "flash.phase.dlpEncrypting": "Endpoint DLP/TSD is encrypting this firmware package; this may take a long time. You can cancel and use a plaintext release source…",
+  "flash.phase.dlpEncryptingProgress": "Endpoint DLP/TSD is encrypting this firmware package ({{percent}}%); this may take a long time. You can cancel and use a plaintext release source…",
   "flash.phase.savingCache": "Saving to firmware cache…",
   "flash.phase.cacheHit": "Reusing cached firmware…",
   "flash.phase.inspecting": "Inspecting local firmware…",
