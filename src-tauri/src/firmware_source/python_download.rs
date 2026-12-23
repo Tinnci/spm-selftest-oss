@@ -1131,7 +1131,7 @@ async fn copy(
                             let eta = (total > bytes && speed > 1.0)
                                 .then(|| ((total - bytes) as f64 / speed).ceil() as u64);
                             dlp_prev = Some((now, bytes));
-                            (Some(speed), eta)
+                            (Some(speed.round() as u64), eta)
                         } else {
                             (None, None)
                         }
