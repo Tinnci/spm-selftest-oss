@@ -1,0 +1,57 @@
+name: Publish Common Checks Rules
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - src-tauri/crates/spm-selftest-core/data/gms-common-checks.json
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate rules JSON and compute checksum
+        run: |
+          set -euo pipefail
+          SRC="src-tauri/crates/spm-selftest-core/data/gms-common-checks.json"
+          python3 - "$SRC" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+          assert data.get("schema_version") == 1, f"Unsupported schema_version: {data.get('schema_version')}"
+          rules = data.get("rules", [])
+          assert isinstance(rules, list), "rules must be a list"
+          seen = set()
+          for r in rules:
+              rid = (r.get("id") or "").strip()
+              assert rid, "Every rule must have a non-empty id"
+              assert rid not in seen, f"Duplicate rule id: {rid}"
+              seen.add(rid)
+          print(f"Validated {len(rules)} common check rules.")
+          PY
+          cp "$SRC" gms-common-checks.json
+          sha256sum gms-common-checks.json > gms-common-checks.json.sha256
+
+      - name: Publish to rolling rules-latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view rules-latest >/dev/null 2>&1; then
+            gh release upload rules-latest gms-common-checks.json gms-common-checks.json.sha256 --clobber
+          else
+            gh release create rules-latest \
+              gms-common-checks.json gms-common-checks.json.sha256 \
+              --title "Common Checks Rules (latest)" \
+              --notes "Rolling release of de-identified GMS common checks rules." \
+              --prerelease
+          fi

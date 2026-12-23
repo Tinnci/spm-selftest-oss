@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-23",
+  "rules": [
+    {
+      "id": "gts-14r3-widevine-min-build",
+      "test_types": ["MR", "IR"],
+      "android_versions": [15, 16],
+      "soc_vendors": [],
+      "tool_version": "14-R3",
+      "status": "active",
+      "severity": "error",
+      "device_check": {
+        "type": "min_widevine_build",
+        "value": "AV1A.251022.001"
+      },
+      "note": "GTS 14-R3 WvtsDeviceTestCases#testWidevineVersion requires Widevine build >= AV1A.251022.001"
+    }
+  ]
+}

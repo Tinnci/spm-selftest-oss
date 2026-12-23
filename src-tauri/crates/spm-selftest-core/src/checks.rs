@@ -1139,6 +1139,17 @@ pub fn counts(checks: &[SelfTestCheck]) -> (usize, usize, usize) {
 pub fn has_blocking(checks: &[SelfTestCheck]) -> bool {
     checks.iter().any(|check| check.level == "error")
 }
+
+pub fn evaluate_with_common_checks(
+    record: &SelfTestRecord,
+    baseline: Option<&SelfTestRecord>,
+    rules: &crate::common_checks::CommonChecksFile,
+    change_ids: Option<&[String]>,
+) -> Vec<SelfTestCheck> {
+    let mut checks = evaluate(record, baseline);
+    checks.extend(crate::common_checks::evaluate(record, rules, change_ids));
+    checks
+}
 #[cfg(test)]
 mod tests {
     use super::*;

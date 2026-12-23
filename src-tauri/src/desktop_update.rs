@@ -26,6 +26,10 @@ const STABLE_MANIFEST: &str =
     "https://github.com/Tinnci/spm-selftest-oss/releases/latest/download/latest.json";
 const DEV_MANIFEST: &str =
     "https://github.com/Tinnci/spm-selftest-oss/releases/download/dev-latest/latest.json";
+const RULES_URL: &str =
+    "https://github.com/Tinnci/spm-selftest-oss/releases/download/rules-latest/gms-common-checks.json";
+const RULES_SHA256_URL: &str =
+    "https://github.com/Tinnci/spm-selftest-oss/releases/download/rules-latest/gms-common-checks.json.sha256";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(4);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -1436,6 +1440,97 @@ pub async fn install_desktop_update(
             launched: false,
         })
     }
+}
+
+fn parse_sha256_text(text: &str) -> Option<String> {
+    let hex = text.split_whitespace().next()?.trim().to_ascii_lowercase();
+    (hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hex)
+}
+
+fn verify_sha256(bytes: &[u8], expected_hex: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let actual: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    actual.eq_ignore_ascii_case(expected_hex.trim())
+}
+
+async fn fetch_rules_via_client(client: &Client, rules_url: &str, sha_url: &str) -> Result<Vec<u8>, String> {
+    let response = client
+        .get(rules_url)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?
+        .error_for_status()
+        .map_err(|error| error.to_string())?;
+    let bytes = bounded_body(response, MAX_MANIFEST_BYTES).await?;
+
+    let sha_response = client
+        .get(sha_url)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?
+        .error_for_status()
+        .map_err(|error| error.to_string())?;
+    let sha_bytes = bounded_body(sha_response, 4096).await?;
+    let sha_text = String::from_utf8(sha_bytes).map_err(|error| error.to_string())?;
+    let expected = parse_sha256_text(&sha_text)
+        .ok_or_else(|| "invalid rules sha256 file".to_owned())?;
+    if !verify_sha256(&bytes, &expected) {
+        return Err("rules sha256 checksum mismatch".to_owned());
+    }
+    Ok(bytes)
+}
+
+/// Download, verify (SHA-256 + schema), and atomically cache `gms-common-checks.json`
+/// from the rolling `rules-latest` GitHub Release (trying direct HTTPS first, then mirrors).
+#[allow(dead_code)]
+pub async fn refresh_common_checks(cache_path: &Path) -> Result<usize, String> {
+    let direct = http_client(Client::builder())
+        .timeout(READ_TIMEOUT)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut fetched = fetch_rules_via_client(&direct, RULES_URL, RULES_SHA256_URL).await;
+
+    if fetched.is_err() {
+        for host in mirror_candidates(None).await {
+            let Some(mirror) = resolve_mirror(host).await else {
+                continue;
+            };
+            let Ok(client) = mirror
+                .configure(Client::builder())
+                .timeout(READ_TIMEOUT)
+                .build()
+            else {
+                continue;
+            };
+            let Ok(rules_url) = mirror.url(RULES_URL) else {
+                continue;
+            };
+            let Ok(sha_url) = mirror.url(RULES_SHA256_URL) else {
+                continue;
+            };
+            if let Ok(bytes) = fetch_rules_via_client(&client, rules_url.as_str(), sha_url.as_str()).await {
+                fetched = Ok(bytes);
+                break;
+            }
+        }
+    }
+
+    let bytes = fetched?;
+    let text = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+    let parsed = spm_selftest_core::common_checks::parse_json(&text)?;
+    let count = parsed.rules.len();
+
+    if let Some(parent) = cache_path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let tmp_path = cache_path.with_extension("json.tmp");
+    fs::write(&tmp_path, text.as_bytes()).map_err(|error| error.to_string())?;
+    fs::rename(&tmp_path, cache_path).map_err(|error| {
+        let _ = fs::remove_file(&tmp_path);
+        error.to_string()
+    })?;
+    Ok(count)
 }
 
 #[cfg(test)]

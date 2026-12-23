@@ -92,6 +92,17 @@ enum Commands {
         #[arg(long)]
         baseline: Option<String>,
         #[arg(long)]
+        common_checks: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    CommonChecks {
+        id: String,
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        change_id: Vec<String>,
+        #[arg(long)]
         json: bool,
     },
     Export {
@@ -401,6 +412,7 @@ fn command_perf_op(command: &Commands) -> &'static str {
         Commands::Diff { .. } => "self_test_diff",
         Commands::Rename { .. } => "self_test_rename",
         Commands::Review { .. } => "self_test_review_plan",
+        Commands::CommonChecks { .. } => "common_checks",
         Commands::Export { .. } => "self_test_export_file",
         Commands::Launcher { .. } => "self_test_launcher_layout",
         Commands::Backup { .. } => "self_test_backup_export",
@@ -654,7 +666,12 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
             }
             Err(error) => fail(error, EXIT_USAGE),
         },
-        Commands::Review { id, baseline, json } => {
+        Commands::Review {
+            id,
+            baseline,
+            common_checks,
+            json,
+        } => {
             let record = match self_test_get(id) {
                 Ok(record) => record,
                 Err(error) => return fail(error, EXIT_USAGE),
@@ -664,6 +681,16 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                 Err(error) => return fail(error, EXIT_USAGE),
             };
             let plan = review_plan_for(&record, baseline.as_deref(), &list);
+            let extra_checks = if let Some(path) = common_checks.as_deref() {
+                let cache = data_dir().ok().map(|d| d.join("gms-common-checks.cache.json"));
+                match spm_selftest::common_checks::load_merged(cache.as_deref(), Some(path)) {
+                    Ok(rules) => spm_selftest::common_checks::evaluate(&record, &rules, None),
+                    Err(msg) => return fail(SelfTestError::with_message("common_checks", msg), EXIT_USAGE),
+                }
+            } else {
+                Vec::new()
+            };
+            let common_blocked = spm_selftest::checks::has_blocking(&extra_checks);
             if json {
                 let _ = print_json(&plan);
             } else {
@@ -682,8 +709,65 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                 for item in &plan.items {
                     println!("  [{}] {}  {}", item.state, item.group, item.id);
                 }
+                for check in &extra_checks {
+                    let rule_id = check.params.get("id").map(String::as_str).unwrap_or("-");
+                    let actual = check.params.get("actual").map(String::as_str).unwrap_or("");
+                    let expected = check.params.get("expected").map(String::as_str).unwrap_or("");
+                    println!(
+                        "  [common:{}] {}  {}  (actual={}, expected={})",
+                        check.level, rule_id, check.code, actual, expected
+                    );
+                }
             }
-            exit_with(if plan.ready { EXIT_OK } else { EXIT_BLOCKED })
+            exit_with(if plan.ready && !common_blocked {
+                EXIT_OK
+            } else {
+                EXIT_BLOCKED
+            })
+        }
+        Commands::CommonChecks {
+            id,
+            file,
+            change_id,
+            json,
+        } => {
+            let record = match self_test_get(id) {
+                Ok(record) => record,
+                Err(error) => return fail(error, EXIT_USAGE),
+            };
+            let cache = data_dir().ok().map(|d| d.join("gms-common-checks.cache.json"));
+            let default_local = data_dir().ok().map(|d| d.join("gms-common-checks.local.json"));
+            let local_path = file
+                .as_deref()
+                .or_else(|| default_local.as_deref().filter(|p| p.is_file()));
+            let rules = match spm_selftest::common_checks::load_merged(
+                cache.as_deref(),
+                local_path,
+            ) {
+                Ok(rules) => rules,
+                Err(msg) => return fail(SelfTestError::with_message("common_checks", msg), EXIT_USAGE),
+            };
+            let change_ids = (!change_id.is_empty()).then_some(change_id.as_slice());
+            let results = spm_selftest::common_checks::evaluate(&record, &rules, change_ids);
+            let blocked = spm_selftest::checks::has_blocking(&results);
+            if json {
+                let _ = print_json(&results);
+            } else {
+                for check in &results {
+                    let rule_id = check.params.get("id").map(String::as_str).unwrap_or("-");
+                    let actual = check.params.get("actual").map(String::as_str).unwrap_or("");
+                    let expected = check.params.get("expected").map(String::as_str).unwrap_or("");
+                    println!(
+                        "[{}] {}  {}  actual={}  expected={}",
+                        check.level.to_uppercase(),
+                        rule_id,
+                        check.code,
+                        actual,
+                        expected
+                    );
+                }
+            }
+            exit_with(if blocked { EXIT_BLOCKED } else { EXIT_OK })
         }
         Commands::Export {
             id,
