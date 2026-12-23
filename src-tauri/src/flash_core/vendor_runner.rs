@@ -3,6 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +17,21 @@ const MAX_VENDOR_RAW_LOG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_VENDOR_QUEUE_CHUNKS: usize = 2048;
 const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const PIPE_EOF_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const VENDOR_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+static VENDOR_ABORT_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+pub fn request_vendor_abort() {
+    VENDOR_ABORT_REQUESTED.store(true, Ordering::SeqCst);
+}
+
+pub fn reset_vendor_abort() {
+    VENDOR_ABORT_REQUESTED.store(false, Ordering::SeqCst);
+}
+
+pub fn is_vendor_abort_requested() -> bool {
+    VENDOR_ABORT_REQUESTED.load(Ordering::SeqCst)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PipeStream {
@@ -458,8 +474,11 @@ pub fn run_vendor_streaming_with_trigger(
             ),
         );
     }
+    reset_vendor_abort();
     let mut tail = Vec::new();
     let started = Instant::now();
+    let mut last_output_at = started;
+    let mut stalled_emitted = false;
     let mut triggered = false;
     let mut last_emit: Option<Instant> = None;
     let mut last_stage: Option<FlashStage> = None;
@@ -476,8 +495,13 @@ pub fn run_vendor_streaming_with_trigger(
         0,
         partition_plan,
         |tick, parser| {
+            if is_vendor_abort_requested() {
+                return Err("Flashing was forcibly aborted by user.".into());
+            }
             match tick {
                 Some((text, parsed)) => {
+                    last_output_at = Instant::now();
+                    stalled_emitted = false;
                     if tail.len() >= 40 {
                         tail.remove(0);
                     }
@@ -553,6 +577,31 @@ pub fn run_vendor_streaming_with_trigger(
                             on_progress(event);
                         };
                         trigger(&mut synced)?;
+                    }
+                    if !stalled_emitted
+                        && !parser.rejected()
+                        && !parser.passed()
+                        && last_output_at.elapsed() >= VENDOR_STALL_TIMEOUT
+                    {
+                        stalled_emitted = true;
+                        let event = parser.current_event();
+                        on_progress(FlashProgressEvent {
+                            stage: FlashStage::Flashing,
+                            message: "No new output from flash tool for 60s.".into(),
+                            percent: event.percent,
+                            log_line: None,
+                            target_id: ctx.map(|(id, _, _)| id.to_owned()),
+                            target_index: ctx.map(|(_, idx, _)| idx),
+                            target_total: ctx.map(|(_, _, total)| total),
+                            bytes_per_sec: None,
+                            eta_seconds: None,
+                            substage: Some("vendor_stalled".into()),
+                            action_required: None,
+                            current_partition: event.current_partition,
+                            partition_percent: event.partition_percent,
+                            partition_index: event.partition_index,
+                            partition_total: event.partition_total,
+                        });
                     }
                 }
             }

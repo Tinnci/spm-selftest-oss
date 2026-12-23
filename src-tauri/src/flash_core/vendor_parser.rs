@@ -397,6 +397,10 @@ impl VendorStreamParser {
         self.failed
     }
 
+    pub fn passed(&self) -> bool {
+        self.passed
+    }
+
     pub fn observe(&mut self, line: &str) -> Option<VendorParsedUpdate> {
         let trimmed = line.trim();
         if trimmed.is_empty() {

@@ -731,3 +731,9 @@ pub fn flash_cancel_prepare() -> bool {
     flash_core::execute::request_prepare_cancel();
     true
 }
+
+#[tauri::command]
+pub fn flash_abort_active() -> bool {
+    flash_core::execute::request_vendor_abort();
+    true
+}

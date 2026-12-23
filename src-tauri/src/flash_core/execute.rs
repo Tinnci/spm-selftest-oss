@@ -54,6 +54,9 @@ fn has_exact_log_marker(err: &str, log_path: &Path) -> bool {
         .is_some_and(|parsed| normalize_path_key(&parsed) == normalize_path_key(log_path))
 }
 pub use super::staging::{is_prepare_cancelled, request_prepare_cancel, reset_prepare_cancel};
+pub use super::vendor_runner::{
+    is_vendor_abort_requested, request_vendor_abort, reset_vendor_abort,
+};
 
 fn emit_event(
     on_progress: &mut (dyn FnMut(FlashProgressEvent) + Send),

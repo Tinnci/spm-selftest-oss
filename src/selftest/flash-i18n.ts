@@ -100,6 +100,8 @@ const EXACT_MAP: Record<string, string> = {
   "BROM connected · Loading Download Agent…": "flashCore.stage.bromLoadingDa",
   "Device connected · Preparing to write":
     "flashCore.stage.connectedPreparingWrite",
+  "No new output from flash tool for 60s.": "flashCore.stage.vendorStalled",
+  "Flashing was forcibly aborted by user.": "directFlash.abort.abortedError",
   "Connecting (FDL1)…": "flashCore.stage.connectingFdl1",
   "Connecting (FDL2)…": "flashCore.stage.connectingFdl2",
   "Backing up NV…": "flashCore.stage.backingUpNv",

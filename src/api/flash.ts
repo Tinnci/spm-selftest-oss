@@ -122,6 +122,10 @@ export function cancelFlashPrepare(): Promise<boolean> {
   return call("flash_cancel_prepare");
 }
 
+export function abortActiveFlash(): Promise<boolean> {
+  return call("flash_abort_active");
+}
+
 export type FlashEngine = "unisoc" | "mtk_v5" | "mtk_v6" | "fastboot";
 
 export type FastbootImage = {

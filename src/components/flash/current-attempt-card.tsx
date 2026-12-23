@@ -16,6 +16,7 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  abortActiveFlash,
   cancelFlashPrepare,
   type BatchTargetOutcome,
   type DirectFlashBatchResult,
@@ -268,6 +269,8 @@ export function CurrentAttemptCard({
   const toast = useToast();
   const [showAllLogs, setShowAllLogs] = useState(false);
   const [cancellingPrepare, setCancellingPrepare] = useState(false);
+  const [confirmingAbort, setConfirmingAbort] = useState(false);
+  const [abortingActive, setAbortingActive] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [lastKnownPercent, setLastKnownPercent] = useState<number | null>(null);
   const [stepTracker, setStepTracker] = useState<{
@@ -278,6 +281,13 @@ export function CurrentAttemptCard({
   useEffect(() => {
     setCancellingPrepare(false);
   }, [stageEvent?.stage, flashing]);
+
+  useEffect(() => {
+    if (!flashing || stageEvent?.substage !== "vendor_stalled") {
+      setConfirmingAbort(false);
+      setAbortingActive(false);
+    }
+  }, [flashing, stageEvent?.substage]);
 
   useEffect(() => {
     if (!flashing) return;
@@ -675,6 +685,64 @@ export function CurrentAttemptCard({
           {anticipation?.batchLookahead && (
             <BatchLookaheadStrip lookahead={anticipation.batchLookahead} />
           )}
+          {stageEvent?.stage === "flashing" &&
+            stageEvent?.substage === "vendor_stalled" && (
+              <div className="grid gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs">
+                <div
+                  className="flex items-start gap-1.5 text-amber-800 dark:text-amber-200"
+                  role="alert"
+                >
+                  <AlertTriangle
+                    aria-hidden="true"
+                    size={13}
+                    className="mt-0.5 shrink-0"
+                  />
+                  <span>{t("directFlash.stall.warning")}</span>
+                </div>
+                {confirmingAbort ? (
+                  <div className="grid gap-2">
+                    <p className="text-muted-foreground">
+                      {t("directFlash.abort.confirmWarning")}
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="destructive"
+                        size="sm"
+                        disabled={abortingActive}
+                        onClick={() => {
+                          setAbortingActive(true);
+                          void abortActiveFlash().catch(() => {
+                            setAbortingActive(false);
+                          });
+                        }}
+                      >
+                        {abortingActive
+                          ? t("directFlash.abort.stopping")
+                          : t("directFlash.abort.confirmAction")}
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={abortingActive}
+                        onClick={() => setConfirmingAbort(false)}
+                      >
+                        {t("directFlash.abort.keepWaiting")}
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setConfirmingAbort(true)}
+                    >
+                      {t("directFlash.abort.action")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
           {(stageEvent?.stage === "staging" ||
             stageEvent?.stage === "extracting" ||
             (stageEvent?.stage === "verifying" &&
