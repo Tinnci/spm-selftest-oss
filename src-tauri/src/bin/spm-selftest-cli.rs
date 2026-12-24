@@ -682,10 +682,17 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
             };
             let plan = review_plan_for(&record, baseline.as_deref(), &list);
             let extra_checks = if let Some(path) = common_checks.as_deref() {
-                let cache = data_dir().ok().map(|d| d.join("gms-common-checks.cache.json"));
+                let cache = data_dir()
+                    .ok()
+                    .map(|d| d.join("gms-common-checks.cache.json"));
                 match spm_selftest::common_checks::load_merged(cache.as_deref(), Some(path)) {
                     Ok(rules) => spm_selftest::common_checks::evaluate(&record, &rules, None),
-                    Err(msg) => return fail(SelfTestError::with_message("common_checks", msg), EXIT_USAGE),
+                    Err(msg) => {
+                        return fail(
+                            SelfTestError::with_message("common_checks", msg),
+                            EXIT_USAGE,
+                        );
+                    }
                 }
             } else {
                 Vec::new()
@@ -712,7 +719,11 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                 for check in &extra_checks {
                     let rule_id = check.params.get("id").map(String::as_str).unwrap_or("-");
                     let actual = check.params.get("actual").map(String::as_str).unwrap_or("");
-                    let expected = check.params.get("expected").map(String::as_str).unwrap_or("");
+                    let expected = check
+                        .params
+                        .get("expected")
+                        .map(String::as_str)
+                        .unwrap_or("");
                     println!(
                         "  [common:{}] {}  {}  (actual={}, expected={})",
                         check.level, rule_id, check.code, actual, expected
@@ -735,17 +746,24 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                 Ok(record) => record,
                 Err(error) => return fail(error, EXIT_USAGE),
             };
-            let cache = data_dir().ok().map(|d| d.join("gms-common-checks.cache.json"));
-            let default_local = data_dir().ok().map(|d| d.join("gms-common-checks.local.json"));
+            let cache = data_dir()
+                .ok()
+                .map(|d| d.join("gms-common-checks.cache.json"));
+            let default_local = data_dir()
+                .ok()
+                .map(|d| d.join("gms-common-checks.local.json"));
             let local_path = file
                 .as_deref()
                 .or_else(|| default_local.as_deref().filter(|p| p.is_file()));
-            let rules = match spm_selftest::common_checks::load_merged(
-                cache.as_deref(),
-                local_path,
-            ) {
+            let rules = match spm_selftest::common_checks::load_merged(cache.as_deref(), local_path)
+            {
                 Ok(rules) => rules,
-                Err(msg) => return fail(SelfTestError::with_message("common_checks", msg), EXIT_USAGE),
+                Err(msg) => {
+                    return fail(
+                        SelfTestError::with_message("common_checks", msg),
+                        EXIT_USAGE,
+                    );
+                }
             };
             let change_ids = (!change_id.is_empty()).then_some(change_id.as_slice());
             let results = spm_selftest::common_checks::evaluate(&record, &rules, change_ids);
@@ -756,7 +774,11 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                 for check in &results {
                     let rule_id = check.params.get("id").map(String::as_str).unwrap_or("-");
                     let actual = check.params.get("actual").map(String::as_str).unwrap_or("");
-                    let expected = check.params.get("expected").map(String::as_str).unwrap_or("");
+                    let expected = check
+                        .params
+                        .get("expected")
+                        .map(String::as_str)
+                        .unwrap_or("");
                     println!(
                         "[{}] {}  {}  actual={}  expected={}",
                         check.level.to_uppercase(),

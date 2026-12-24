@@ -26,10 +26,8 @@ const STABLE_MANIFEST: &str =
     "https://github.com/Tinnci/spm-selftest-oss/releases/latest/download/latest.json";
 const DEV_MANIFEST: &str =
     "https://github.com/Tinnci/spm-selftest-oss/releases/download/dev-latest/latest.json";
-const RULES_URL: &str =
-    "https://github.com/Tinnci/spm-selftest-oss/releases/download/rules-latest/gms-common-checks.json";
-const RULES_SHA256_URL: &str =
-    "https://github.com/Tinnci/spm-selftest-oss/releases/download/rules-latest/gms-common-checks.json.sha256";
+const RULES_URL: &str = "https://github.com/Tinnci/spm-selftest-oss/releases/download/rules-latest/gms-common-checks.json";
+const RULES_SHA256_URL: &str = "https://github.com/Tinnci/spm-selftest-oss/releases/download/rules-latest/gms-common-checks.json.sha256";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(4);
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
@@ -1454,7 +1452,11 @@ fn verify_sha256(bytes: &[u8], expected_hex: &str) -> bool {
     actual.eq_ignore_ascii_case(expected_hex.trim())
 }
 
-async fn fetch_rules_via_client(client: &Client, rules_url: &str, sha_url: &str) -> Result<Vec<u8>, String> {
+async fn fetch_rules_via_client(
+    client: &Client,
+    rules_url: &str,
+    sha_url: &str,
+) -> Result<Vec<u8>, String> {
     let response = client
         .get(rules_url)
         .send()
@@ -1473,8 +1475,8 @@ async fn fetch_rules_via_client(client: &Client, rules_url: &str, sha_url: &str)
         .map_err(|error| error.to_string())?;
     let sha_bytes = bounded_body(sha_response, 4096).await?;
     let sha_text = String::from_utf8(sha_bytes).map_err(|error| error.to_string())?;
-    let expected = parse_sha256_text(&sha_text)
-        .ok_or_else(|| "invalid rules sha256 file".to_owned())?;
+    let expected =
+        parse_sha256_text(&sha_text).ok_or_else(|| "invalid rules sha256 file".to_owned())?;
     if !verify_sha256(&bytes, &expected) {
         return Err("rules sha256 checksum mismatch".to_owned());
     }
@@ -1509,7 +1511,9 @@ pub async fn refresh_common_checks(cache_path: &Path) -> Result<usize, String> {
             let Ok(sha_url) = mirror.url(RULES_SHA256_URL) else {
                 continue;
             };
-            if let Ok(bytes) = fetch_rules_via_client(&client, rules_url.as_str(), sha_url.as_str()).await {
+            if let Ok(bytes) =
+                fetch_rules_via_client(&client, rules_url.as_str(), sha_url.as_str()).await
+            {
                 fetched = Ok(bytes);
                 break;
             }

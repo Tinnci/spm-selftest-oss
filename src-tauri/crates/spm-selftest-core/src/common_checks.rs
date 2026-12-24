@@ -195,10 +195,11 @@ pub fn rule_applies(rule: &CommonCheckRule, record: &SelfTestRecord) -> bool {
             .unwrap_or("")
             .trim();
         if vendor.is_empty()
-            || !rule
-                .soc_vendors
-                .iter()
-                .any(|item| vendor.to_ascii_lowercase().contains(&item.to_ascii_lowercase()))
+            || !rule.soc_vendors.iter().any(|item| {
+                vendor
+                    .to_ascii_lowercase()
+                    .contains(&item.to_ascii_lowercase())
+            })
         {
             return false;
         }
@@ -273,7 +274,13 @@ fn record_widevine_build(record: &SelfTestRecord) -> Option<String> {
     None
 }
 
-fn make_check(rule: &CommonCheckRule, level: &str, code: &str, actual: &str, expected: &str) -> SelfTestCheck {
+fn make_check(
+    rule: &CommonCheckRule,
+    level: &str,
+    code: &str,
+    actual: &str,
+    expected: &str,
+) -> SelfTestCheck {
     let mut params = BTreeMap::new();
     params.insert("id".into(), rule.id.clone());
     if !rule.tool_version.is_empty() {
@@ -357,7 +364,13 @@ pub fn evaluate(
                 match record_widevine_build(record) {
                     Some(actual) => match parse_widevine_build_tuple(&actual) {
                         Some(act_tuple) if act_tuple >= min_tuple => {
-                            checks.push(make_check(rule, "pass", "common_check_pass", &actual, value));
+                            checks.push(make_check(
+                                rule,
+                                "pass",
+                                "common_check_pass",
+                                &actual,
+                                value,
+                            ));
                         }
                         _ => {
                             checks.push(make_check(
@@ -581,7 +594,10 @@ mod tests {
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].level, "error");
         assert_eq!(res[0].code, "common_check_fail");
-        assert_eq!(res[0].params.get("actual").map(String::as_str), Some("AV1A.250627.001"));
+        assert_eq!(
+            res[0].params.get("actual").map(String::as_str),
+            Some("AV1A.250627.001")
+        );
 
         let mut passing = sample_record("MR", "16");
         passing
