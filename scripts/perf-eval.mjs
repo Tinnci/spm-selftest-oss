@@ -729,12 +729,34 @@ function summarizeSeries(values) {
 
 function parsePerfEvents(stderr) {
   let count = 0;
+  let durationMs = 0;
+  let hasDuration = false;
+  const events = [];
   for (const line of stderr.split("\n")) {
-    if (line.startsWith("[SPM_PERF] ")) {
-      count += 1;
+    if (!line.startsWith("[SPM_PERF] ")) continue;
+    count += 1;
+    const raw = line.slice("[SPM_PERF] ".length).trim();
+    if (!raw) continue;
+    try {
+      const payload = JSON.parse(raw);
+      events.push(payload);
+      if (
+        payload &&
+        typeof payload.durationMs === "number" &&
+        Number.isFinite(payload.durationMs)
+      ) {
+        durationMs += payload.durationMs;
+        hasDuration = true;
+      }
+    } catch {
+      continue;
     }
   }
-  return count;
+  return {
+    count,
+    durationMs: hasDuration ? durationMs : null,
+    events,
+  };
 }
 
 function buildCommands(fixture, cfg) {
@@ -821,6 +843,8 @@ async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
 
     const wallSamples = [];
     const rssSamples = [];
+    const backendDurationSamples = [];
+    const startupOverheadSamples = [];
     let stdoutBytes = 0;
     let backendPerfEvents = 0;
     for (let r = 0; r < opts.runs; r += 1) {
@@ -839,11 +863,24 @@ async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
       wallSamples.push(res.wallMs);
       rssSamples.push(res.peakRssKb);
       stdoutBytes = res.stdoutBytes;
-      backendPerfEvents += parsePerfEvents(res.stderr);
+      const perf = parsePerfEvents(res.stderr);
+      backendPerfEvents += perf.count;
+      if (perf.durationMs !== null) {
+        backendDurationSamples.push(perf.durationMs);
+        startupOverheadSamples.push(Math.max(0, res.wallMs - perf.durationMs));
+      }
     }
 
     const wallStats = summarizeSeries(wallSamples);
     const rssStats = summarizeSeries(rssSamples);
+    const backendDurationMs =
+      backendDurationSamples.length > 0
+        ? summarizeSeries(backendDurationSamples)
+        : null;
+    const cliStartupOverheadMs =
+      startupOverheadSamples.length > 0
+        ? summarizeSeries(startupOverheadSamples)
+        : null;
     commandResults[spec.name] = {
       args: spec.args,
       expectedExitCodes: spec.expectedExitCodes,
@@ -852,6 +889,8 @@ async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
       callCount: opts.warmup + opts.runs,
       warmupExitCode,
       wallMs: wallStats,
+      backendDurationMs,
+      cliStartupOverheadMs,
       peakRssKb: rssStats,
       peakRssMb: {
         p50: Math.round((rssStats.p50 / 1024) * 100) / 100,
@@ -1225,8 +1264,11 @@ async function main() {
     for (const [tier, cliData] of Object.entries(report.cli)) {
       console.log(`CLI [${tier}] (seed ${cliData.seedMs}ms, rss=${rssMethod})`);
       for (const [cmd, stats] of Object.entries(cliData.commands)) {
+        const backendSuffix = stats.backendDurationMs
+          ? ` backendP50=${stats.backendDurationMs.p50}ms startupP50=${stats.cliStartupOverheadMs.p50}ms`
+          : "";
         console.log(
-          `  ${cmd.padEnd(12)} p50=${stats.wallMs.p50}ms p95=${stats.wallMs.p95}ms p99=${stats.wallMs.p99}ms rssP95=${stats.peakRssMb.p95}MB`,
+          `  ${cmd.padEnd(12)} p50=${stats.wallMs.p50}ms p95=${stats.wallMs.p95}ms p99=${stats.wallMs.p99}ms rssP95=${stats.peakRssMb.p95}MB${backendSuffix}`,
         );
       }
     }

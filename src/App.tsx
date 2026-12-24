@@ -51,7 +51,11 @@ import {
   resolveFirmwareVersion,
   routeFirmwarePath,
 } from "./api/flash";
-import { desktop, formatErrorMessage } from "./api/transport";
+import {
+  desktop,
+  formatErrorMessage,
+  formatErrorWithStack,
+} from "./api/transport";
 import { useDesktopUpdate } from "./hooks/useDesktopUpdate";
 import { useHostPerfMode } from "./hooks/useHostPerfMode";
 import {
@@ -189,7 +193,7 @@ function AppShell() {
       }
       seen.set(msg, now);
       toastRef.current.error(msg);
-      void appendAppLog("ERROR", scope, msg);
+      void appendAppLog("ERROR", scope, formatErrorWithStack(error, 3));
     };
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
       reportError("unhandledrejection", event.reason);
@@ -1122,19 +1126,33 @@ function AppShell() {
             <Button
               variant="destructive"
               onClick={() => {
-                void appendAppLog("WARN", "close-guard", "close_anyway");
                 setClosePromptKey(null);
-                void import("@tauri-apps/api/window")
-                  .then(({ getCurrentWindow }) => getCurrentWindow().destroy())
-                  .catch((error) => {
-                    const msg = formatErrorMessage(error);
-                    void appendAppLog(
-                      "ERROR",
-                      "close-guard",
-                      `destroy_failed: ${msg}`,
-                    );
-                    toast.error(msg);
-                  });
+                void (async () => {
+                  let timer: number | undefined;
+                  try {
+                    await Promise.race([
+                      appendAppLog("WARN", "close-guard", "close_anyway").catch(
+                        () => undefined,
+                      ),
+                      new Promise<void>((resolve) => {
+                        timer = window.setTimeout(resolve, 250);
+                      }),
+                    ]);
+                  } finally {
+                    if (timer !== undefined) window.clearTimeout(timer);
+                  }
+                  const { getCurrentWindow } =
+                    await import("@tauri-apps/api/window");
+                  await getCurrentWindow().destroy();
+                })().catch((error) => {
+                  const msg = formatErrorMessage(error);
+                  void appendAppLog(
+                    "ERROR",
+                    "close-guard",
+                    `destroy_failed: ${msg}`,
+                  );
+                  toast.error(msg);
+                });
               }}
             >
               {t("app.closeAnyway")}

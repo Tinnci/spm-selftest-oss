@@ -49,6 +49,7 @@ static LOG_ERROR_COUNT: AtomicU64 = AtomicU64::new(0);
 static ROTATION_ERROR_COUNT: AtomicU64 = AtomicU64::new(0);
 static SERIAL_KV_RE: OnceLock<Regex> = OnceLock::new();
 static CLI_SERIAL_RE: OnceLock<Regex> = OnceLock::new();
+static DEVICE_SERIAL_RE: OnceLock<Regex> = OnceLock::new();
 static HOME_UNIX_RE: OnceLock<Regex> = OnceLock::new();
 static HOME_WIN_RE: OnceLock<Regex> = OnceLock::new();
 
@@ -97,9 +98,32 @@ impl LogConfig {
     }
 }
 
+fn default_schema_version() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogLevelCounts {
+    pub debug: u64,
+    pub info: u64,
+    pub warn: u64,
+    pub error: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSentinel {
+    pub pid: u32,
+    pub version: String,
+    pub started_at: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LogOverview {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub config: LogConfig,
     pub app_log_path: String,
     pub app_log_bytes: u64,
@@ -110,6 +134,12 @@ pub struct LogOverview {
     pub other_flash_log_bytes: u64,
     pub vendor_log_count: usize,
     pub vendor_log_bytes: u64,
+    pub health: String,
+    pub anomalies: Vec<String>,
+    pub has_crash_marker: bool,
+    pub log_error_count: u64,
+    pub rotation_error_count: u64,
+    pub level_counts: Option<LogLevelCounts>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,6 +153,8 @@ pub struct LogPruneResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrashMarker {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub version: String,
     pub os: String,
     pub arch: String,
@@ -153,6 +185,8 @@ struct BundleFlashLogEntry {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DiagnosticBundleMetadata {
+    #[serde(default = "default_schema_version")]
+    schema_version: u32,
     app_version: String,
     os: String,
     arch: String,
@@ -166,9 +200,12 @@ struct DiagnosticBundleMetadata {
     other_flash_log_bytes: u64,
     vendor_log_count: usize,
     vendor_log_bytes: u64,
+    health: String,
+    anomalies: Vec<String>,
     has_crash_marker: bool,
     log_error_count: u64,
     rotation_error_count: u64,
+    level_counts: Option<LogLevelCounts>,
     recent_flash_logs: Vec<BundleFlashLogEntry>,
     entries: Vec<String>,
 }
@@ -344,6 +381,7 @@ pub fn try_crash_marker_path_nonblocking() -> Option<PathBuf> {
 
 pub fn write_crash_marker_to(path: &Path, marker: &CrashMarker) {
     let sanitized = CrashMarker {
+        schema_version: marker.schema_version.max(1),
         version: sanitize_scope(&marker.version),
         os: sanitize_scope(&marker.os),
         arch: sanitize_scope(&marker.arch),
@@ -398,6 +436,75 @@ pub fn dismiss_crash_marker_from(path: &Path) -> Result<(), String> {
 pub fn dismiss_crash_marker() -> Result<(), String> {
     let path = crash_marker_path()?;
     dismiss_crash_marker_from(&path)
+}
+
+pub fn session_sentinel_path_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("session.json")
+}
+
+pub fn session_sentinel_path() -> Result<PathBuf, String> {
+    self_test::storage::data_file_path("session.json")
+}
+
+pub fn write_session_sentinel_to(path: &Path, sentinel: &SessionSentinel) -> Result<(), String> {
+    let sanitized = SessionSentinel {
+        pid: sentinel.pid,
+        version: sanitize_scope(&sentinel.version),
+        started_at: sanitize_scope(&sentinel.started_at),
+    };
+    let bytes = serde_json::to_vec_pretty(&sanitized).map_err(|err| err.to_string())?;
+    let target = if path
+        .parent()
+        .is_some_and(|parent| parent.as_os_str().is_empty())
+    {
+        Path::new(".").join(path)
+    } else {
+        path.to_path_buf()
+    };
+    crate::self_test::storage::write_atomic(&target, &bytes).map_err(|error| {
+        error
+            .message
+            .unwrap_or_else(|| format!("Storage error: {}", error.code))
+    })
+}
+
+pub fn write_session_sentinel(sentinel: &SessionSentinel) -> Result<(), String> {
+    let path = session_sentinel_path()?;
+    write_session_sentinel_to(&path, sentinel)
+}
+
+pub fn clear_session_sentinel_from(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+pub fn clear_session_sentinel() -> Result<(), String> {
+    let path = session_sentinel_path()?;
+    clear_session_sentinel_from(&path)
+}
+
+pub fn take_unclean_session_sentinel_from(path: &Path) -> Option<SessionSentinel> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let parsed = if meta.len() <= MAX_CRASH_MARKER_BYTES {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<SessionSentinel>(&bytes).ok())
+    } else {
+        None
+    };
+    let _ = fs::remove_file(path);
+    parsed
+}
+
+pub fn take_unclean_session_sentinel() -> Option<SessionSentinel> {
+    let path = session_sentinel_path().ok()?;
+    take_unclean_session_sentinel_from(&path)
 }
 
 pub fn validate_log_level(level: &str) -> Result<&'static str, String> {
@@ -576,6 +683,18 @@ fn check_rate_limit_at(
     }
 }
 
+fn check_rate_limit_for_level_at(
+    state: &mut Option<RateWindow>,
+    level: &str,
+    now: Instant,
+    max_per_window: u32,
+) -> RateDecision {
+    if normalize_log_level(level) == "ERROR" {
+        return RateDecision::Allow;
+    }
+    check_rate_limit_at(state, now, max_per_window)
+}
+
 pub fn check_app_log_rate_limit() -> RateDecision {
     let mut guard = APP_LOG_RATE_STATE
         .lock()
@@ -583,11 +702,25 @@ pub fn check_app_log_rate_limit() -> RateDecision {
     check_rate_limit_at(&mut guard, Instant::now(), RATE_LIMIT_MAX_PER_WINDOW)
 }
 
+pub fn check_app_log_rate_limit_for_level(level: &str) -> RateDecision {
+    let mut guard = APP_LOG_RATE_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    check_rate_limit_for_level_at(&mut guard, level, Instant::now(), RATE_LIMIT_MAX_PER_WINDOW)
+}
+
 pub fn check_internal_log_rate_limit() -> RateDecision {
     let mut guard = INTERNAL_LOG_RATE_STATE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     check_rate_limit_at(&mut guard, Instant::now(), RATE_LIMIT_MAX_PER_WINDOW)
+}
+
+pub fn check_internal_log_rate_limit_for_level(level: &str) -> RateDecision {
+    let mut guard = INTERNAL_LOG_RATE_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    check_rate_limit_for_level_at(&mut guard, level, Instant::now(), RATE_LIMIT_MAX_PER_WINDOW)
 }
 
 fn replace_file_atomic(tmp: &Path, dest: &Path) -> Result<(), String> {
@@ -686,6 +819,13 @@ fn try_rotate_log(path: &Path, max_bytes: u64) {
         return;
     }
     let Some(_lock) = acquire_rotate_lock(path) else {
+        ROTATION_ERROR_COUNT.fetch_add(1, Ordering::Relaxed);
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "WARN [app_log] rotation lock acquisition failed for {}",
+                path.display()
+            );
+        }
         return;
     };
     let Ok(meta_locked) = fs::symlink_metadata(path) else {
@@ -781,7 +921,9 @@ pub fn append_panic_log_to(path: &Path, message: &str, max_bytes: u64) {
             .open(path)
             .and_then(|mut file| {
                 writeln!(file, "{sanitized}")?;
-                file.flush()
+                file.flush()?;
+                let _ = file.sync_data();
+                Ok(())
             })
             .is_ok()
     } else {
@@ -796,6 +938,7 @@ pub fn append_panic_log_to(path: &Path, message: &str, max_bytes: u64) {
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
             let _ = writeln!(file, "{sanitized}");
             let _ = file.flush();
+            let _ = file.sync_data();
         }
     }
 }
@@ -925,10 +1068,15 @@ fn redact_diagnostic_text_with_case(
         Regex::new(r"(?i)\b((?:adb|fastboot)(?:\.exe)?\s+-s\s+[\x22\x27]?)([^\s\x22\x27]+)")
             .unwrap()
     });
+    let device_serial =
+        DEVICE_SERIAL_RE.get_or_init(|| Regex::new(r"(?i)\b(device\s+')[^']+(')").unwrap());
     let out = home_unix.replace_all(&out, "${1}<USER>");
     let out = home_win.replace_all(&out, "${1}<USER>");
     let out = serial_kv.replace_all(&out, "${1}${2}${3}<REDACTED>");
-    cli_serial.replace_all(&out, "${1}<REDACTED>").into_owned()
+    let out = cli_serial.replace_all(&out, "${1}<REDACTED>");
+    device_serial
+        .replace_all(&out, "${1}<serial>${2}")
+        .into_owned()
 }
 
 pub fn redact_diagnostic_text(input: &str, patterns: &[(String, &'static str)]) -> String {
@@ -955,6 +1103,53 @@ fn read_non_symlink_tail(path: &Path, max_bytes: u64) -> Option<(String, u64, bo
         text.as_ref()
     };
     Some((trimmed.to_owned(), total_len, truncated))
+}
+
+fn scan_app_log_level_counts(path: &Path) -> Option<LogLevelCounts> {
+    let (text, _, _) = read_non_symlink_tail(path, 512 * 1024)?;
+    let mut counts = LogLevelCounts::default();
+    for line in text.lines() {
+        if line.contains("] [ERROR] ") {
+            counts.error = counts.error.saturating_add(1);
+        } else if line.contains("] [WARN] ") {
+            counts.warn = counts.warn.saturating_add(1);
+        } else if line.contains("] [INFO] ") {
+            counts.info = counts.info.saturating_add(1);
+        } else if line.contains("] [DEBUG] ") {
+            counts.debug = counts.debug.saturating_add(1);
+        }
+    }
+    Some(counts)
+}
+
+fn compute_log_health(
+    has_crash_marker: bool,
+    log_error_count: u64,
+    rotation_error_count: u64,
+    level_counts: Option<&LogLevelCounts>,
+) -> (String, Vec<String>) {
+    let mut anomalies = Vec::new();
+    if has_crash_marker {
+        anomalies.push("crash_marker_present".to_owned());
+    }
+    if log_error_count > 0 {
+        anomalies.push(format!("log_write_errors:{log_error_count}"));
+    }
+    if rotation_error_count > 0 {
+        anomalies.push(format!("log_rotation_errors:{rotation_error_count}"));
+    }
+    let error_lines = level_counts.map(|c| c.error).unwrap_or(0);
+    if error_lines > 0 {
+        anomalies.push(format!("app_log_error_lines:{error_lines}"));
+    }
+    let health = if has_crash_marker || log_error_count > 0 {
+        "broken"
+    } else if rotation_error_count > 0 || error_lines > 0 {
+        "degraded"
+    } else {
+        "healthy"
+    };
+    (health.to_owned(), anomalies)
 }
 
 fn collect_recent_flash_logs(
@@ -1081,6 +1276,42 @@ pub fn export_diagnostic_bundle_to(
         if let Some((text, _, _)) = read_non_symlink_tail(&config_path, MAX_BUNDLE_CONFIG_BYTES) {
             add_entry("log-config.json", &redact_diagnostic_text(&text, &patterns))?;
         }
+        for (name, path, cap) in [
+            (
+                "session.json",
+                data_dir.join("session.json"),
+                MAX_BUNDLE_CONFIG_BYTES,
+            ),
+            (
+                "pending-update.json",
+                data_dir.join("pending-update.json"),
+                MAX_BUNDLE_CONFIG_BYTES,
+            ),
+            (
+                "window-state.json",
+                data_dir.join("window-state.json"),
+                MAX_BUNDLE_CONFIG_BYTES,
+            ),
+            (
+                "firmware-cache.jsonl",
+                cache_root.join("firmware-cache.jsonl"),
+                MAX_BUNDLE_FLASH_LOG_BYTES,
+            ),
+            (
+                "flash-history.json",
+                data_dir.join("flash-history.json"),
+                MAX_BUNDLE_FLASH_LOG_BYTES,
+            ),
+        ] {
+            if let Some((text, _, truncated)) = read_non_symlink_tail(&path, cap) {
+                let body = if truncated {
+                    format!("[truncated to last {cap} bytes]\n{text}")
+                } else {
+                    text
+                };
+                add_entry(name, &redact_diagnostic_text(&body, &patterns))?;
+            }
+        }
         let mut has_crash_marker = false;
         if let Some(marker) = read_crash_marker_from(&crash_path) {
             has_crash_marker = true;
@@ -1112,7 +1343,17 @@ pub fn export_diagnostic_bundle_to(
         drop(add_entry);
         entries.push("metadata.json".to_owned());
         let included_files = entries.len();
+        let log_error_count = LOG_ERROR_COUNT.load(Ordering::Relaxed);
+        let rotation_error_count = ROTATION_ERROR_COUNT.load(Ordering::Relaxed);
+        let level_counts = scan_app_log_level_counts(&app_log);
+        let (health, anomalies) = compute_log_health(
+            has_crash_marker,
+            log_error_count,
+            rotation_error_count,
+            level_counts.as_ref(),
+        );
         let metadata = DiagnosticBundleMetadata {
+            schema_version: 1,
             app_version: app_version.to_owned(),
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
@@ -1126,9 +1367,12 @@ pub fn export_diagnostic_bundle_to(
             other_flash_log_bytes,
             vendor_log_count: vendor_stats.count,
             vendor_log_bytes: vendor_stats.bytes,
+            health,
+            anomalies,
             has_crash_marker,
-            log_error_count: LOG_ERROR_COUNT.load(Ordering::Relaxed),
-            rotation_error_count: ROTATION_ERROR_COUNT.load(Ordering::Relaxed),
+            log_error_count,
+            rotation_error_count,
+            level_counts,
             recent_flash_logs: recent_meta,
             entries,
         };
@@ -1198,7 +1442,21 @@ pub fn log_overview(cache_root: &Path) -> Result<LogOverview, String> {
     }
     let other_flash_log_bytes = crate::flash_core::logs::other_flash_log_bytes(cache_root);
     let vendor_stats = crate::flash_core::logs::vendor_logs_stats(cache_root);
+    let has_crash_marker = crash_marker_path()
+        .ok()
+        .and_then(|path| read_crash_marker_from(&path))
+        .is_some();
+    let log_error_count = LOG_ERROR_COUNT.load(Ordering::Relaxed);
+    let rotation_error_count = ROTATION_ERROR_COUNT.load(Ordering::Relaxed);
+    let level_counts = scan_app_log_level_counts(active_path);
+    let (health, anomalies) = compute_log_health(
+        has_crash_marker,
+        log_error_count,
+        rotation_error_count,
+        level_counts.as_ref(),
+    );
     Ok(LogOverview {
+        schema_version: 1,
         config,
         app_log_path,
         app_log_bytes,
@@ -1209,6 +1467,12 @@ pub fn log_overview(cache_root: &Path) -> Result<LogOverview, String> {
         other_flash_log_bytes,
         vendor_log_count: vendor_stats.count,
         vendor_log_bytes: vendor_stats.bytes,
+        health,
+        anomalies,
+        has_crash_marker,
+        log_error_count,
+        rotation_error_count,
+        level_counts,
     })
 }
 
@@ -1440,6 +1704,7 @@ mod tests {
         let dir = temp_dir("crash-marker");
         let path = crash_marker_path_in(&dir);
         let marker = CrashMarker {
+            schema_version: 1,
             version: "0.1.70-dev.1".to_owned(),
             os: "linux".to_owned(),
             arch: "x86_64".to_owned(),
@@ -1486,6 +1751,7 @@ mod tests {
         write_crash_marker_to(
             &crash_marker_path_in(&data_dir),
             &CrashMarker {
+                schema_version: 1,
                 version: "0.1.70-dev.1".to_owned(),
                 os: "linux".to_owned(),
                 arch: "x86_64".to_owned(),
@@ -1601,6 +1867,52 @@ mod tests {
         append_panic_log_to(&log_path, "after poison", 1024);
         let text = fs::read_to_string(&log_path).unwrap();
         assert!(text.contains("[ERROR] [panic] after poison"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redacts_adb_device_single_quoted_serial() {
+        let input = "adb.exe: device 'E6765GDL20260813054' not found";
+        let redacted = redact_diagnostic_text(input, &[]);
+        assert_eq!(redacted, "adb.exe: device '<serial>' not found");
+    }
+
+    #[test]
+    fn error_level_bypasses_rate_limit_window() {
+        let mut state = None;
+        let t0 = Instant::now();
+        assert_eq!(
+            check_rate_limit_for_level_at(&mut state, "INFO", t0, 1),
+            RateDecision::Allow
+        );
+        assert_eq!(
+            check_rate_limit_for_level_at(&mut state, "WARN", t0, 1),
+            RateDecision::Suppress
+        );
+        assert_eq!(
+            check_rate_limit_for_level_at(&mut state, "ERROR", t0, 1),
+            RateDecision::Allow
+        );
+    }
+
+    #[test]
+    fn session_sentinel_round_trips_and_clears() {
+        let dir = temp_dir("session");
+        let path = session_sentinel_path_in(&dir);
+        let sentinel = SessionSentinel {
+            pid: 1234,
+            version: "0.1.70-dev.1".to_owned(),
+            started_at: "2026-12-24T00:00:00Z".to_owned(),
+        };
+        write_session_sentinel_to(&path, &sentinel).unwrap();
+        let taken = take_unclean_session_sentinel_from(&path).expect("session sentinel");
+        assert_eq!(taken, sentinel);
+        assert!(!path.exists());
+        assert!(take_unclean_session_sentinel_from(&path).is_none());
+
+        write_session_sentinel_to(&path, &sentinel).unwrap();
+        clear_session_sentinel_from(&path).unwrap();
+        assert!(!path.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

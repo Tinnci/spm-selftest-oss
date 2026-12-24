@@ -584,6 +584,11 @@ pub fn run_vendor_streaming_with_trigger(
                         && last_output_at.elapsed() >= VENDOR_STALL_TIMEOUT
                     {
                         stalled_emitted = true;
+                        crate::app_log::log_event(
+                            "WARN",
+                            "flash",
+                            &format!("vendor_stalled engine={engine:?}"),
+                        );
                         let event = parser.current_event();
                         on_progress(FlashProgressEvent {
                             stage: FlashStage::Flashing,

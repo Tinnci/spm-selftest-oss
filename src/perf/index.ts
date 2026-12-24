@@ -1,10 +1,19 @@
 export const IPC_OVERHEAD_THRESHOLD_MS = 15;
 const MAX_IPC_ENTRIES = 500;
 const MAX_PROFILER_COMMITS = 500;
+const MAX_PENDING_PER_KEY = 64;
+const MAX_PENDING_BY_REQ_ID = 256;
 const PERF_STORAGE_KEY = "spm.perf";
+
+let nextReqId = 1;
+
+export function nextIpcReqId(): number {
+  return nextReqId++;
+}
 
 export interface IpcTimingEntry {
   command: string;
+  reqId?: number;
   durationMs: number;
   backendDurationMs?: number;
   overheadMs?: number;
@@ -15,6 +24,7 @@ export interface IpcTimingEntry {
 
 export interface BackendTimingPayload {
   op: string;
+  reqId?: number;
   durationMs: number;
   errorCode?: string | null;
   meta?: Record<string, unknown>;
@@ -36,6 +46,8 @@ export interface PerfStore {
   components: Record<string, ComponentPerfStats>;
   pendingBackend: Record<string, number[]>;
   pendingIpc: Record<string, IpcTimingEntry[]>;
+  pendingBackendByReqId: Record<number, number>;
+  pendingIpcByReqId: Record<number, IpcTimingEntry>;
 }
 
 export interface PerfSnapshot {
@@ -63,6 +75,8 @@ function createEmptyStore(): PerfStore {
     components: {},
     pendingBackend: {},
     pendingIpc: {},
+    pendingBackendByReqId: {},
+    pendingIpcByReqId: {},
   };
 }
 
@@ -136,6 +150,7 @@ function applyBackendTiming(
 
 export function createIpcTimingEntry(input: {
   command: string;
+  reqId?: number;
   durationMs: number;
   backendDurationMs?: number;
   ok?: boolean;
@@ -149,6 +164,9 @@ export function createIpcTimingEntry(input: {
     ok: input.ok ?? true,
     timestamp: input.timestamp ?? Date.now(),
   };
+  if (typeof input.reqId === "number") {
+    entry.reqId = input.reqId;
+  }
   if (
     typeof input.backendDurationMs === "number" &&
     Number.isFinite(input.backendDurationMs)
@@ -158,8 +176,23 @@ export function createIpcTimingEntry(input: {
   return entry;
 }
 
+function removePendingIpcEntry(
+  store: PerfStore,
+  key: string,
+  target: IpcTimingEntry,
+): void {
+  const waiting = store.pendingIpc[key];
+  if (!waiting) return;
+  const idx = waiting.indexOf(target);
+  if (idx >= 0) {
+    waiting.splice(idx, 1);
+    if (waiting.length === 0) delete store.pendingIpc[key];
+  }
+}
+
 export function recordIpcTiming(input: {
   command: string;
+  reqId?: number;
   durationMs: number;
   backendDurationMs?: number;
   ok?: boolean;
@@ -169,6 +202,14 @@ export function recordIpcTiming(input: {
   const store = ensureStore();
   const key = normalizeCommandName(input.command);
   let backendDurationMs = input.backendDurationMs;
+  if (
+    backendDurationMs === undefined &&
+    typeof input.reqId === "number" &&
+    input.reqId in store.pendingBackendByReqId
+  ) {
+    backendDurationMs = store.pendingBackendByReqId[input.reqId];
+    delete store.pendingBackendByReqId[input.reqId];
+  }
   if (backendDurationMs === undefined) {
     const queued = store.pendingBackend[key];
     if (queued && queued.length > 0) {
@@ -178,6 +219,7 @@ export function recordIpcTiming(input: {
   }
   const entry = createIpcTimingEntry({
     command: key,
+    reqId: input.reqId,
     durationMs: input.durationMs,
     backendDurationMs,
     ok: input.ok,
@@ -190,8 +232,23 @@ export function recordIpcTiming(input: {
   if (entry.backendDurationMs === undefined) {
     const pending = store.pendingIpc[key] ?? [];
     pending.push(entry);
-    if (pending.length > 64) pending.shift();
+    if (pending.length > MAX_PENDING_PER_KEY) {
+      const dropped = pending.shift();
+      if (dropped?.reqId !== undefined) {
+        delete store.pendingIpcByReqId[dropped.reqId];
+      }
+    }
     store.pendingIpc[key] = pending;
+    if (entry.reqId !== undefined) {
+      store.pendingIpcByReqId[entry.reqId] = entry;
+      const keys = Object.keys(store.pendingIpcByReqId);
+      if (keys.length > MAX_PENDING_BY_REQ_ID) {
+        const oldest = Number(keys[0]);
+        const evicted = store.pendingIpcByReqId[oldest];
+        delete store.pendingIpcByReqId[oldest];
+        if (evicted) removePendingIpcEntry(store, evicted.command, evicted);
+      }
+    }
   } else if (entry.overheadWarning) {
     console.warn(
       `[perf] IPC overhead ${entry.overheadMs}ms on ${entry.command} (total=${entry.durationMs}ms, backend=${entry.backendDurationMs}ms)`,
@@ -212,10 +269,33 @@ export function recordBackendTiming(payload: BackendTimingPayload): void {
   }
   const store = ensureStore();
   const key = normalizeCommandName(payload.op);
+  if (typeof payload.reqId === "number") {
+    const entry = store.pendingIpcByReqId[payload.reqId];
+    if (entry) {
+      delete store.pendingIpcByReqId[payload.reqId];
+      removePendingIpcEntry(store, key, entry);
+      applyBackendTiming(entry, payload.durationMs);
+      if (entry.overheadWarning) {
+        console.warn(
+          `[perf] IPC overhead ${entry.overheadMs}ms on ${entry.command} (total=${entry.durationMs}ms, backend=${entry.backendDurationMs}ms)`,
+        );
+      }
+      return;
+    }
+    store.pendingBackendByReqId[payload.reqId] = payload.durationMs;
+    const keys = Object.keys(store.pendingBackendByReqId);
+    if (keys.length > MAX_PENDING_BY_REQ_ID) {
+      delete store.pendingBackendByReqId[Number(keys[0])];
+    }
+    return;
+  }
   const waiting = store.pendingIpc[key];
   if (waiting && waiting.length > 0) {
     const entry = waiting.shift()!;
     if (waiting.length === 0) delete store.pendingIpc[key];
+    if (entry.reqId !== undefined) {
+      delete store.pendingIpcByReqId[entry.reqId];
+    }
     applyBackendTiming(entry, payload.durationMs);
     if (entry.overheadWarning) {
       console.warn(
@@ -226,7 +306,7 @@ export function recordBackendTiming(payload: BackendTimingPayload): void {
   }
   const queue = store.pendingBackend[key] ?? [];
   queue.push(payload.durationMs);
-  if (queue.length > 64) queue.shift();
+  if (queue.length > MAX_PENDING_PER_KEY) queue.shift();
   store.pendingBackend[key] = queue;
 }
 

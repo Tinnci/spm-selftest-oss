@@ -1102,8 +1102,12 @@ fn execute_target_with_payload(
                     format!("error: {err}"),
                 ],
             );
+            let is_user_abort = {
+                let lower = err.to_ascii_lowercase();
+                lower.contains("aborted") || err == "Flashing was forcibly aborted by user."
+            };
             crate::app_log::log_event(
-                "WARN",
+                if is_user_abort { "WARN" } else { "ERROR" },
                 "flash",
                 &format!(
                     "failed attempt={attempt_id} elapsed={:.2}s error={err}",

@@ -22,7 +22,20 @@ fn smoke_test_enabled() -> bool {
 }
 
 fn install_panic_hook() {
+    thread_local! {
+        static IN_PANIC_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
     std::panic::set_hook(Box::new(|info| {
+        if IN_PANIC_HOOK.with(|flag| flag.replace(true)) {
+            return;
+        }
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                IN_PANIC_HOOK.with(|flag| flag.set(false));
+            }
+        }
+        let _reset = ResetGuard;
         let payload = info
             .payload()
             .downcast_ref::<&str>()
@@ -47,6 +60,7 @@ fn install_panic_hook() {
         eprintln!("ERROR [panic] {}", app_log::sanitize_message(&line));
         app_log::append_panic_log(&line);
         app_log::write_crash_marker(&app_log::CrashMarker {
+            schema_version: 1,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             os: std::env::consts::OS.to_owned(),
             arch: std::env::consts::ARCH.to_owned(),
@@ -64,7 +78,7 @@ async fn app_log_append(level: String, scope: String, message: String) -> Result
     tauri::async_runtime::spawn_blocking(move || {
         let valid_level = app_log::validate_log_level(&level)?;
         let path = app_log::app_log_file_path()?;
-        match app_log::check_app_log_rate_limit() {
+        match app_log::check_app_log_rate_limit_for_level(valid_level) {
             app_log::RateDecision::Allow => {
                 app_log::append_log_to(&path, valid_level, &scope, &message)
             }
@@ -367,7 +381,7 @@ mod process_job {
         }
     }
 
-    pub fn peak_memory_mb() -> Option<(u64, u32)> {
+    pub fn memory_stats() -> Option<(u64, u32, u32)> {
         let raw = *JOB_HANDLE.get()?;
         if raw == 0 {
             return None;
@@ -400,9 +414,18 @@ mod process_job {
             } else {
                 0
             };
+            let page_faults = if acct_ok != 0 {
+                acct.total_page_fault_count
+            } else {
+                0
+            };
             let peak_mb = (ext.peak_job_memory_used as u64) / (1024 * 1024);
-            Some((peak_mb, total_processes))
+            Some((peak_mb, total_processes, page_faults))
         }
+    }
+
+    pub fn peak_memory_mb() -> Option<(u64, u32)> {
+        memory_stats().map(|(peak_mb, total_processes, _)| (peak_mb, total_processes))
     }
 }
 
@@ -425,6 +448,16 @@ pub fn job_peak_memory_mb() -> Option<(u64, u32)> {
 }
 
 #[cfg(windows)]
+fn job_memory_stats() -> Option<(u64, u32, u32)> {
+    process_job::memory_stats()
+}
+
+#[cfg(not(windows))]
+fn job_memory_stats() -> Option<(u64, u32, u32)> {
+    None
+}
+
+#[cfg(windows)]
 pub fn disarm_process_job_kill_on_close() -> bool {
     process_job::disarm_kill_on_close()
 }
@@ -435,12 +468,12 @@ pub fn disarm_process_job_kill_on_close() -> bool {
 }
 
 fn log_job_memory(stage: &str) {
-    if let Some((peak_mb, total_processes)) = job_peak_memory_mb() {
+    if let Some((peak_mb, total_processes, page_faults)) = job_memory_stats() {
         app_log::log_event(
             "INFO",
             "app",
             &format!(
-                "job_memory stage={stage} peak_mb={peak_mb} total_processes={total_processes}"
+                "job_memory stage={stage} peak_mb={peak_mb} total_processes={total_processes} page_faults={page_faults}"
             ),
         );
     }
@@ -580,6 +613,7 @@ fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
 }
 
 fn main() {
+    let startup_instant = std::time::Instant::now();
     app_log::cache_app_log_path();
     install_panic_hook();
     desktop_update::ensure_tls_provider();
@@ -587,7 +621,17 @@ fn main() {
         None
     } else {
         match single_instance::SingleInstanceGuard::try_acquire_default() {
-            Ok(Some(guard)) => Some(guard),
+            Ok(Some(guard)) => {
+                app_log::log_event(
+                    "INFO",
+                    "app",
+                    &format!(
+                        "single_instance ms_since_start={}",
+                        startup_instant.elapsed().as_millis()
+                    ),
+                );
+                Some(guard)
+            }
             Ok(None) => {
                 let holder = spm_selftest::self_test::storage::data_file_path("app.instance.lock")
                     .ok()
@@ -617,7 +661,8 @@ fn main() {
             std::process::id()
         ),
     );
-    if let Some(marker) = app_log::read_crash_marker() {
+    let crash_marker = app_log::read_crash_marker();
+    if let Some(marker) = &crash_marker {
         app_log::log_event(
             "WARN",
             "app",
@@ -627,11 +672,40 @@ fn main() {
             ),
         );
     }
+    if !smoke_test_enabled() {
+        if let Some(prev) = app_log::take_unclean_session_sentinel()
+            && crash_marker.is_none()
+        {
+            app_log::log_event(
+                "WARN",
+                "app",
+                &format!(
+                    "unclean_exit_detected prev_pid={} prev_version={} started_at={}",
+                    prev.pid, prev.version, prev.started_at
+                ),
+            );
+        }
+        let _ = app_log::write_session_sentinel(&app_log::SessionSentinel {
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+        });
+    }
     log_job_memory("startup");
     if !smoke_test_enabled() {
         desktop_update::verify_pending_update_handoff();
         desktop_update::cleanup_stale_portable_binary();
     }
+    struct SelfTestEnvLogState {
+        was_slow: bool,
+        last_summary_at: Option<std::time::Instant>,
+        suppressed_count: u64,
+    }
+    let self_test_env_state = std::sync::Mutex::new(SelfTestEnvLogState {
+        was_slow: false,
+        last_summary_at: None,
+        suppressed_count: 0,
+    });
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -642,8 +716,8 @@ fn main() {
             tauri_plugin_spm_selftest::Builder::new()
                 .adb_resolver(spm_selftest::device_probe::resolve_adb)
                 .adb_watcher(false)
-                .on_warn(
-                    |scope, msg| match app_log::check_internal_log_rate_limit() {
+                .on_warn(|scope, msg| {
+                    match app_log::check_internal_log_rate_limit_for_level("WARN") {
                         app_log::RateDecision::Allow => app_log::log_event("WARN", scope, msg),
                         app_log::RateDecision::AllowWithSuppressed(count) => {
                             app_log::log_event(
@@ -656,13 +730,54 @@ fn main() {
                             app_log::log_event("WARN", scope, msg);
                         }
                         app_log::RateDecision::Suppress => {}
-                    },
-                )
-                .on_op(|event| {
-                    if event.elapsed_ms < 250 && event.error_code.is_none() {
+                    }
+                })
+                .on_op(move |event| {
+                    let is_error = event.error_code.is_some();
+                    let is_slow = event.elapsed_ms >= 1000;
+                    let mut extra_note: Option<String> = None;
+                    if event.op == "self_test_env" {
+                        let now = std::time::Instant::now();
+                        let mut state = self_test_env_state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let transitioned = is_slow != state.was_slow;
+                        if is_error {
+                            state.was_slow = is_slow;
+                            let suppressed = std::mem::take(&mut state.suppressed_count);
+                            if suppressed > 0 {
+                                extra_note = Some(format!("suppressed={suppressed}"));
+                            }
+                        } else if transitioned {
+                            state.was_slow = is_slow;
+                            state.last_summary_at = Some(now);
+                            let suppressed = std::mem::take(&mut state.suppressed_count);
+                            let tag = if is_slow { "slow" } else { "recovered" };
+                            extra_note = Some(if suppressed > 0 {
+                                format!("transition={tag} suppressed={suppressed}")
+                            } else {
+                                format!("transition={tag}")
+                            });
+                        } else if event.elapsed_ms < 250 {
+                            return;
+                        } else if state.last_summary_at.is_none_or(|t| {
+                            now.duration_since(t) >= std::time::Duration::from_secs(60)
+                        }) {
+                            state.last_summary_at = Some(now);
+                            let suppressed = std::mem::take(&mut state.suppressed_count);
+                            if suppressed > 0 {
+                                extra_note = Some(format!("suppressed={suppressed}"));
+                            }
+                        } else {
+                            state.suppressed_count = state.suppressed_count.saturating_add(1);
+                            return;
+                        }
+                    } else if event.elapsed_ms < 250 && !is_error {
                         return;
                     }
-                    let level = if event.error_code.is_some() || event.elapsed_ms >= 1000 {
+                    let level = if is_error {
+                        "ERROR"
+                    } else if is_slow {
                         "WARN"
                     } else {
                         "INFO"
@@ -671,12 +786,16 @@ fn main() {
                     if let Some(code) = event.error_code.as_deref() {
                         line.push_str(&format!(" error={code}"));
                     }
+                    if let Some(note) = extra_note {
+                        line.push(' ');
+                        line.push_str(&note);
+                    }
                     if let Some(obj) = event.meta.as_object()
                         && !obj.is_empty()
                     {
                         line.push_str(&format!(" meta={}", event.meta));
                     }
-                    match app_log::check_internal_log_rate_limit() {
+                    match app_log::check_internal_log_rate_limit_for_level(level) {
                         app_log::RateDecision::Allow => app_log::log_event(level, "perf", &line),
                         app_log::RateDecision::AllowWithSuppressed(count) => {
                             app_log::log_event(
@@ -703,6 +822,14 @@ fn main() {
     builder
         .setup(move |app| {
             create_main_window_resilient(app)?;
+            app_log::log_event(
+                "INFO",
+                "app",
+                &format!(
+                    "webview_created ms_since_start={}",
+                    startup_instant.elapsed().as_millis()
+                ),
+            );
             if !smoke_test_enabled()
                 && let Some(window) = app.get_webview_window("main")
             {
@@ -730,6 +857,14 @@ fn main() {
                     handle.exit(2);
                 });
             }
+            app_log::log_event(
+                "INFO",
+                "app",
+                &format!(
+                    "setup_done ms_since_start={}",
+                    startup_instant.elapsed().as_millis()
+                ),
+            );
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -792,11 +927,15 @@ fn main() {
         .expect("SPM self-test runtime")
         .run(move |_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
-                window_tracker.flush();
+                app_log::log_event("INFO", "app", "shutdown_clean");
+                if !smoke_test_enabled() {
+                    let _ = app_log::clear_session_sentinel();
+                }
                 log_job_memory("shutdown");
                 if let Some(guard) = single_instance_guard.as_mut() {
                     guard.release();
                 }
+                window_tracker.flush();
             }
         });
 }

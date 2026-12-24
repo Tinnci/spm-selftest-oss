@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   isPerfEnabled,
+  nextIpcReqId,
   recordBackendTiming,
   recordIpcTiming,
   type BackendTimingPayload,
@@ -40,14 +41,16 @@ export function timedInvoke<T>(
   command: string,
   args: Record<string, unknown> | undefined,
   invokeFn: (command: string, args?: Record<string, unknown>) => Promise<T>,
-  options?: { backendDurationMs?: number },
+  options?: { backendDurationMs?: number; reqId?: number },
 ): Promise<T> {
   if (!isPerfEnabled()) return invokeFn(command, args);
+  const reqId = options?.reqId ?? nextIpcReqId();
   const started = performance.now();
   return invokeFn(command, args).then(
     (result) => {
       recordIpcTiming({
         command,
+        reqId,
         durationMs: performance.now() - started,
         backendDurationMs: options?.backendDurationMs,
         ok: true,
@@ -57,6 +60,7 @@ export function timedInvoke<T>(
     (error) => {
       recordIpcTiming({
         command,
+        reqId,
         durationMs: performance.now() - started,
         backendDurationMs: options?.backendDurationMs,
         ok: false,

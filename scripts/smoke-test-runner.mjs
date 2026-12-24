@@ -68,6 +68,34 @@ function formatExitCode(status, signal) {
   return String(status);
 }
 
+function parseLogTimestampMs(line) {
+  const match = line.match(/^\[([^\]]+)\]/);
+  if (!match) return null;
+  const ms = Date.parse(match[1]);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function measureStartupElapsedMs(logText, expectedVersion) {
+  let startupMs = null;
+  let uiReadyMs = null;
+  for (const line of logText.split(/\r?\n/)) {
+    if (
+      startupMs === null &&
+      line.includes(`startup version=${expectedVersion}`)
+    ) {
+      startupMs = parseLogTimestampMs(line);
+    }
+    if (uiReadyMs === null && line.includes("ui_ready")) {
+      uiReadyMs = parseLogTimestampMs(line);
+    }
+    if (startupMs !== null && uiReadyMs !== null) {
+      break;
+    }
+  }
+  if (startupMs === null || uiReadyMs === null) return null;
+  return Math.max(0, Math.round(uiReadyMs - startupMs));
+}
+
 function killProcessTree(child, force = false) {
   if (!child || !child.pid) return;
   if (process.platform === "win32") {
@@ -288,16 +316,27 @@ async function main() {
       }
     }
 
+    const startupElapsedMs = logPath
+      ? measureStartupElapsedMs(logText, expectedVersion)
+      : null;
+
     if (failures.length > 0) {
       console.error("Desktop smoke test FAILED:");
       for (const item of failures) console.error(`  - ${item}`);
+      if (startupElapsedMs !== null) {
+        console.error(`  startupElapsedMs=${startupElapsedMs}`);
+      }
       if (res.stdout) console.error("--- stdout ---\n" + res.stdout);
       if (res.stderr) console.error("--- stderr ---\n" + res.stderr);
       if (logText) console.error("--- app.log ---\n" + logText);
       process.exitCode = 1;
     } else {
+      const timingSuffix =
+        startupElapsedMs !== null
+          ? `, startupElapsedMs=${startupElapsedMs}`
+          : "";
       console.log(
-        `Desktop smoke test PASSED (v${expectedVersion}, ui_ready reached).`,
+        `Desktop smoke test PASSED (v${expectedVersion}, ui_ready reached${timingSuffix}).`,
       );
     }
   } finally {

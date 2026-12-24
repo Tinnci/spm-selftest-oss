@@ -740,7 +740,9 @@ pub fn evict_to_budget_in(
             }
             break;
         };
+        let evict_started = std::time::Instant::now();
         fs::remove_dir_all(dir.join(&entries[idx].key)).map_err(|error| error.to_string())?;
+        let evict_ms = evict_started.elapsed().as_millis() as u64;
         let removed = entries.remove(idx);
         used = used.saturating_sub(removed.cached_bytes);
         evicted.push(removed.key.clone());
@@ -752,7 +754,7 @@ pub fn evict_to_budget_in(
                 key: Some(removed.key),
                 source_path: Some(removed.source_path),
                 bytes: Some(removed.cached_bytes),
-                duration_ms: None,
+                duration_ms: Some(evict_ms),
                 sha256: removed.sha256,
                 detail: Some(if low_disk {
                     "Evicted for low disk space".into()
@@ -768,6 +770,7 @@ pub fn evict_to_budget_in(
 }
 
 pub fn lookup_entry_in(root: &Path, key: &str) -> Option<CacheEntry> {
+    let lookup_started = std::time::Instant::now();
     let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut entries = live_entries(root, load_index_from(root));
     let idx = entries.iter().position(|entry| entry.key == key)?;
@@ -783,7 +786,7 @@ pub fn lookup_entry_in(root: &Path, key: &str) -> Option<CacheEntry> {
             key: Some(hit.key.clone()),
             source_path: Some(hit.source_path.clone()),
             bytes: Some(hit.cached_bytes),
-            duration_ms: None,
+            duration_ms: Some(lookup_started.elapsed().as_millis() as u64),
             sha256: hit.sha256.clone(),
             detail: Some(hit.kind.clone()),
         },
@@ -874,7 +877,9 @@ pub fn commit_entry_in(
     mut entry: CacheEntry,
     duration_ms: u64,
 ) -> Result<CacheEntry, String> {
+    let lock_started = std::time::Instant::now();
     let _write = INDEX_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let lock_wait_ms = lock_started.elapsed().as_millis() as u64;
     let final_dir = entries_dir(root).join(&entry.key);
     if final_dir.exists() {
         if is_entry_protected(&entry.key) {
@@ -908,6 +913,7 @@ pub fn commit_entry_in(
         })?;
     }
     fs::write(partial_dir.join(".ready"), b"ok").map_err(|error| error.to_string())?;
+    let rename_started = std::time::Instant::now();
     let retries = rename_dir_with_retry(partial_dir, &final_dir).map_err(|error| {
         let msg = error.to_string();
         append_log(
@@ -936,6 +942,7 @@ pub fn commit_entry_in(
         );
         msg
     })?;
+    let rename_ms = rename_started.elapsed().as_millis() as u64;
     if retries > 0 {
         crate::app_log::log_event(
             "INFO",
@@ -954,7 +961,17 @@ pub fn commit_entry_in(
     let mut entries = live_entries(root, load_index_from(root));
     entries.retain(|existing| existing.key != entry.key);
     entries.insert(0, entry.clone());
+    let index_save_started = std::time::Instant::now();
     save_index_to(root, &entries)?;
+    let index_save_ms = index_save_started.elapsed().as_millis() as u64;
+    crate::app_log::log_event(
+        "INFO",
+        "firmware-cache",
+        &format!(
+            "commit key={} kind={} bytes={} duration_ms={duration_ms} lock_wait_ms={lock_wait_ms} rename_ms={rename_ms} index_save_ms={index_save_ms} retries={retries}",
+            entry.key, entry.kind, entry.cached_bytes,
+        ),
+    );
     append_log(
         root,
         CacheLogEvent {
