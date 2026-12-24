@@ -25,8 +25,8 @@ import {
 } from "@/api/flash";
 import { vendorAdvice } from "@/selftest/flash-i18n";
 import { PathDisplay } from "./path-display";
-import { revealPath, runShellAction } from "@/api/shell";
-import { desktop } from "@/api/transport";
+import { reportUiError, revealPath, runShellAction } from "@/api/shell";
+import { desktop, formatErrorMessage } from "@/api/transport";
 import { useToast } from "@/components/ui/toast";
 import { t } from "@/i18n";
 import {
@@ -711,7 +711,9 @@ export function CurrentAttemptCard({
                         disabled={abortingActive}
                         onClick={() => {
                           setAbortingActive(true);
-                          void abortActiveFlash().catch(() => {
+                          void abortActiveFlash().catch((error) => {
+                            void reportUiError("flash", error);
+                            toast.error(formatErrorMessage(error));
                             setAbortingActive(false);
                           });
                         }}
@@ -754,7 +756,9 @@ export function CurrentAttemptCard({
                 disabled={cancellingPrepare}
                 onClick={() => {
                   setCancellingPrepare(true);
-                  void cancelFlashPrepare().catch(() => {
+                  void cancelFlashPrepare().catch((error) => {
+                    void reportUiError("flash", error);
+                    toast.error(formatErrorMessage(error));
                     setCancellingPrepare(false);
                   });
                 }}

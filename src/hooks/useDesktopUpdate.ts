@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { appendAppLog } from "@/api/shell";
-import { formatErrorMessage } from "@/api/transport";
+import { appendAppLog, reportUiError } from "@/api/shell";
+import { call, formatErrorMessage } from "@/api/transport";
 import type { UpdateChannel } from "@/preferences";
 
 export type UpdateCheckState =
@@ -108,7 +108,7 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
       const seq = ++checkSeqRef.current;
       setStatus("checking");
       try {
-        const raw = await invoke<UpdateCheckResult | Update | null>(
+        const raw = await call<UpdateCheckResult | Update | null>(
           "check_desktop_update",
           {
             channel: targetChannel,
@@ -140,7 +140,8 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
         setInstallerPath(null);
         setProgress(null);
         setStatus(available ? "idle" : "current");
-      } catch {
+      } catch (error) {
+        void reportUiError("updater", error);
         if (seq !== checkSeqRef.current) return;
         setUpdate(null);
         setCheckState(null);
@@ -166,7 +167,7 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
     setProgress(null);
     setStatus("installing");
     try {
-      const outcome = await invoke<InstallOutcome | undefined>(
+      const outcome = await call<InstallOutcome | undefined>(
         "install_desktop_update",
         { id: update.id },
       );
@@ -183,7 +184,8 @@ export function useDesktopUpdate(channel: UpdateChannel = "stable") {
         setRestartError(message);
         void appendAppLog("ERROR", "updater", `relaunch_failed: ${message}`);
       });
-    } catch {
+    } catch (error) {
+      void reportUiError("updater", error);
       setProgress(null);
       setStatus("installFailed");
     } finally {

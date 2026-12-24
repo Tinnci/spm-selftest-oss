@@ -497,9 +497,15 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
             }
         }
         Commands::Diagnostics { json } => {
-            let cache_root = data_dir()
-                .map(|d| d.join("cache"))
-                .unwrap_or_else(|_| std::env::temp_dir().join("spm-selftest-cache"));
+            let cache_root = match spm_selftest::flash_core::logs::resolve_flash_cache_root(None) {
+                Ok(dir) => dir,
+                Err(msg) => {
+                    return fail(
+                        SelfTestError::with_message("diagnostics", msg),
+                        EXIT_CAPTURE,
+                    );
+                }
+            };
             let overview = match spm_selftest::app_log::log_overview(&cache_root) {
                 Ok(v) => v,
                 Err(msg) => {
@@ -565,6 +571,7 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                 },
                 "commands": [
                     "doctor",
+                    "diagnostics",
                     "capabilities",
                     "capture",
                     "list",

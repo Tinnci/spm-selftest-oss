@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { DeviceTopologyEvent } from "@/api/self_test";
-import { desktop } from "@/api/transport";
+import { appendAppLog } from "@/api/shell";
+import { desktop, formatErrorMessage } from "@/api/transport";
 
 export type { DeviceTopologyEvent };
 
@@ -130,7 +131,12 @@ export function useDeviceWatcher({
             setWatching(true);
           }
         })
-        .catch(() => {
+        .catch((error) => {
+          void appendAppLog(
+            "WARN",
+            "device-watcher",
+            formatErrorMessage(error),
+          );
           if (!cancelled) setWatching(false);
         });
     } else {

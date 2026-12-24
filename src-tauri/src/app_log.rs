@@ -1197,6 +1197,26 @@ pub fn export_diagnostic_bundle_to(
     out_path: &Path,
     app_version: &str,
 ) -> Result<DiagnosticBundleResult, String> {
+    let firmware_cache_log =
+        crate::flash_core::cache::resolve_cache_dir(&crate::flash_core::cache::load_cache_config())
+            .map(|dir| dir.join("firmware-cache.jsonl"))
+            .unwrap_or_else(|_| data_dir.join("firmware-cache").join("firmware-cache.jsonl"));
+    export_diagnostic_bundle_with_cache_log(
+        data_dir,
+        cache_root,
+        &firmware_cache_log,
+        out_path,
+        app_version,
+    )
+}
+
+fn export_diagnostic_bundle_with_cache_log(
+    data_dir: &Path,
+    cache_root: &Path,
+    firmware_cache_log: &Path,
+    out_path: &Path,
+    app_version: &str,
+) -> Result<DiagnosticBundleResult, String> {
     let is_zip = out_path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -1284,7 +1304,7 @@ pub fn export_diagnostic_bundle_to(
             ),
             (
                 "pending-update.json",
-                data_dir.join("pending-update.json"),
+                data_dir.join("updates").join("pending-update.json"),
                 MAX_BUNDLE_CONFIG_BYTES,
             ),
             (
@@ -1294,7 +1314,7 @@ pub fn export_diagnostic_bundle_to(
             ),
             (
                 "firmware-cache.jsonl",
-                cache_root.join("firmware-cache.jsonl"),
+                firmware_cache_log.to_path_buf(),
                 MAX_BUNDLE_FLASH_LOG_BYTES,
             ),
             (
@@ -1747,6 +1767,17 @@ mod tests {
             "backup line C:\\Users\\bob\\foo\n",
         )
         .unwrap();
+        let updates_dir = data_dir.join("updates");
+        let fw_cache_dir = data_dir.join("firmware-cache");
+        fs::create_dir_all(&updates_dir).unwrap();
+        fs::create_dir_all(&fw_cache_dir).unwrap();
+        fs::write(
+            updates_dir.join("pending-update.json"),
+            r#"{"version":"0.1.71"}"#,
+        )
+        .unwrap();
+        let fw_cache_log = fw_cache_dir.join("firmware-cache.jsonl");
+        fs::write(&fw_cache_log, "{\"event\":\"cache_hit\"}\n").unwrap();
         save_log_config_to(&data_dir.join("log-config.json"), LogConfig::default()).unwrap();
         write_crash_marker_to(
             &crash_marker_path_in(&data_dir),
@@ -1781,10 +1812,17 @@ mod tests {
         assert!(export_diagnostic_bundle_to(&data_dir, &cache_dir, &bad_out, "0.1.70").is_err());
 
         let out_zip = dir.join("diagnostics.zip");
-        let res = export_diagnostic_bundle_to(&data_dir, &cache_dir, &out_zip, "0.1.70").unwrap();
+        let res = export_diagnostic_bundle_with_cache_log(
+            &data_dir,
+            &cache_dir,
+            &fw_cache_log,
+            &out_zip,
+            "0.1.70",
+        )
+        .unwrap();
         assert!(res.has_crash_marker);
         assert!(res.size_bytes > 0);
-        assert_eq!(res.included_files, 10);
+        assert_eq!(res.included_files, 12);
 
         let mut archive = zip::ZipArchive::new(fs::File::open(&out_zip).unwrap()).unwrap();
         let mut names = Vec::new();
@@ -1795,6 +1833,8 @@ mod tests {
         assert!(names.contains(&"app.log".to_owned()));
         assert!(names.contains(&"app.log.1".to_owned()));
         assert!(names.contains(&"log-config.json".to_owned()));
+        assert!(names.contains(&"pending-update.json".to_owned()));
+        assert!(names.contains(&"firmware-cache.jsonl".to_owned()));
         assert!(names.contains(&"crash-marker.json".to_owned()));
         assert!(!names.iter().any(|n| n.ends_with("flash-20261219-99.log")));
         assert_eq!(

@@ -168,7 +168,7 @@ jobs:
       - name: Desktop startup smoke test
         run: node scripts/smoke-test-runner.mjs --bin "src-tauri/target/debug/spm-selftest${{ matrix.extension }}" --cli "src-tauri/target/debug/spm-selftest-cli${{ matrix.extension }}" --log-out "smoke-app-${{ matrix.os }}.log"
 
-      - if: failure()
+      - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: smoke-app-log-${{ matrix.os }}

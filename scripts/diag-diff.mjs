@@ -201,9 +201,37 @@ function numericDelta(base, current) {
   return diff > 0 ? `+${diff}` : String(diff);
 }
 
+function validateSnapshot(snap, path) {
+  if (snap.health === null) {
+    throw new Error(`Missing or invalid required field "health" in ${path}`);
+  }
+  if (healthRank(snap.health) === null) {
+    throw new Error(
+      `Unknown "health" value "${snap.health}" in ${path} (expected one of: ${Object.keys(HEALTH_RANK).join(", ")})`,
+    );
+  }
+  if (snap.hasCrashMarker === null) {
+    throw new Error(
+      `Missing or invalid required field "hasCrashMarker" in ${path}`,
+    );
+  }
+  if (snap.logErrorCount === null) {
+    throw new Error(
+      `Missing or invalid required field "logErrorCount" in ${path}`,
+    );
+  }
+}
+
 function compareSnapshots(baselineSnap, currentSnap) {
   const base = normalizeSnapshot(baselineSnap.data);
   const curr = normalizeSnapshot(currentSnap.data);
+  validateSnapshot(base, baselineSnap.path);
+  validateSnapshot(curr, currentSnap.path);
+  if (base.schemaVersion !== curr.schemaVersion) {
+    throw new Error(
+      `Snapshot schemaVersion mismatch: baseline=${formatValue(base.schemaVersion)} vs current=${formatValue(curr.schemaVersion)}`,
+    );
+  }
   const regressions = [];
 
   const crashRegressed =
@@ -279,6 +307,14 @@ function compareSnapshots(baselineSnap, currentSnap) {
   const resolvedAnomalies = [...baseAnomalies]
     .filter((item) => !currAnomalies.has(item))
     .sort();
+  if (addedAnomalies.length > 0) {
+    regressions.push({
+      field: "anomalies",
+      baseline: baseAnomalies.size,
+      current: currAnomalies.size,
+      reason: `${addedAnomalies.length} new anomal${addedAnomalies.length === 1 ? "y" : "ies"} added: ${addedAnomalies.join(", ")}`,
+    });
+  }
 
   const rows = [
     {
@@ -459,15 +495,16 @@ function main() {
 
   let baselineSnap;
   let currentSnap;
+  let result;
   try {
     baselineSnap = loadSnapshot(opts.positionals[0]);
     currentSnap = loadSnapshot(opts.positionals[1]);
+    result = compareSnapshots(baselineSnap, currentSnap);
   } catch (err) {
     console.error(err instanceof Error ? err.message : String(err));
     return EXIT_USAGE;
   }
 
-  const result = compareSnapshots(baselineSnap, currentSnap);
   if (opts.json) {
     console.log(JSON.stringify(result, null, 2));
   } else {

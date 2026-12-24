@@ -424,7 +424,7 @@ jobs:
           chmod +x "$appimage"
           node scripts/smoke-test-runner.mjs --bin "$appimage" --cli "src-tauri/staged-cli/spm-selftest-cli" --appimage --log-out "smoke-app-${ARCH_LABEL}.log"
 
-      - if: failure()
+      - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: release-smoke-logs-${{ matrix.arch_label }}
@@ -502,8 +502,24 @@ jobs:
             gh release create dev-latest --prerelease --latest=false --title "Dev Channel (Latest)" --notes "Rolling dev updater manifest pointer."
           fi
           current_dev_ver=""
-          if gh release download dev-latest --pattern 'latest.json' --dir "$manifest_dir/dev-current" >/dev/null 2>&1; then
-            current_dev_ver="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version ?? ""' "$manifest_dir/dev-current/latest.json" 2>/dev/null || true)"
+          dev_view_err="$manifest_dir/dev-view.err"
+          if has_dev_manifest="$(gh release view dev-latest --json assets --jq 'any(.assets[]?; .name == "latest.json")' 2>"$dev_view_err")"; then
+            if [[ "$has_dev_manifest" == "true" ]]; then
+              gh release download dev-latest --pattern 'latest.json' --dir "$manifest_dir/dev-current" --clobber
+              current_dev_ver="$(node -e '
+                const data = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+                if (typeof data.version !== "string" || !data.version.trim()) {
+                  console.error("Invalid dev-latest latest.json: missing version string");
+                  process.exit(1);
+                }
+                console.log(data.version.trim());
+              ' "$manifest_dir/dev-current/latest.json")"
+            fi
+          elif grep -qi "release not found" "$dev_view_err"; then
+            current_dev_ver=""
+          else
+            cat "$dev_view_err" >&2
+            exit 1
           fi
           new_ver="${RELEASE_TAG#v}"
           should_update_dev="$(node -e '

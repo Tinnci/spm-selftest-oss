@@ -13,6 +13,7 @@ use crate::self_test;
 const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 const DEFAULT_MIN_FREE_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 static INDEX_WRITE: Mutex<()> = Mutex::new(());
+static CACHE_LOG_LOCK: Mutex<()> = Mutex::new(());
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Default)]
@@ -269,7 +270,13 @@ pub fn log_file_path(root: &Path) -> PathBuf {
 }
 
 pub fn append_log(root: &Path, event: CacheLogEvent) {
-    if fs::create_dir_all(root).is_err() {
+    let _guard = CACHE_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(err) = fs::create_dir_all(root) {
+        crate::app_log::log_event(
+            "WARN",
+            "firmware-cache",
+            &format!("append_log create_dir_all failed: {err}"),
+        );
         return;
     }
     let path = log_file_path(root);
@@ -277,14 +284,51 @@ pub fn append_log(root: &Path, event: CacheLogEvent) {
         && meta.len() >= MAX_LOG_BYTES
     {
         let prev = root.join("firmware-cache.prev.jsonl");
-        let _ = fs::remove_file(&prev);
-        let _ = fs::rename(&path, &prev);
+        if let Err(err) = fs::remove_file(&prev)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            crate::app_log::log_event(
+                "WARN",
+                "firmware-cache",
+                &format!("append_log remove previous log failed: {err}"),
+            );
+        }
+        if let Err(err) = fs::rename(&path, &prev) {
+            crate::app_log::log_event(
+                "WARN",
+                "firmware-cache",
+                &format!("append_log rotate rename failed: {err}"),
+            );
+        }
     }
-    let Ok(line) = serde_json::to_string(&event) else {
-        return;
+    let line = match serde_json::to_string(&event) {
+        Ok(line) => line,
+        Err(err) => {
+            crate::app_log::log_event(
+                "WARN",
+                "firmware-cache",
+                &format!("append_log serialize failed: {err}"),
+            );
+            return;
+        }
     };
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(file, "{line}");
+    match OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(mut file) => {
+            if let Err(err) = writeln!(file, "{line}") {
+                crate::app_log::log_event(
+                    "WARN",
+                    "firmware-cache",
+                    &format!("append_log write failed: {err}"),
+                );
+            }
+        }
+        Err(err) => {
+            crate::app_log::log_event(
+                "WARN",
+                "firmware-cache",
+                &format!("append_log open failed: {err}"),
+            );
+        }
     }
 }
 

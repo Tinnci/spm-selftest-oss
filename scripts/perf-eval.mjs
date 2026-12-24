@@ -218,6 +218,7 @@ function parseArgs(argv) {
     baseline: DEFAULT_BASELINE,
     out: DEFAULT_OUT,
     writeBaseline: false,
+    requireBaseline: false,
     skipUi: false,
     uiMode: "profiling",
     uiDist: "",
@@ -250,6 +251,8 @@ function parseArgs(argv) {
       opts.out = argv[++i] ?? DEFAULT_OUT;
     } else if (arg === "--write-baseline") {
       opts.writeBaseline = true;
+    } else if (arg === "--require-baseline") {
+      opts.requireBaseline = true;
     } else if (arg === "--skip-ui") {
       opts.skipUi = true;
     } else if (arg === "--ui-mode") {
@@ -324,17 +327,7 @@ function detectRssMethod() {
   if (!py.error && py.status === 0) {
     return "python3_wait4";
   }
-  return "proc_self_status_fallback";
-}
-
-function readSelfVmHwmKb() {
-  try {
-    const text = readFileSync("/proc/self/status", "utf8");
-    const match = text.match(/^VmHWM:\s+(\d+)\s+kB$/m);
-    return match ? Number(match[1]) : 0;
-  } catch {
-    return 0;
-  }
+  return "unavailable";
 }
 
 async function runMeasuredProcess(cmd, args, env, rssMethod, captureStdout) {
@@ -396,7 +389,7 @@ async function runMeasuredProcess(cmd, args, env, rssMethod, captureStdout) {
   return {
     exitCode: res.status ?? 1,
     wallMs: res.wallMs,
-    peakRssKb: readSelfVmHwmKb(),
+    peakRssKb: null,
     stdoutBytes: res.stdoutBytes,
     stderr: res.stderr,
     stdout: captureStdout ? res.stdout : "",
@@ -729,6 +722,7 @@ function summarizeSeries(values) {
 
 function parsePerfEvents(stderr) {
   let count = 0;
+  let malformedCount = 0;
   let durationMs = 0;
   let hasDuration = false;
   const events = [];
@@ -736,7 +730,10 @@ function parsePerfEvents(stderr) {
     if (!line.startsWith("[SPM_PERF] ")) continue;
     count += 1;
     const raw = line.slice("[SPM_PERF] ".length).trim();
-    if (!raw) continue;
+    if (!raw) {
+      malformedCount += 1;
+      continue;
+    }
     try {
       const payload = JSON.parse(raw);
       events.push(payload);
@@ -749,11 +746,13 @@ function parsePerfEvents(stderr) {
         hasDuration = true;
       }
     } catch {
+      malformedCount += 1;
       continue;
     }
   }
   return {
     count,
+    malformedCount,
     durationMs: hasDuration ? durationMs : null,
     events,
   };
@@ -847,6 +846,7 @@ async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
     const startupOverheadSamples = [];
     let stdoutBytes = 0;
     let backendPerfEvents = 0;
+    let malformedPerfEvents = 0;
     for (let r = 0; r < opts.runs; r += 1) {
       const res = await runMeasuredProcess(
         cliPath,
@@ -861,10 +861,13 @@ async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
         );
       }
       wallSamples.push(res.wallMs);
-      rssSamples.push(res.peakRssKb);
+      if (typeof res.peakRssKb === "number" && Number.isFinite(res.peakRssKb)) {
+        rssSamples.push(res.peakRssKb);
+      }
       stdoutBytes = res.stdoutBytes;
       const perf = parsePerfEvents(res.stderr);
       backendPerfEvents += perf.count;
+      malformedPerfEvents += perf.malformedCount;
       if (perf.durationMs !== null) {
         backendDurationSamples.push(perf.durationMs);
         startupOverheadSamples.push(Math.max(0, res.wallMs - perf.durationMs));
@@ -872,7 +875,7 @@ async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
     }
 
     const wallStats = summarizeSeries(wallSamples);
-    const rssStats = summarizeSeries(rssSamples);
+    const rssStats = rssSamples.length > 0 ? summarizeSeries(rssSamples) : null;
     const backendDurationMs =
       backendDurationSamples.length > 0
         ? summarizeSeries(backendDurationSamples)
@@ -892,13 +895,16 @@ async function benchmarkCliTier(cliPath, tier, opts, rssMethod, sandboxRoot) {
       backendDurationMs,
       cliStartupOverheadMs,
       peakRssKb: rssStats,
-      peakRssMb: {
-        p50: Math.round((rssStats.p50 / 1024) * 100) / 100,
-        p95: Math.round((rssStats.p95 / 1024) * 100) / 100,
-        max: Math.round((rssStats.max / 1024) * 100) / 100,
-      },
+      peakRssMb: rssStats
+        ? {
+            p50: Math.round((rssStats.p50 / 1024) * 100) / 100,
+            p95: Math.round((rssStats.p95 / 1024) * 100) / 100,
+            max: Math.round((rssStats.max / 1024) * 100) / 100,
+          }
+        : null,
       stdoutBytes,
       backendPerfEvents,
+      malformedPerfEvents,
     };
   }
   return {
@@ -1058,11 +1064,13 @@ function compareWithBaseline(report, baselinePath, thresholdPct) {
         stats.wallMs.p95,
         baseCmd?.wallMs?.p95,
       );
-      check(
-        `cli.${tier}.${cmd}.peakRssKb.p95`,
-        stats.peakRssKb.p95,
-        baseCmd?.peakRssKb?.p95,
-      );
+      if (stats.peakRssKb) {
+        check(
+          `cli.${tier}.${cmd}.peakRssKb.p95`,
+          stats.peakRssKb.p95,
+          baseCmd?.peakRssKb?.p95,
+        );
+      }
     }
   }
 
@@ -1102,11 +1110,13 @@ function buildBaselinePayload(report) {
           p95: stats.wallMs.p95,
           p99: stats.wallMs.p99,
         },
-        peakRssKb: {
-          p50: stats.peakRssKb.p50,
-          p95: stats.peakRssKb.p95,
-          max: stats.peakRssKb.max,
-        },
+        peakRssKb: stats.peakRssKb
+          ? {
+              p50: stats.peakRssKb.p50,
+              p95: stats.peakRssKb.p95,
+              max: stats.peakRssKb.max,
+            }
+          : null,
         peakRssMb: stats.peakRssMb,
       };
     }
@@ -1267,9 +1277,15 @@ async function main() {
         const backendSuffix = stats.backendDurationMs
           ? ` backendP50=${stats.backendDurationMs.p50}ms startupP50=${stats.cliStartupOverheadMs.p50}ms`
           : "";
+        const rssLabel = stats.peakRssMb ? `${stats.peakRssMb.p95}MB` : "n/a";
         console.log(
-          `  ${cmd.padEnd(12)} p50=${stats.wallMs.p50}ms p95=${stats.wallMs.p95}ms p99=${stats.wallMs.p99}ms rssP95=${stats.peakRssMb.p95}MB${backendSuffix}`,
+          `  ${cmd.padEnd(12)} p50=${stats.wallMs.p50}ms p95=${stats.wallMs.p95}ms p99=${stats.wallMs.p99}ms rssP95=${rssLabel}${backendSuffix}`,
         );
+        if (stats.malformedPerfEvents > 0) {
+          console.error(
+            `WARN CLI ${tier}/${cmd}: ${stats.malformedPerfEvents} malformed [SPM_PERF] line(s)`,
+          );
+        }
       }
     }
     for (const [tier, uiData] of Object.entries(report.ui)) {
@@ -1290,7 +1306,12 @@ async function main() {
       );
     }
 
-    if (report.comparison.status === "fail") {
+    if (opts.requireBaseline && report.comparison.status === "no_baseline") {
+      console.error(
+        `Baseline file required but missing: ${report.comparison.baselinePath}`,
+      );
+      process.exitCode = 1;
+    } else if (report.comparison.status === "fail") {
       process.exitCode = 1;
     }
   } finally {

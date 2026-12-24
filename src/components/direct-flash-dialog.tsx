@@ -8,7 +8,12 @@ import {
   rememberOrigins,
   pathRisk,
 } from "@/selftest/firmware-path";
-import { appendAppLog, revealPath, readClipboardText } from "@/api/shell";
+import {
+  appendAppLog,
+  readClipboardText,
+  reportUiError,
+  revealPath,
+} from "@/api/shell";
 import { desktop, formatErrorMessage } from "@/api/transport";
 import {
   cancelFirmwareDownload,
@@ -609,7 +614,9 @@ export function DirectFlashDialog({
     setCancellingDownload(true);
     try {
       await cancelFirmwareDownload();
-    } catch {}
+    } catch (error) {
+      void reportUiError("flash", error);
+    }
   }
 
   useEffect(() => {
@@ -672,7 +679,9 @@ export function DirectFlashDialog({
       if (!text) return;
       setPath(text);
       await inspect(text);
-    } catch {}
+    } catch (error) {
+      void reportUiError("flash", error);
+    }
   }
 
   async function handleBrowse(kind: "file" | "folder" | "da" | "auth") {

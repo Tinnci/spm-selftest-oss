@@ -1046,3 +1046,68 @@ test("smoke-test-runner matches app.log error format across all scopes and valid
     assert.match(res.stderr, /Invalid --timeout-ms/);
   }
 });
+
+test("diag-diff validates required fields, detects regressions, and flags added anomalies", (t) => {
+  const dir = tempDir(t);
+  const writeSnap = (name, data) => {
+    const file = join(dir, name);
+    writeFileSync(file, JSON.stringify(data));
+    return file;
+  };
+  const base = writeSnap("base.json", {
+    schemaVersion: 1,
+    health: "ok",
+    hasCrashMarker: false,
+    logErrorCount: 0,
+    anomalies: ["existing"],
+  });
+  const okCurr = writeSnap("ok.json", {
+    schemaVersion: 1,
+    health: "ok",
+    hasCrashMarker: false,
+    logErrorCount: 0,
+    anomalies: ["existing"],
+  });
+  const regCurr = writeSnap("reg.json", {
+    schemaVersion: 1,
+    health: "degraded",
+    hasCrashMarker: false,
+    logErrorCount: 2,
+    anomalies: ["existing"],
+  });
+  const anomalyCurr = writeSnap("anomaly.json", {
+    schemaVersion: 1,
+    health: "ok",
+    hasCrashMarker: false,
+    logErrorCount: 0,
+    anomalies: ["existing", "new-leak"],
+  });
+  const emptyCurr = writeSnap("empty.json", {});
+
+  const okRes = run(dir, "diag-diff.mjs", base, okCurr, "--fail-on-regression");
+  assert.equal(okRes.status, 0, okRes.stderr);
+
+  const regRes = run(
+    dir,
+    "diag-diff.mjs",
+    base,
+    regCurr,
+    "--fail-on-regression",
+  );
+  assert.equal(regRes.status, 1);
+  assert.match(regRes.stderr, /REGRESSION/);
+
+  const anomalyRes = run(
+    dir,
+    "diag-diff.mjs",
+    base,
+    anomalyCurr,
+    "--fail-on-regression",
+  );
+  assert.equal(anomalyRes.status, 1);
+  assert.match(anomalyRes.stderr, /REGRESSION anomalies:/);
+
+  const emptyRes = run(dir, "diag-diff.mjs", base, emptyCurr);
+  assert.equal(emptyRes.status, 2);
+  assert.match(emptyRes.stderr, /Missing or invalid required field/);
+});
