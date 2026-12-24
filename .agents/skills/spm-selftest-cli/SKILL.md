@@ -41,7 +41,9 @@ npm run cli:build
 
 ```bash
 spm-selftest-cli doctor --json
+spm-selftest-cli diagnostics --json
 spm-selftest-cli capabilities --json
+spm-selftest-cli common-checks --record "<ID>" --json
 ```
 
 ### Offline release preflight

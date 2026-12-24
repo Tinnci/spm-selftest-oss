@@ -1483,8 +1483,6 @@ async fn fetch_rules_via_client(
     Ok(bytes)
 }
 
-/// Download, verify (SHA-256 + schema), and atomically cache `gms-common-checks.json`
-/// from the rolling `rules-latest` GitHub Release (trying direct HTTPS first, then mirrors).
 #[allow(dead_code)]
 pub async fn refresh_common_checks(cache_path: &Path) -> Result<usize, String> {
     let direct = http_client(Client::builder())
