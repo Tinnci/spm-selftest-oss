@@ -489,6 +489,7 @@ Class Name:                 Ports
             append_history_to(
                 &history_path,
                 FlashHistoryEntry {
+                    schema_version: 1,
                     id: format!("id-{idx}"),
                     timestamp: "2026-11-30T00:00:00Z".into(),
                     input_path: format!("D:\\fw\\{idx}.pac"),

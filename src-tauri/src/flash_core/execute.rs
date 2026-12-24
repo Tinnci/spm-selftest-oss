@@ -1249,6 +1249,8 @@ fn execute_target_with_payload(
     );
 
     Ok(DirectFlashResult {
+        schema_version: 1,
+        attempt_id: Some(attempt_id),
         engine,
         verified,
         process_exit_code,

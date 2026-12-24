@@ -573,6 +573,7 @@ pub fn prepare_local_payload(
                 );
             }
             cache::log_event(CacheLogEvent {
+                schema_version: 1,
                 timestamp: cache::now_iso(),
                 event: "cache_miss".into(),
                 key: Some(key.clone()),

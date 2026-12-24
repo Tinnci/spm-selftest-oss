@@ -628,6 +628,7 @@ pub async fn download_firmware(
             };
             let stat_ms = stat_started.elapsed().as_millis() as u64;
             cache::log_event(CacheLogEvent {
+                schema_version: 1,
                 timestamp: cache::now_iso(),
                 event: "stat_ok".into(),
                 key: None,
@@ -662,6 +663,7 @@ pub async fn download_firmware(
                 }));
             }
             cache::log_event(CacheLogEvent {
+                schema_version: 1,
                 timestamp: cache::now_iso(),
                 event: "cache_miss".into(),
                 key: Some(key.clone()),
@@ -678,6 +680,7 @@ pub async fn download_firmware(
                 Ok(result) => result,
                 Err(err) if err == DOWNLOAD_CANCELLED => {
                     cache::log_event(CacheLogEvent {
+                        schema_version: 1,
                         timestamp: cache::now_iso(),
                         event: "download_cancelled".into(),
                         key: Some(key.clone()),
@@ -701,6 +704,7 @@ pub async fn download_firmware(
                 }
                 Err(err) => {
                     cache::log_event(CacheLogEvent {
+                        schema_version: 1,
                         timestamp: cache::now_iso(),
                         event: "download_failed".into(),
                         key: Some(key.clone()),
@@ -719,6 +723,7 @@ pub async fn download_firmware(
             let dl_ms = dl_started.elapsed().as_millis() as u64;
             if let Err(err) = verify_landed_payload(&target, result.bytes) {
                 cache::log_event(CacheLogEvent {
+                    schema_version: 1,
                     timestamp: cache::now_iso(),
                     event: "dlp_detected".into(),
                     key: Some(key.clone()),

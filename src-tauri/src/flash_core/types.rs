@@ -200,9 +200,15 @@ pub struct DirectFlashBatchResult {
     pub outcomes: Vec<BatchTargetOutcome>,
 }
 
+fn default_schema_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlashHistoryEntry {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub id: String,
     pub timestamp: String,
     pub input_path: String,
@@ -264,6 +270,10 @@ pub enum AdbReconnectStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectFlashResult {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
     pub engine: FlashEngine,
     pub verified: bool,
     pub process_exit_code: i32,

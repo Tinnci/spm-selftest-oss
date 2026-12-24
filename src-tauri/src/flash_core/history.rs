@@ -127,7 +127,11 @@ pub fn build_history_entry(
     let fallback_id = format!("{}-{}", now.timestamp_millis(), std::process::id());
     match outcome {
         Ok(res) => {
-            let id = attempt_id_from_log_path(res.log_path.as_deref()).unwrap_or(fallback_id);
+            let id = res
+                .attempt_id
+                .clone()
+                .or_else(|| attempt_id_from_log_path(res.log_path.as_deref()))
+                .unwrap_or(fallback_id);
             let outcome_kind = match res.adb_reconnect {
                 AdbReconnectStatus::Connected => "written_verified",
                 AdbReconnectStatus::Unauthorized => "written_unauthorized",
@@ -136,6 +140,7 @@ pub fn build_history_entry(
                 | AdbReconnectStatus::Skipped => "written_unverified",
             };
             FlashHistoryEntry {
+                schema_version: 1,
                 id,
                 timestamp: now.to_rfc3339(),
                 input_path: input_path.to_owned(),
@@ -156,6 +161,7 @@ pub fn build_history_entry(
             let log_path = extract_log_path_from_error(err);
             let id = attempt_id_from_log_path(log_path.as_deref()).unwrap_or(fallback_id);
             FlashHistoryEntry {
+                schema_version: 1,
                 id,
                 timestamp: now.to_rfc3339(),
                 input_path: input_path.to_owned(),
@@ -324,6 +330,8 @@ mod tests {
     #[test]
     fn builds_history_entries_with_outcome_and_log_path() {
         let passed = DirectFlashResult {
+            schema_version: 1,
+            attempt_id: Some("pass".into()),
             engine: FlashEngine::MtkV5,
             verified: true,
             process_exit_code: 0,

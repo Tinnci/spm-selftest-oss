@@ -180,9 +180,15 @@ pub struct CacheEntry {
     pub hits: u64,
 }
 
+fn default_cache_schema_version() -> u32 {
+    1
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheLogEvent {
+    #[serde(default = "default_cache_schema_version")]
+    pub schema_version: u32,
     pub timestamp: String,
     pub event: String,
     pub key: Option<String>,
@@ -483,6 +489,7 @@ fn migrate_into(old: &Path, new: &Path, mut entries: Vec<CacheEntry>) -> Result<
         append_log(
             new,
             CacheLogEvent {
+                schema_version: 1,
                 timestamp: now_iso(),
                 event: "cache_commit".into(),
                 key: Some(entry.key.clone()),
@@ -663,6 +670,7 @@ pub fn sweep_stale_entries_in(root: &Path) -> usize {
         append_log(
             root,
             CacheLogEvent {
+                schema_version: 1,
                 timestamp: now_iso(),
                 event: "sweep".into(),
                 key: None,
@@ -749,6 +757,7 @@ pub fn evict_to_budget_in(
         append_log(
             root,
             CacheLogEvent {
+                schema_version: 1,
                 timestamp: now_iso(),
                 event: "evict".into(),
                 key: Some(removed.key),
@@ -781,6 +790,7 @@ pub fn lookup_entry_in(root: &Path, key: &str) -> Option<CacheEntry> {
     append_log(
         root,
         CacheLogEvent {
+            schema_version: 1,
             timestamp: now_iso(),
             event: "cache_hit".into(),
             key: Some(hit.key.clone()),
@@ -890,6 +900,7 @@ pub fn commit_entry_in(
             append_log(
                 root,
                 CacheLogEvent {
+                    schema_version: 1,
                     timestamp: now_iso(),
                     event: "cache_commit_failed".into(),
                     key: Some(entry.key.clone()),
@@ -919,6 +930,7 @@ pub fn commit_entry_in(
         append_log(
             root,
             CacheLogEvent {
+                schema_version: 1,
                 timestamp: now_iso(),
                 event: "cache_commit_failed".into(),
                 key: Some(entry.key.clone()),
@@ -975,6 +987,7 @@ pub fn commit_entry_in(
     append_log(
         root,
         CacheLogEvent {
+            schema_version: 1,
             timestamp: now_iso(),
             event: "cache_commit".into(),
             key: Some(entry.key.clone()),
@@ -1224,6 +1237,7 @@ pub fn delete_entry_in(root: &Path, key: &str) -> Result<(), String> {
     append_log(
         root,
         CacheLogEvent {
+            schema_version: 1,
             timestamp: now_iso(),
             event: "delete".into(),
             key: Some(key.to_owned()),
@@ -1261,6 +1275,7 @@ pub fn clear_cache_in(root: &Path, include_pinned: bool) -> Result<usize, String
     append_log(
         root,
         CacheLogEvent {
+            schema_version: 1,
             timestamp: now_iso(),
             event: "clear".into(),
             key: None,

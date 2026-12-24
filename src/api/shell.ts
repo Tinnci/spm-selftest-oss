@@ -7,6 +7,7 @@ import {
   desktop,
   desktopOnly,
   formatErrorMessage,
+  formatErrorWithStack,
   truncateLogText,
 } from "./transport";
 
@@ -80,6 +81,18 @@ export function appendAppLog(
         }
       }
     });
+}
+
+export function reportUiError(
+  scope: string,
+  error: unknown,
+  context?: { errorCode?: string; correlationId?: string },
+): Promise<void> {
+  const parts: string[] = [];
+  if (context?.errorCode) parts.push(`code=${context.errorCode}`);
+  if (context?.correlationId) parts.push(`cid=${context.correlationId}`);
+  parts.push(formatErrorWithStack(error, 3));
+  return appendAppLog("ERROR", scope, parts.join(" "));
 }
 
 export function markSmokeReady(): Promise<void> {

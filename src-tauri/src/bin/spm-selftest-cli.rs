@@ -39,6 +39,10 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    Diagnostics {
+        #[arg(long)]
+        json: bool,
+    },
     Capabilities {
         #[arg(long)]
         json: bool,
@@ -406,6 +410,7 @@ fn emit_cli_perf(op: &str, started: std::time::Instant, error_code: Option<&str>
 fn command_perf_op(command: &Commands) -> &'static str {
     match command {
         Commands::Doctor { .. } => "doctor",
+        Commands::Diagnostics { .. } => "diagnostics",
         Commands::Capabilities { .. } => "capabilities",
         Commands::Capture { .. } => "capture",
         Commands::List { .. } => "self_test_list",
@@ -489,6 +494,61 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                     }
                 }
                 exit_with(code)
+            }
+        }
+        Commands::Diagnostics { json } => {
+            let cache_root = data_dir()
+                .map(|d| d.join("cache"))
+                .unwrap_or_else(|_| std::env::temp_dir().join("spm-selftest-cache"));
+            let overview = match spm_selftest::app_log::log_overview(&cache_root) {
+                Ok(v) => v,
+                Err(msg) => {
+                    return fail(
+                        SelfTestError::with_message("diagnostics", msg),
+                        EXIT_CAPTURE,
+                    );
+                }
+            };
+            let crash_marker = spm_selftest::app_log::read_crash_marker();
+            if json {
+                let payload = serde_json::json!({
+                    "schemaVersion": overview.schema_version,
+                    "health": overview.health,
+                    "anomalies": overview.anomalies,
+                    "hasCrashMarker": overview.has_crash_marker,
+                    "logErrorCount": overview.log_error_count,
+                    "rotationErrorCount": overview.rotation_error_count,
+                    "levelCounts": overview.level_counts,
+                    "appLogPath": overview.app_log_path,
+                    "crashMarker": crash_marker,
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                println!("health: {}", overview.health);
+                println!("hasCrashMarker: {}", overview.has_crash_marker);
+                println!("logErrorCount: {}", overview.log_error_count);
+                println!("rotationErrorCount: {}", overview.rotation_error_count);
+                if let Some(counts) = &overview.level_counts {
+                    println!(
+                        "levels: ERROR={} WARN={} INFO={} DEBUG={}",
+                        counts.error, counts.warn, counts.info, counts.debug
+                    );
+                }
+                if !overview.anomalies.is_empty() {
+                    println!("anomalies:");
+                    for a in &overview.anomalies {
+                        println!("  - {a}");
+                    }
+                }
+                println!("appLog: {}", overview.app_log_path);
+            }
+            if overview.health == "broken" {
+                exit_with(EXIT_CAPTURE)
+            } else {
+                exit_with(EXIT_OK)
             }
         }
         Commands::Capabilities { json } => {
