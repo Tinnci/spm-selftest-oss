@@ -36,6 +36,7 @@ jobs:
   promote-stable:
     name: Promote Dev Ref to Stable Main
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout main (full history)
         uses: actions/checkout@v7
@@ -187,6 +188,7 @@ jobs:
           SYNC_BRANCH="chore/sync-main-to-dev-${MAIN_SHA:0:7}"
           git checkout -b "$SYNC_BRANCH" origin/dev
           git push -f origin "$SYNC_BRANCH"
+          echo "::warning::Automatic sync from main to dev had non-version conflicts in:$NON_VERSION. Creating sync PR from $SYNC_BRANCH to dev."
           gh pr create --base dev --head "$SYNC_BRANCH" \
             --title "chore: sync promoted stable (${MAIN_SHA:0:7}) into dev" \
             --body "Automatic merge from \`main\` had non-version conflicts in:$NON_VERSION. Please resolve and merge into \`dev\`."

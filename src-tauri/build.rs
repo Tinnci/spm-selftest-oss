@@ -1,6 +1,33 @@
+fn watch_git_refs() {
+    let git_dir = std::path::Path::new("../.git");
+    if git_dir.is_dir() {
+        for name in ["HEAD", "packed-refs"] {
+            let candidate = git_dir.join(name);
+            if candidate.is_file() {
+                println!("cargo:rerun-if-changed={}", candidate.display());
+            }
+        }
+    } else if git_dir.is_file() {
+        println!("cargo:rerun-if-changed={}", git_dir.display());
+        if let Ok(content) = std::fs::read_to_string(git_dir) {
+            if let Some(raw) = content
+                .lines()
+                .find_map(|line| line.strip_prefix("gitdir:"))
+            {
+                let target = std::path::Path::new(raw.trim());
+                for name in ["HEAD", "packed-refs"] {
+                    let candidate = target.join(name);
+                    if candidate.is_file() {
+                        println!("cargo:rerun-if-changed={}", candidate.display());
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn emit_git_version() {
-    println!("cargo:rerun-if-changed=../.git/HEAD");
-    println!("cargo:rerun-if-changed=../.git/packed-refs");
+    watch_git_refs();
     println!("cargo:rerun-if-env-changed=SELFTEST_GIT_SHA");
     println!("cargo:rerun-if-env-changed=SELFTEST_GIT_REV");
     let run_git = |args: &[&str]| -> Option<String> {
@@ -50,21 +77,38 @@ fn emit_embedded_python() {
     println!("cargo:rerun-if-env-changed=SPM_EMBEDDED_PYTHON_ZIP");
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR");
     let dest = std::path::Path::new(&out_dir).join("embedded_python.rs");
-    let zip_path = std::env::var("SPM_EMBEDDED_PYTHON_ZIP")
+    let raw_zip = std::env::var("SPM_EMBEDDED_PYTHON_ZIP")
         .ok()
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_file());
-    let contents = if let Some(path) = zip_path {
-        let resolved = path.canonicalize().unwrap_or(path);
-        println!("cargo:rerun-if-changed={}", resolved.display());
-        format!(
-            "pub const EMBEDDED_PYTHON_ZIP: Option<&[u8]> = Some(include_bytes!({:?}));\npub const EMBEDDED_PYTHON_VERSION: &str = \"3.13.17\";\n",
-            resolved.to_string_lossy()
-        )
-    } else {
-        "pub const EMBEDDED_PYTHON_ZIP: Option<&[u8]> = None;\npub const EMBEDDED_PYTHON_VERSION: &str = \"3.13.17\";\n".to_owned()
+        .filter(|value| !value.is_empty());
+    let contents = match raw_zip.map(std::path::PathBuf::from) {
+        Some(path) if path.is_file() => {
+            let resolved = match path.canonicalize() {
+                Ok(canonical) => canonical,
+                Err(err) => {
+                    println!(
+                        "cargo:warning=Failed to canonicalize SPM_EMBEDDED_PYTHON_ZIP ({}): {err}",
+                        path.display()
+                    );
+                    path
+                }
+            };
+            println!("cargo:rerun-if-changed={}", resolved.display());
+            format!(
+                "pub const EMBEDDED_PYTHON_ZIP: Option<&[u8]> = Some(include_bytes!({:?}));\npub const EMBEDDED_PYTHON_VERSION: &str = \"3.13.17\";\n",
+                resolved.to_string_lossy()
+            )
+        }
+        Some(path) => {
+            println!(
+                "cargo:warning=SPM_EMBEDDED_PYTHON_ZIP points to missing/non-file path: {}",
+                path.display()
+            );
+            "pub const EMBEDDED_PYTHON_ZIP: Option<&[u8]> = None;\npub const EMBEDDED_PYTHON_VERSION: &str = \"3.13.17\";\n".to_owned()
+        }
+        None => {
+            "pub const EMBEDDED_PYTHON_ZIP: Option<&[u8]> = None;\npub const EMBEDDED_PYTHON_VERSION: &str = \"3.13.17\";\n".to_owned()
+        }
     };
     std::fs::write(dest, contents).expect("write embedded_python.rs");
 }

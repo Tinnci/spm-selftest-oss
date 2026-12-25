@@ -12,6 +12,10 @@ on:
         required: true
         type: string
 
+concurrency:
+  group: rollback-stable
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -19,6 +23,7 @@ jobs:
   rollback:
     name: Demote bad release and restore Latest pointer
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Validate releases and switch Latest pointer
         env:

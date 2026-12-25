@@ -16,6 +16,9 @@ export function stripReleaseFooter(text) {
 export function truncateNotes(text, maxChars = MAX_NOTES_CHARS) {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
+  process.stderr.write(
+    `Warning: release notes truncated from ${clean.length} to ${maxChars} characters.\n`,
+  );
   return `${clean.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
@@ -44,7 +47,11 @@ function readGitCommits(targetTag, previousTag) {
         const [subject, hash = ""] = line.split("\t");
         return { subject: subject.trim(), hash: hash.trim() };
       });
-  } catch {
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(
+      `Warning: failed to read git commits for ${range}: ${message}\n`,
+    );
     return [];
   }
 }
@@ -105,13 +112,23 @@ if (
   import.meta.url === `file://${process.argv[1]}` ||
   process.argv[1]?.endsWith("generate-release-notes.mjs")
 ) {
-  if (tag) {
-    const githubNotes =
-      githubNotesFile && existsSync(githubNotesFile)
-        ? readFileSync(githubNotesFile, "utf8")
-        : "";
-    process.stdout.write(
-      `${buildReleaseNotes({ targetTag: tag, previousTag: prevTag, githubNotes })}\n`,
+  if (!tag) {
+    process.stderr.write(
+      "Usage: generate-release-notes.mjs <tag> [prevTag] [githubNotesFile]\n",
     );
+    process.exit(1);
   }
+  let githubNotes = "";
+  if (githubNotesFile) {
+    if (existsSync(githubNotesFile)) {
+      githubNotes = readFileSync(githubNotesFile, "utf8");
+    } else {
+      process.stderr.write(
+        `Warning: GitHub notes file not found: ${githubNotesFile}\n`,
+      );
+    }
+  }
+  process.stdout.write(
+    `${buildReleaseNotes({ targetTag: tag, previousTag: prevTag, githubNotes })}\n`,
+  );
 }

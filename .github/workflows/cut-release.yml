@@ -43,6 +43,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')) ||
       (github.event_name == 'schedule' && vars.ENABLE_NIGHTLY_DEV_RELEASE == 'true')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Determine target branch and bump
         id: target
@@ -200,6 +201,7 @@ jobs:
           SYNC_BRANCH="chore/sync-main-to-dev-${MAIN_SHA:0:7}"
           git checkout -b "$SYNC_BRANCH" origin/dev
           git push -f origin "$SYNC_BRANCH"
+          echo "::warning::Automatic sync from main to dev had non-version conflicts in:$NON_VERSION. Creating sync PR from $SYNC_BRANCH to dev."
           gh pr create --base dev --head "$SYNC_BRANCH" \
             --title "chore: sync main hotfix (${MAIN_SHA:0:7}) into dev" \
             --body "Automatic merge from \`main\` had non-version conflicts in:$NON_VERSION. Please resolve and merge into \`dev\`."

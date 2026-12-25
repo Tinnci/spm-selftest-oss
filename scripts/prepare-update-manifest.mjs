@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import {
   stripReleaseFooter,
@@ -8,6 +9,19 @@ import {
 
 const [manifestPath, assetsPath, repository, tag, ...rest] =
   process.argv.slice(2);
+
+if (!manifestPath || !assetsPath || !repository || !tag) {
+  console.error(
+    "Usage: node scripts/prepare-update-manifest.mjs <manifest-path> <assets-json> <owner/repo> <v-tag> [--notes-file <path>] [--git-sha <sha>] [--git-rev <rev>] [--promoted-from <ver>] [--promoted-from-sha <sha>]",
+  );
+  process.exit(1);
+}
+if (!tag.startsWith("v") || tag.length < 2) {
+  console.error(
+    `Invalid release tag "${tag}": expected a leading "v" (e.g. v0.1.0).`,
+  );
+  process.exit(1);
+}
 
 function parseFlags(args) {
   const flags = {};
@@ -21,15 +35,59 @@ function parseFlags(args) {
   return flags;
 }
 
+function assetMetadata(asset) {
+  const meta = {};
+  if (typeof asset?.size === "number" && asset.size > 0) {
+    meta.size = asset.size;
+  }
+  if (typeof asset?.digest === "string" && asset.digest.trim()) {
+    const digest = asset.digest.trim();
+    const match = digest.match(/^sha256:([0-9a-fA-F]{64})$/);
+    meta.sha256 = match ? match[1].toLowerCase() : digest;
+  }
+  return meta;
+}
+
+function verifySha256File(dir, sha256Name, binaryName) {
+  const sha256Path = join(dir, sha256Name);
+  if (!existsSync(sha256Path)) return null;
+  const raw = readFileSync(sha256Path, "utf8").trim();
+  const match = raw.match(/^([0-9a-fA-F]{64})(?:\s+\*?(.+))?$/);
+  if (!match) {
+    throw new Error(`Malformed sha256 checksum file: ${sha256Name}`);
+  }
+  const expectedHash = match[1].toLowerCase();
+  const listedName = match[2]?.trim();
+  if (listedName && listedName !== binaryName) {
+    throw new Error(
+      `Checksum file ${sha256Name} references "${listedName}", expected "${binaryName}"`,
+    );
+  }
+  const binaryPath = join(dir, binaryName);
+  if (existsSync(binaryPath)) {
+    const actualHash = createHash("sha256")
+      .update(readFileSync(binaryPath))
+      .digest("hex");
+    if (actualHash !== expectedHash) {
+      throw new Error(
+        `SHA-256 mismatch for ${binaryName}: expected ${expectedHash}, got ${actualHash}`,
+      );
+    }
+  }
+  return expectedHash;
+}
+
 const flags = parseFlags(rest);
 const assets = JSON.parse(readFileSync(assetsPath, "utf8"));
 const version = tag.slice(1);
+const manifestDir = dirname(manifestPath);
 const baseUrl = `https://github.com/${repository}/releases/download/${tag}/`;
-const available = new Set(
+const assetByName = new Map(
   assets
     .filter(({ state, size }) => state === "uploaded" && size > 0)
-    .map(({ name }) => name),
+    .map((asset) => [asset.name, asset]),
 );
+const available = new Set(assetByName.keys());
 const targets = [
   ["linux-x86_64", "appimage", ["amd64.AppImage"]],
   ["windows-x86_64", "nsis", ["x64-setup.exe"]],
@@ -52,7 +110,7 @@ for (const [platform, bundle, suffixes] of targets) {
     throw new Error(`Missing signed release asset for ${platform}`);
   }
   const signature = readFileSync(
-    join(dirname(manifestPath), signatureName),
+    join(manifestDir, signatureName),
     "utf8",
   ).trim();
   if (!signature) throw new Error(`Empty signature for ${platform}`);
@@ -63,9 +121,13 @@ for (const [platform, bundle, suffixes] of targets) {
       if (!available.has(portable))
         throw new Error(`Missing portable asset ${portable}`);
     }
-    const portableExe = `SPM-SelfTest-${version}-${platform}.exe`;
+    const portableBase = `SPM-SelfTest-${version}-${platform}`;
+    const portableExe = `${portableBase}.exe`;
+    const portableZip = `${portableBase}.zip`;
+    const portableSha256 = `${portableBase}.sha256`;
+    verifySha256File(manifestDir, portableSha256, portableZip);
     const portableSig = readFileSync(
-      join(dirname(manifestPath), `${portableExe}.sig`),
+      join(manifestDir, `${portableExe}.sig`),
       "utf8",
     ).trim();
     if (!portableSig)
@@ -73,10 +135,15 @@ for (const [platform, bundle, suffixes] of targets) {
     platforms[`${platform}-portable`] = {
       url: `${baseUrl}${encodeURIComponent(portableExe)}`,
       signature: portableSig,
+      ...assetMetadata(assetByName.get(portableExe)),
     };
   }
 
-  const entry = { url: `${baseUrl}${encodeURIComponent(name)}`, signature };
+  const entry = {
+    url: `${baseUrl}${encodeURIComponent(name)}`,
+    signature,
+    ...assetMetadata(assetByName.get(name)),
+  };
   platforms[platform] = entry;
   platforms[`${platform}-${bundle}`] = entry;
 }

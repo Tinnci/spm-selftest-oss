@@ -27,6 +27,7 @@ jobs:
     needs: [draft]
     if: github.ref_type == 'tag' || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && inputs.tag != '')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       git_rev: ${{ steps.git-meta.outputs.git_rev }}
@@ -115,6 +116,7 @@ jobs:
     name: Prepare draft release
     if: github.ref_type == 'tag' || ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && inputs.tag != '')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     outputs:
@@ -200,6 +202,7 @@ jobs:
   build:
     name: Signed desktop bundle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     needs: [frontend, draft]
     permissions:
       contents: write
@@ -305,7 +308,7 @@ jobs:
         shell: bash
         env:
           RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
-          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_ENABLED: ${{ matrix.runner_arch == 'X64' && 'true' || '' }}
           RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
           SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
           SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
@@ -326,7 +329,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
-          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_ENABLED: ${{ matrix.runner_arch == 'X64' && 'true' || '' }}
           RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
           SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
           SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
@@ -352,7 +355,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
-          SCCACHE_GHA_ENABLED: "true"
+          SCCACHE_GHA_ENABLED: ${{ matrix.runner_arch == 'X64' && 'true' || '' }}
           SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
           SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
           SPM_FIRMWARE_PYTHON: ${{ vars.SPM_FIRMWARE_PYTHON }}
@@ -424,6 +427,26 @@ jobs:
           chmod +x "$appimage"
           node scripts/smoke-test-runner.mjs --bin "$appimage" --cli "src-tauri/staged-cli/spm-selftest-cli" --appimage --log-out "smoke-app-${ARCH_LABEL}.log"
 
+      - name: Write build summary
+        if: always()
+        shell: bash
+        env:
+          ARCH_LABEL: ${{ matrix.arch_label }}
+          RUNNER_ARCH_VAL: ${{ matrix.runner_arch }}
+        run: |
+          {
+            echo "### Build Summary (${ARCH_LABEL})"
+            echo "- Runner arch: \`${RUNNER_ARCH_VAL}\`"
+            if command -v sccache >/dev/null 2>&1; then
+              echo "- sccache stats:"
+              echo '```text'
+              sccache --show-stats 2>&1 || echo "sccache --show-stats unavailable"
+              echo '```'
+            else
+              echo "- sccache: skipped/not available"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -437,6 +460,7 @@ jobs:
     permissions:
       contents: write
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -498,8 +522,14 @@ jobs:
             gh release edit "$RELEASE_TAG" --draft=false --latest
           fi
 
-          if ! gh release view dev-latest >/dev/null 2>&1; then
-            gh release create dev-latest --prerelease --latest=false --title "Dev Channel (Latest)" --notes "Rolling dev updater manifest pointer."
+          dev_check_err="$manifest_dir/dev-check.err"
+          if ! gh release view dev-latest >/dev/null 2>"$dev_check_err"; then
+            if grep -qi "release not found" "$dev_check_err"; then
+              gh release create dev-latest --prerelease --latest=false --title "Dev Channel (Latest)" --notes "Rolling dev updater manifest pointer."
+            else
+              cat "$dev_check_err" >&2
+              exit 1
+            fi
           fi
           current_dev_ver=""
           dev_view_err="$manifest_dir/dev-view.err"

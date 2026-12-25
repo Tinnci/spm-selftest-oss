@@ -207,6 +207,16 @@ export function parseWhatsNewMarkdown(markdown, options = {}) {
     if (requestedTag) {
       selectedSection =
         sections.find((section) => section.version === requestedTag) ?? null;
+      if (!selectedSection) {
+        if (options.strictTag) {
+          throw new Error(
+            `Requested tag ${requestedTag} not found in changelog sections.`,
+          );
+        }
+        process.stderr.write(
+          `Warning: requested tag ${requestedTag} not found in changelog sections; falling back to ${sections[0].version}.\n`,
+        );
+      }
     }
     if (!selectedSection && !options.strictTag) {
       selectedSection = sections[0];
@@ -257,7 +267,11 @@ function readPackageVersion() {
       readFileSync(resolve(process.cwd(), "package.json"), "utf8"),
     );
     return normalizeTag(pkg.version);
-  } catch {
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(
+      `Warning: failed to read package.json version (${message}); defaulting to v0.0.0.\n`,
+    );
     return "v0.0.0";
   }
 }
@@ -271,12 +285,23 @@ export function generateWhatsNew({
   const defaultVersion = readPackageVersion();
   let manifest = null;
 
-  if (releaseFile && existsSync(releaseFile)) {
-    const releaseText = readFileSync(releaseFile, "utf8");
-    manifest = parseWhatsNewMarkdown(releaseText, {
-      tag: tag || defaultVersion,
-      defaultVersion,
-    });
+  if (releaseFile) {
+    if (!existsSync(releaseFile)) {
+      process.stderr.write(
+        `Warning: release file not found: ${releaseFile}; falling back to ${changelogPath}.\n`,
+      );
+    } else {
+      const releaseText = readFileSync(releaseFile, "utf8");
+      manifest = parseWhatsNewMarkdown(releaseText, {
+        tag: tag || defaultVersion,
+        defaultVersion,
+      });
+      if (!manifest) {
+        process.stderr.write(
+          `Warning: could not parse What's New slides from release file ${releaseFile}; falling back to ${changelogPath}.\n`,
+        );
+      }
+    }
   }
 
   if (!manifest && changelogPath && existsSync(changelogPath)) {

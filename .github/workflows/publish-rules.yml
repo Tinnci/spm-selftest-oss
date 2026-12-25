@@ -8,12 +8,17 @@ on:
       - src-tauri/crates/spm-selftest-core/data/gms-common-checks.json
   workflow_dispatch:
 
+concurrency:
+  group: publish-rules
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -46,12 +51,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if gh release view rules-latest >/dev/null 2>&1; then
+          rules_view_err="$(mktemp)"
+          trap 'rm -f "$rules_view_err"' EXIT
+          if gh release view rules-latest >/dev/null 2>"$rules_view_err"; then
             gh release upload rules-latest gms-common-checks.json gms-common-checks.json.sha256 --clobber
-          else
+          elif grep -qi "release not found" "$rules_view_err"; then
             gh release create rules-latest \
               gms-common-checks.json gms-common-checks.json.sha256 \
               --title "Common Checks Rules (latest)" \
               --notes "Rolling release of de-identified GMS common checks rules." \
               --prerelease
+          else
+            cat "$rules_view_err" >&2
+            exit 1
           fi
