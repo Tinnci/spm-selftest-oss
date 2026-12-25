@@ -367,7 +367,11 @@ function AppShell() {
       update.status === "checkFailed";
     if (!settled) return;
     uiReadyLoggedRef.current = true;
-    void appendAppLog("INFO", "app", "ui_ready").finally(() => {
+    void appendAppLog(
+      "INFO",
+      "app",
+      `ui_ready webview_ms=${Math.round(performance.now())}`,
+    ).finally(() => {
       void markSmokeReady();
     });
   }, [version, update.enabled, update.checkState, update.status]);

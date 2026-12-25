@@ -746,14 +746,28 @@ fn cleanup_old_staged_updates(root: &Path, current_version: &str) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
+    let current_tmp = format!(".pending-update.json.tmp-{}", std::process::id());
+    let stale_tmp_cutoff = Duration::from_secs(3600);
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
+        if path.is_file() && name.starts_with(".pending-update.json.tmp-") && name != current_tmp {
+            let stale = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok())
+                .is_some_and(|age| age > stale_tmp_cutoff);
+            if stale {
+                let _ = fs::remove_file(path);
+            }
+            continue;
+        }
+        if !path.is_dir() {
+            continue;
+        }
         let Some(ver) = name.strip_prefix('v') else {
             continue;
         };
@@ -992,9 +1006,9 @@ async fn check_with_updater(
     portable: bool,
     portable_replace: bool,
 ) -> Result<UpdateCheckResult, String> {
-    if let Ok(direct) = fetch_direct_manifest(channel).await {
-        return match direct {
-            Some(manifest) => evaluate_manifest(
+    let direct_err = match fetch_direct_manifest(channel).await {
+        Ok(Some(manifest)) => {
+            return evaluate_manifest(
                 webview,
                 updater,
                 manifest,
@@ -1002,13 +1016,15 @@ async fn check_with_updater(
                 None,
                 portable,
                 portable_replace,
-            ),
-            None if channel == UpdateChannel::Dev => Ok(empty_check_result(channel)),
-            None => Err("the update feed is unreachable".to_owned()),
-        };
-    }
+            );
+        }
+        Ok(None) if channel == UpdateChannel::Dev => return Ok(empty_check_result(channel)),
+        Ok(None) => "direct_not_found".to_owned(),
+        Err(err) => err,
+    };
 
     let candidates = mirror_candidates(None).await;
+    let mirror_count = candidates.len();
     let mut probes = stream::iter(candidates)
         .map(|host| probe_mirror(channel, host))
         .buffer_unordered(PROBE_CONCURRENCY);
@@ -1032,6 +1048,13 @@ async fn check_with_updater(
     if reachable && channel == UpdateChannel::Dev {
         Ok(empty_check_result(channel))
     } else {
+        spm_selftest::app_log::log_event(
+            "WARN",
+            "updater",
+            &format!(
+                "update_feed_unreachable channel={channel:?} direct={direct_err} mirrors_tried={mirror_count}"
+            ),
+        );
         Err("the update feed is unreachable".to_owned())
     }
 }

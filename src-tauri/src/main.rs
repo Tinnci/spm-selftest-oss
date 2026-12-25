@@ -521,7 +521,7 @@ fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
         std::thread::spawn(move || cleanup_stale_webview_fallback_dirs(&local_data));
     }
 
-    let delays_ms = [300_u64, 600, 1000, 1500, 2000];
+    let delays_ms = [250_u64, 500];
     let mut last_err = match tauri::WebviewWindowBuilder::from_config(app, win_cfg)?.build() {
         Ok(_) => return Ok(()),
         Err(err) => err,
