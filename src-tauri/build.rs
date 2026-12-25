@@ -9,17 +9,16 @@ fn watch_git_refs() {
         }
     } else if git_dir.is_file() {
         println!("cargo:rerun-if-changed={}", git_dir.display());
-        if let Ok(content) = std::fs::read_to_string(git_dir) {
-            if let Some(raw) = content
+        if let Ok(content) = std::fs::read_to_string(git_dir)
+            && let Some(raw) = content
                 .lines()
                 .find_map(|line| line.strip_prefix("gitdir:"))
-            {
-                let target = std::path::Path::new(raw.trim());
-                for name in ["HEAD", "packed-refs"] {
-                    let candidate = target.join(name);
-                    if candidate.is_file() {
-                        println!("cargo:rerun-if-changed={}", candidate.display());
-                    }
+        {
+            let target = std::path::Path::new(raw.trim());
+            for name in ["HEAD", "packed-refs"] {
+                let candidate = target.join(name);
+                if candidate.is_file() {
+                    println!("cargo:rerun-if-changed={}", candidate.display());
                 }
             }
         }
