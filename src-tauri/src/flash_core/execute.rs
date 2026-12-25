@@ -20,8 +20,9 @@ use super::resolve::{
     build_v6_console_config_from_flash_mode, build_v6_firmware_upgrade_args, filter_v5_scatter,
     filter_v6_partitions, find_mtk_companion_files, is_v6_flash_mode_xml_text, normalize_path,
     parse_scatter_summary, resolve_adb, resolve_fastboot, resolve_mtk_flash_mode,
-    resolve_vendor_engine, resolve_version, rewrite_v6_port, small_text_file, stage_research_tool,
-    v5_config_with_mode, v6_rebase_paths, v6_reboot, validate_fastboot_images,
+    resolve_vendor_engine, resolve_version, rewrite_v6_port, small_text_file,
+    snapshot_existing_v5_dumps, snapshot_new_v5_dump_tail, stage_research_tool,
+    v5_config_with_mode, v5_trace_log_root, v6_rebase_paths, v6_reboot, validate_fastboot_images,
     validate_scatter_images, validate_v6,
 };
 use super::staging::{StagingDir, execution_payload};
@@ -606,7 +607,12 @@ fn execute_mtk_v5_target(
     let effective_mode = decision.effective;
 
     let partition_plan = build_partition_progress_plan(resolved, params.selected_partitions);
-    run_download_tool_target(
+    let trace_root = v5_trace_log_root(&exe);
+    let existing_dumps = trace_root
+        .as_deref()
+        .map(snapshot_existing_v5_dumps)
+        .unwrap_or_default();
+    let result = run_download_tool_target(
         FlashEngine::MtkV5,
         &exe,
         log_path,
@@ -629,7 +635,26 @@ fn execute_mtk_v5_target(
             fs::write(&config_path, xml).map_err(|error| error.to_string())?;
             Ok(vec![OsString::from("-i"), config_path.into_os_string()])
         },
-    )
+    );
+    let should_capture_native = match &result {
+        Err(_) => true,
+        Ok((code, verified, _)) => *code != 0 || !*verified,
+    };
+    if should_capture_native
+        && let Some(root) = trace_root.as_deref()
+        && let Some((dump_dir, tail_lines)) = snapshot_new_v5_dump_tail(root, &existing_dumps, 80)
+    {
+        let mut lines = Vec::with_capacity(tail_lines.len() + 1);
+        lines.push(format!("native_log_dir: {}", dump_dir.display()));
+        lines.extend(tail_lines);
+        write_flash_log(log_path, &lines);
+        crate::app_log::log_event(
+            "WARN",
+            "flash",
+            &format!("native_log_dir={}", dump_dir.display()),
+        );
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]

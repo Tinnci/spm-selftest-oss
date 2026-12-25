@@ -1317,6 +1317,7 @@
   "directFlash.abort.stopping": "Stopping…",
   "directFlash.abort.abortedError": "Flashing was forcibly aborted by user.",
   "directFlash.stall.warning": "No new output from the flash tool for over 60 seconds. It may be verifying a large image, stalled, or waiting on a hidden dialog.",
+  "directFlash.stall.formatHint": "Currently stalled during storage format (Firmware Upgrade). If it stays unresponsive, force stop to check the USB cable/port, or retry with Download Only.",
   "directFlash.openLog": "Open log",
   "directFlash.bootLayout": "Boot layout",
   "directFlash.remoteRequiresDownload": "This configured SMB firmware must be downloaded locally before inspection. Click Download and inspect locally.",

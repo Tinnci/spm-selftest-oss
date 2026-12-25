@@ -15,6 +15,7 @@ use super::vendor_parser::{VendorParsedUpdate, VendorStreamParser, is_vendor_por
 const MAX_VENDOR_LINE_BYTES: usize = 8192;
 const MAX_VENDOR_RAW_LOG_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_VENDOR_QUEUE_CHUNKS: usize = 2048;
+const MAX_STALL_LOG_LINE_CHARS: usize = 180;
 const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 const PIPE_EOF_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const VENDOR_STALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -193,6 +194,22 @@ fn utf8_safe_prefix_inner(bytes: &[u8], max_len: usize, hold_incomplete_tail: bo
 
 fn utf8_safe_prefix(bytes: &[u8], max_len: usize) -> &[u8] {
     utf8_safe_prefix_inner(bytes, max_len, false)
+}
+
+fn sanitize_stall_log_line(line: &str) -> String {
+    line.trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || ch == '"' || ch == '\\' {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .take(MAX_STALL_LOG_LINE_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 pub(crate) fn drain_vendor_lines(buf: &mut Vec<u8>, eof: bool) -> Vec<String> {
@@ -479,6 +496,8 @@ pub fn run_vendor_streaming_with_trigger(
     let started = Instant::now();
     let mut last_output_at = started;
     let mut stalled_emitted = false;
+    let mut last_vendor_line = String::new();
+    let mut stall_port: Option<String> = None;
     let mut triggered = false;
     let mut last_emit: Option<Instant> = None;
     let mut last_stage: Option<FlashStage> = None;
@@ -502,6 +521,15 @@ pub fn run_vendor_streaming_with_trigger(
                 Some((text, parsed)) => {
                     last_output_at = Instant::now();
                     stalled_emitted = false;
+                    if !text.is_empty() {
+                        let cleaned = sanitize_stall_log_line(text);
+                        if !cleaned.is_empty() {
+                            last_vendor_line = cleaned;
+                        }
+                    }
+                    if let Some(port) = parser.detected_port() {
+                        stall_port = Some(port.to_owned());
+                    }
                     if tail.len() >= 40 {
                         tail.remove(0);
                     }
@@ -584,17 +612,28 @@ pub fn run_vendor_streaming_with_trigger(
                         && last_output_at.elapsed() >= VENDOR_STALL_TIMEOUT
                     {
                         stalled_emitted = true;
+                        let event = parser.current_event();
+                        let elapsed_ms = started.elapsed().as_millis();
+                        let silence_ms = last_output_at.elapsed().as_millis();
+                        let substage = event.substage.as_deref().unwrap_or("unknown");
+                        let port = stall_port
+                            .as_deref()
+                            .or_else(|| parser.detected_port())
+                            .unwrap_or("unknown");
+                        let safe_last = last_vendor_line.as_str();
                         crate::app_log::log_event(
                             "WARN",
                             "flash",
-                            &format!("vendor_stalled engine={engine:?}"),
+                            &format!(
+                                "vendor_stalled engine={engine:?} port={port} substage={substage} elapsed_ms={elapsed_ms} silence_ms={silence_ms} last_line=\"{safe_last}\""
+                            ),
                         );
-                        let event = parser.current_event();
                         on_progress(FlashProgressEvent {
                             stage: FlashStage::Flashing,
                             message: "No new output from flash tool for 60s.".into(),
                             percent: event.percent,
-                            log_line: None,
+                            log_line: (!last_vendor_line.is_empty())
+                                .then(|| last_vendor_line.clone()),
                             target_id: ctx.map(|(id, _, _)| id.to_owned()),
                             target_index: ctx.map(|(_, idx, _)| idx),
                             target_total: ctx.map(|(_, _, total)| total),
@@ -649,9 +688,20 @@ pub fn run_vendor_streaming(
 #[cfg(test)]
 mod tests {
     use super::{
-        CappedLogWriter, MAX_VENDOR_LINE_BYTES, PipeChunk, PipeStream, drain_vendor_lines,
-        push_stream_chunk,
+        CappedLogWriter, MAX_STALL_LOG_LINE_CHARS, MAX_VENDOR_LINE_BYTES, PipeChunk, PipeStream,
+        drain_vendor_lines, push_stream_chunk, sanitize_stall_log_line,
     };
+
+    #[test]
+    fn sanitize_stall_log_line_caps_utf8_and_strips_control_and_quotes() {
+        let raw = format!("  line\twith\n\"quotes\"\\and {}  ", "中".repeat(200));
+        let cleaned = sanitize_stall_log_line(&raw);
+        assert_eq!(cleaned.chars().count(), MAX_STALL_LOG_LINE_CHARS);
+        assert!(!cleaned.contains('"'));
+        assert!(!cleaned.contains('\\'));
+        assert!(!cleaned.chars().any(char::is_control));
+        assert!(cleaned.starts_with("line with  quotes  and "));
+    }
 
     #[test]
     fn drains_cr_lf_lines_and_caps_unbounded_line_length_at_8_kib() {

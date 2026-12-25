@@ -98,6 +98,7 @@ pub struct VendorStreamParser {
     reset_reported: bool,
     saw_port_timeout: bool,
     saw_handshake_fail: bool,
+    saw_usb_disconnect: bool,
     vendor_error_code: Option<String>,
 }
 
@@ -166,6 +167,46 @@ fn extract_bracket_partition(line: &str) -> Option<String> {
     } else {
         Some(inner.to_owned())
     }
+}
+
+fn parse_unisoc_step_progress(line: &str) -> Option<(String, u8)> {
+    let lower = line.to_ascii_lowercase();
+    let rest = lower.strip_prefix("no.")?;
+    let digit_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digit_len == 0 {
+        return None;
+    }
+    let after_num = &line[3 + digit_len..];
+    let trimmed_after_num = after_num.trim_start();
+    if trimmed_after_num.len() == after_num.len() {
+        return None;
+    }
+    let marker = "progress:";
+    let after_num_lower = trimmed_after_num.to_ascii_lowercase();
+    let marker_idx = after_num_lower.find(marker)?;
+    let name = trimmed_after_num[..marker_idx].trim();
+    if name.is_empty() {
+        return None;
+    }
+    let pct_str = trimmed_after_num[marker_idx + marker.len()..].trim_start();
+    let pct_len = pct_str.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if pct_len == 0 || !pct_str[pct_len..].starts_with('%') {
+        return None;
+    }
+    let pct = pct_str[..pct_len].parse::<u16>().ok()?;
+    if pct > 100 {
+        return None;
+    }
+    Some((name.to_owned(), pct as u8))
+}
+
+fn is_unisoc_write_step(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !(lower.contains("fdl")
+        || lower.contains("read")
+        || lower.contains("backup")
+        || lower.contains("_integrity_check_")
+        || lower.contains("checkbaud"))
 }
 
 pub fn diagnostic_code(text: &str) -> Option<&'static str> {
@@ -255,6 +296,7 @@ impl VendorStreamParser {
             reset_reported: false,
             saw_port_timeout: false,
             saw_handshake_fail: false,
+            saw_usb_disconnect: false,
             vendor_error_code: None,
         }
     }
@@ -522,6 +564,15 @@ impl VendorStreamParser {
             ));
         }
 
+        if lower.contains("formatting flash") {
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                "Formatting flash storage…".into(),
+                None,
+                Some("flash_format"),
+            ));
+        }
+
         if let Some((part, counter)) = extract_v6_sent_partition(line) {
             let changed = self.current_partition.as_deref() != Some(part.as_str());
             if changed {
@@ -649,6 +700,10 @@ impl VendorStreamParser {
             self.failed = true;
             return None;
         }
+        if lower.starts_with("remove device;") {
+            self.saw_usb_disconnect = true;
+            return None;
+        }
 
         if lower.contains("insert device") || lower.contains("waiting for device") {
             return Some(self.apply_update(
@@ -708,6 +763,41 @@ impl VendorStreamParser {
         if lower.contains("reset") && (lower.contains("succeed") || lower.contains("pass")) {
             self.reset_reported = true;
             return None;
+        }
+
+        if let Some((step_name, pct)) = parse_unisoc_step_progress(line) {
+            self.port_enumerated = true;
+            let is_write = is_unisoc_write_step(&step_name);
+            let changed = self.current_partition.as_deref() != Some(step_name.as_str());
+            if is_write {
+                self.writes_started = true;
+                if changed {
+                    self.set_active_partition(&step_name, None);
+                }
+                if self.last_partition_percent == Some(pct) && !changed {
+                    return None;
+                }
+                let (overall_pct, _, _) = self.compute_write_metrics(pct);
+                let msg = self.format_write_progress(pct);
+                return Some(self.apply_update(
+                    FlashStage::Flashing,
+                    msg,
+                    Some(overall_pct),
+                    Some("partition_write"),
+                ));
+            }
+            self.last_step_label = Some(step_name);
+            if self.last_percent == Some(pct) {
+                return None;
+            }
+            let substage = self.current_substage.clone();
+            let msg = self.format_write_progress(pct);
+            return Some(self.apply_update(
+                FlashStage::Flashing,
+                msg,
+                Some(pct),
+                substage.as_deref(),
+            ));
         }
 
         if let Some(pct) = parse_vendor_progress_percent(line) {
@@ -780,6 +870,22 @@ impl VendorStreamParser {
                 .unwrap_or_default();
             return Err(format!(
                 "{port_prefix}MediaTek PreLoader handshake failed{code_part}. No partitions written. Log: {log_display}"
+            ));
+        }
+        if self.saw_usb_disconnect && self.writes_started {
+            let step_part = self
+                .last_step_label
+                .as_deref()
+                .or(self.current_partition.as_deref())
+                .map(|step| format!(" during {step}"))
+                .unwrap_or_default();
+            let code_part = self
+                .vendor_error_code
+                .as_deref()
+                .map(|code| format!(" ({code})"))
+                .unwrap_or_default();
+            return Err(format!(
+                "USB device disconnected{step_part}{code_part}. Write outcome unknown. Log: {log_display}"
             ));
         }
         if let Some(code) = self.vendor_error_code.as_deref() {
@@ -1277,5 +1383,51 @@ mod tests {
         assert_eq!(u50.percent, Some(95));
         assert_eq!(u50.partition_percent, Some(50));
         assert_eq!(u50.partition_index, Some(3));
+    }
+
+    #[test]
+    fn replays_mtk_v5_formatting_flash_substage() {
+        let mut parser = VendorStreamParser::new(FlashEngine::MtkV5);
+        assert_eq!(
+            parser.observe("DA Connected").unwrap().substage.as_deref(),
+            Some("da_load")
+        );
+        let fmt = parser
+            .observe("Formatting Flash(2)... addr(0x0), len(0x0)")
+            .unwrap();
+        assert_eq!(fmt.stage, FlashStage::Flashing);
+        assert_eq!(fmt.message, "Formatting flash storage…");
+        assert_eq!(fmt.substage.as_deref(), Some("flash_format"));
+    }
+
+    #[test]
+    fn replays_unisoc_partition_progress_and_usb_disconnect_after_writes() {
+        let log_path = Path::new("C:\\logs\\flash-uni-disconnect.log");
+        let mut parser = VendorStreamParser::new(FlashEngine::Unisoc);
+
+        let nv = parser.observe("No.7 NV_NR Progress: 100%").unwrap();
+        assert_eq!(nv.stage, FlashStage::Flashing);
+        assert_eq!(nv.substage.as_deref(), Some("partition_write"));
+        assert_eq!(nv.current_partition.as_deref(), Some("NV_NR"));
+        assert_eq!(nv.partition_percent, Some(100));
+
+        let vb = parser.observe("No.11 VBMETA Progress: 50%").unwrap();
+        assert_eq!(vb.stage, FlashStage::Flashing);
+        assert_eq!(vb.substage.as_deref(), Some("partition_write"));
+        assert_eq!(vb.current_partition.as_deref(), Some("VBMETA"));
+        assert_eq!(vb.partition_percent, Some(50));
+
+        assert!(
+            parser
+                .observe("Remove Device; COM43; SPRD U2S Diag;")
+                .is_none()
+        );
+        assert!(parser.observe("[UB1142]Wait input time out;").is_none());
+
+        let err = parser.complete(failed_exit(), log_path).unwrap_err();
+        assert!(err.contains("USB device disconnected"), "err={err}");
+        assert!(err.contains("VBMETA"), "err={err}");
+        assert!(err.contains("Write outcome unknown"), "err={err}");
+        assert!(!err.contains("No partitions written"), "err={err}");
     }
 }

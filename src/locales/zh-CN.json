@@ -1317,6 +1317,7 @@
   "directFlash.abort.stopping": "正在终止…",
   "directFlash.abort.abortedError": "已由用户强制中断刷写进程。",
   "directFlash.stall.warning": "刷写工具已超过 60 秒无新输出，可能正在校验大镜像、卡在异常状态，或存在隐藏弹窗。",
+  "directFlash.stall.formatHint": "当前卡在格式化阶段（Firmware Upgrade）；若长时间无响应，可强制中断后检查 USB/线缆，或尝试改用 Download Only 模式。",
   "directFlash.openLog": "打开日志",
   "directFlash.bootLayout": "引导分区",
   "directFlash.remoteRequiresDownload": "此已配置的 SMB 固件需先下载到本机后再解析，请点击「下载到本机并解析」。",

@@ -1,6 +1,9 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::self_test;
 
@@ -693,6 +696,174 @@ impl Drop for V5OptionIniGuard {
             let _ = fs::remove_file(&self.path);
         }
     }
+}
+
+const MAX_V5_LOG_TAIL_BYTES: u64 = 128 * 1024;
+
+pub fn v5_trace_log_root(exe: &Path) -> Option<PathBuf> {
+    if let Some(dir) = exe.parent() {
+        let ini_path = dir.join("option.ini");
+        if let Ok(bytes) = fs::read(&ini_path) {
+            let text = String::from_utf8_lossy(&bytes);
+            let mut in_trace = false;
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+                    continue;
+                }
+                if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                    in_trace = trimmed.eq_ignore_ascii_case("[Trace]");
+                    continue;
+                }
+                if in_trace
+                    && let Some((key, value)) = trimmed.split_once('=')
+                    && key.trim().eq_ignore_ascii_case("LogPath")
+                {
+                    let cleaned = value
+                        .trim()
+                        .trim_matches(|ch| ch == '"' || ch == '\'')
+                        .trim();
+                    if !cleaned.is_empty() {
+                        return Some(PathBuf::from(cleaned));
+                    }
+                }
+            }
+        }
+    }
+    if cfg!(target_os = "windows") {
+        Some(PathBuf::from(r"C:\ProgramData\SP_FT_Logs"))
+    } else {
+        None
+    }
+}
+
+pub fn snapshot_existing_v5_dumps(log_root: &Path) -> HashSet<String> {
+    let mut existing = HashSet::new();
+    let Ok(entries) = fs::read_dir(log_root) else {
+        return existing;
+    };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("SP_FT_Dump_") {
+            existing.insert(name);
+        }
+    }
+    existing
+}
+
+fn is_v5_dump_log_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    (upper.starts_with("GLB_") && upper.ends_with(".LOG"))
+        || upper == "QT_FLASH_TOOL.LOG"
+        || upper == "BROM_DLL_V5.LOG"
+}
+
+fn read_v5_log_tail_lines(path: &Path, max_lines: usize) -> Option<Vec<String>> {
+    if max_lines == 0 {
+        return Some(Vec::new());
+    }
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut file = fs::File::open(path).ok()?;
+    let len = meta.len();
+    let start = len.saturating_sub(MAX_V5_LOG_TAIL_BYTES);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start)).ok()?;
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_V5_LOG_TAIL_BYTES)
+        .read_to_end(&mut buf)
+        .ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    let content = if start > 0 {
+        text.split_once('\n').map_or("", |(_, rest)| rest)
+    } else {
+        &text
+    };
+    let mut lines: Vec<String> = content.lines().map(str::to_owned).collect();
+    if lines.len() > max_lines {
+        let drop_count = lines.len() - max_lines;
+        lines.drain(..drop_count);
+    }
+    Some(lines)
+}
+
+pub fn snapshot_new_v5_dump_tail(
+    log_root: &Path,
+    existing: &HashSet<String>,
+    tail_lines: usize,
+) -> Option<(PathBuf, Vec<String>)> {
+    let entries = fs::read_dir(log_root).ok()?;
+    let mut newest: Option<(SystemTime, String, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("SP_FT_Dump_") || existing.contains(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let replace = newest
+            .as_ref()
+            .is_none_or(|(best_time, best_name, _)| (modified, &name) > (*best_time, best_name));
+        if replace {
+            newest = Some((modified, name, path));
+        }
+    }
+    let (_, _, dump_dir) = newest?;
+
+    let mut log_files: Vec<(u8, String, PathBuf)> = Vec::new();
+    if let Ok(files) = fs::read_dir(&dump_dir) {
+        for entry in files.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !is_v5_dump_log_name(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let upper = name.to_ascii_uppercase();
+            let rank = if upper.starts_with("GLB_") {
+                0
+            } else if upper == "QT_FLASH_TOOL.LOG" {
+                1
+            } else {
+                2
+            };
+            log_files.push((rank, name, path));
+        }
+    }
+    log_files.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+
+    let mut output = Vec::new();
+    for (_, name, path) in log_files {
+        let Some(lines) = read_v5_log_tail_lines(&path, tail_lines) else {
+            continue;
+        };
+        if lines.is_empty() {
+            continue;
+        }
+        output.push(format!("--- {name} (tail) ---"));
+        output.extend(lines);
+    }
+    Some((dump_dir, output))
 }
 
 pub fn research_profile(original: &[u8], reset: bool) -> Result<Vec<u8>, String> {
@@ -1465,5 +1636,55 @@ mod tests {
             min_strings,
             vec!["-c", "firmware-upgrade", "-f", "flash.xml"]
         );
+    }
+
+    #[test]
+    fn v5_trace_log_root_and_new_dump_tail_extract_expected_lines() {
+        use std::collections::HashSet;
+        use std::fs;
+
+        let base = std::env::temp_dir().join(format!(
+            "spm-v5-trace-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let tool_dir = base.join("tool");
+        let logs_dir = base.join("logs");
+        let dump_dir = logs_dir.join("SP_FT_Dump_12-24-2026-18-07-19");
+        fs::create_dir_all(&tool_dir).unwrap();
+        fs::create_dir_all(&dump_dir).unwrap();
+
+        let ini_content = format!(
+            "[Download]\r\nAutoRebootAfterDL=true\r\n[trace]\r\nlogpath = \"{}\" \r\n",
+            logs_dir.display()
+        );
+        fs::write(tool_dir.join("option.ini"), ini_content).unwrap();
+        fs::write(
+            dump_dir.join("GLB_test.log"),
+            "line1\n@Tx Timeout.\nline3\n",
+        )
+        .unwrap();
+        fs::write(
+            dump_dir.join("QT_FLASH_TOOL.log"),
+            "init\nCDLProxyImpl::DoFormat\ndone\n",
+        )
+        .unwrap();
+
+        let resolved_root = super::v5_trace_log_root(&tool_dir.join("flash_tool.exe"));
+        assert_eq!(resolved_root.as_deref(), Some(logs_dir.as_path()));
+
+        let existing = HashSet::new();
+        let (found_dir, tail) = super::snapshot_new_v5_dump_tail(&logs_dir, &existing, 50).unwrap();
+        assert_eq!(found_dir, dump_dir);
+        let joined = tail.join("\n");
+        assert!(joined.contains("--- GLB_test.log (tail) ---"));
+        assert!(joined.contains("@Tx Timeout."));
+        assert!(joined.contains("--- QT_FLASH_TOOL.log (tail) ---"));
+        assert!(joined.contains("CDLProxyImpl::DoFormat"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
