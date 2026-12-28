@@ -106,7 +106,7 @@ pub async fn self_test_env<R: Runtime>(
     adb_path: Option<String>,
 ) -> Result<SelfTestEnv, SelfTestError> {
     let started = Instant::now();
-    let result = self_test::self_test_env(adb_path).await;
+    let (result, timing) = self_test::self_test_env_with_timing(adb_path).await;
     emit_op(
         &app,
         &state,
@@ -114,7 +114,12 @@ pub async fn self_test_env<R: Runtime>(
         "self_test_env",
         started,
         result.error.as_deref(),
-        serde_json::json!({ "devices": result.devices.len() }),
+        serde_json::json!({
+            "devices": result.devices.len(),
+            "version_ms": timing.version_ms,
+            "devices_ms": timing.devices_ms,
+            "transport": timing.transport,
+        }),
     );
     Ok(result)
 }
@@ -178,6 +183,8 @@ pub async fn self_test_run<R: Runtime>(
     patch_valid_days: Option<u32>,
 ) -> Result<SelfTestRecord, SelfTestError> {
     let started = Instant::now();
+    let logged_serial = serial.trim().to_owned();
+    let progress_tracker = std::sync::Mutex::new((None::<(String, u64)>, None::<(String, u64)>, 0_u32));
     let result = self_test::self_test_run_with_progress(
         adb_path,
         serial,
@@ -190,10 +197,40 @@ pub async fn self_test_run<R: Runtime>(
         patch_reference,
         patch_valid_days,
         |progress| {
+            if let Ok(mut tracker) = progress_tracker.lock() {
+                tracker.2 = tracker.2.saturating_add(1);
+                if let Some((prev_step, prev_elapsed)) = tracker.0.take() {
+                    let delta = progress.elapsed_ms.saturating_sub(prev_elapsed);
+                    let replace = tracker.1.as_ref().is_none_or(|(_, best)| delta >= *best);
+                    if replace {
+                        tracker.1 = Some((prev_step, delta));
+                    }
+                }
+                tracker.0 = Some((progress.step.clone(), progress.elapsed_ms));
+            }
             let _ = app.emit("self-test:collect-progress", &progress);
         },
     )
     .await;
+    let total_ms = started.elapsed().as_millis() as u64;
+    let mut meta = serde_json::Map::new();
+    if !logged_serial.is_empty() {
+        meta.insert("serial".into(), serde_json::Value::String(logged_serial));
+    }
+    if let Ok(mut tracker) = progress_tracker.lock() {
+        if let Some((last_step, last_elapsed)) = tracker.0.take() {
+            let delta = total_ms.saturating_sub(last_elapsed);
+            let replace = tracker.1.as_ref().is_none_or(|(_, best)| delta >= *best);
+            if replace {
+                tracker.1 = Some((last_step, delta));
+            }
+        }
+        meta.insert("step_count".into(), serde_json::Value::from(tracker.2));
+        if let Some((top_step, top_step_ms)) = tracker.1.take() {
+            meta.insert("top_step".into(), serde_json::Value::String(top_step));
+            meta.insert("top_step_ms".into(), serde_json::Value::from(top_step_ms));
+        }
+    }
     emit_op(
         &app,
         &state,
@@ -201,7 +238,7 @@ pub async fn self_test_run<R: Runtime>(
         "self_test_run",
         started,
         result.as_ref().err().map(|e| e.code.as_str()),
-        serde_json::json!({}),
+        serde_json::Value::Object(meta),
     );
     result
 }

@@ -433,43 +433,77 @@ async fn query_adb_devices_long_tcp(port: u16) -> Option<String> {
     Some(format!("List of devices attached\n{body}"))
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct SelfTestEnvTiming {
+    pub version_ms: u64,
+    pub devices_ms: u64,
+    pub transport: &'static str,
+}
+
 pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
+    self_test_env_with_timing(adb_path).await.0
+}
+
+pub async fn self_test_env_with_timing(adb_path: Option<String>) -> (SelfTestEnv, SelfTestEnvTiming) {
+    let mut timing = SelfTestEnvTiming {
+        transport: "none",
+        ..SelfTestEnvTiming::default()
+    };
     let Some(adb) = resolve_adb(adb_path.as_deref()) else {
-        return SelfTestEnv {
-            adb_found: false,
-            adb_on_path: None,
-            adb_path: String::new(),
-            adb_version: String::new(),
-            devices: Vec::new(),
-            error: Some("adb not found".to_owned()),
-        };
+        return (
+            SelfTestEnv {
+                adb_found: false,
+                adb_on_path: None,
+                adb_path: String::new(),
+                adb_version: String::new(),
+                devices: Vec::new(),
+                error: Some("adb not found".to_owned()),
+            },
+            timing,
+        );
     };
 
     let adb_str = adb.to_string_lossy().into_owned();
+    let version_started = std::time::Instant::now();
     let version = match resolve_adb_version_cached(&adb).await {
-        Ok(version) => version,
+        Ok(version) => {
+            timing.version_ms = version_started.elapsed().as_millis() as u64;
+            version
+        }
         Err(err) => {
-            return SelfTestEnv {
-                adb_found: false,
-                adb_on_path: None,
-                adb_path: adb_str,
-                adb_version: String::new(),
-                devices: Vec::new(),
-                error: Some(err),
-            };
+            timing.version_ms = version_started.elapsed().as_millis() as u64;
+            return (
+                SelfTestEnv {
+                    adb_found: false,
+                    adb_on_path: None,
+                    adb_path: adb_str,
+                    adb_version: String::new(),
+                    devices: Vec::new(),
+                    error: Some(err),
+                },
+                timing,
+            );
         }
     };
 
     let adb_on_path = Some(find_on_path(if cfg!(windows) { "adb.exe" } else { "adb" }).is_some());
+    let devices_started = std::time::Instant::now();
     let tcp = match local_adb_server_port() {
         Some(port) => query_adb_devices_long_tcp(port).await,
         None => None,
     };
     let devices_out = match tcp {
-        Some(out) => Ok(out),
-        None => run_adb(&adb, &["devices", "-l"]).await,
+        Some(out) => {
+            timing.transport = "tcp";
+            Ok(out)
+        }
+        None => {
+            timing.transport = "cli";
+            run_adb(&adb, &["devices", "-l"]).await
+        }
     };
-    match devices_out {
+    timing.devices_ms = devices_started.elapsed().as_millis() as u64;
+    let env = match devices_out {
         Ok(out) => SelfTestEnv {
             adb_found: true,
             adb_on_path,
@@ -486,7 +520,8 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
             devices: Vec::new(),
             error: Some(err),
         },
-    }
+    };
+    (env, timing)
 }
 
 fn load_record_with_hashes(

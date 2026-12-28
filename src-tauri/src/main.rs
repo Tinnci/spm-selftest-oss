@@ -236,15 +236,142 @@ fn app_crash_marker_dismiss() -> Result<(), String> {
     app_log::dismiss_crash_marker()
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct MemorySnapshot {
+    peak_mb: u64,
+    total_processes: u32,
+    active_processes: u32,
+    page_faults: u32,
+    self_ws_mb: u64,
+    self_private_mb: u64,
+    handle_count: u32,
+    host_mem_load_pct: u32,
+    host_avail_mb: u64,
+    host_commit_avail_mb: u64,
+    host_commit_total_mb: u64,
+}
+
+#[cfg(any(windows, test))]
+impl MemorySnapshot {
+    #[cfg(windows)]
+    fn format_fields(&self) -> String {
+        format!(
+            "peak_mb={} active_processes={} total_processes={} self_ws_mb={} self_private_mb={} handle_count={} host_mem_load_pct={} host_avail_mb={} host_commit_avail_mb={} page_faults={}",
+            self.peak_mb,
+            self.active_processes,
+            self.total_processes,
+            self.self_ws_mb,
+            self.self_private_mb,
+            self.handle_count,
+            self.host_mem_load_pct,
+            self.host_avail_mb,
+            self.host_commit_avail_mb,
+            self.page_faults,
+        )
+    }
+
+    fn is_high_pressure(&self) -> bool {
+        let commit_low = self.host_commit_total_mb > 0
+            && self.host_commit_avail_mb.saturating_mul(100)
+                <= self.host_commit_total_mb.saturating_mul(12);
+        self.host_mem_load_pct >= 88
+            || commit_low
+            || self.self_private_mb >= 512
+            || self.active_processes >= 20
+            || self.peak_mb >= 1024
+    }
+
+    fn is_recovered(&self) -> bool {
+        let commit_ok = self.host_commit_total_mb == 0
+            || self.host_commit_avail_mb.saturating_mul(100)
+                > self.host_commit_total_mb.saturating_mul(18);
+        self.host_mem_load_pct < 82
+            && commit_ok
+            && self.self_private_mb < 384
+            && self.active_processes < 14
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MemoryLogAction {
+    None,
+    SampleInfo,
+    PressureWarn { transition: &'static str },
+    RecoveredInfo,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct MemoryWatchState {
+    in_pressure: bool,
+    last_info_at: Option<std::time::Instant>,
+    last_warn_at: Option<std::time::Instant>,
+    last_self_private_mb: u64,
+    last_peak_mb: u64,
+}
+
+#[cfg(any(windows, test))]
+impl MemoryWatchState {
+    fn evaluate(&mut self, snap: &MemorySnapshot, now: std::time::Instant) -> MemoryLogAction {
+        let high = snap.is_high_pressure();
+        let jump = snap.self_private_mb >= self.last_self_private_mb.saturating_add(128)
+            || snap.peak_mb >= self.last_peak_mb.saturating_add(256);
+        if high {
+            if !self.in_pressure {
+                self.in_pressure = true;
+                self.last_warn_at = Some(now);
+                self.last_self_private_mb = snap.self_private_mb;
+                self.last_peak_mb = snap.peak_mb;
+                MemoryLogAction::PressureWarn { transition: "high" }
+            } else if jump
+                || self
+                    .last_warn_at
+                    .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(300))
+            {
+                self.last_warn_at = Some(now);
+                self.last_self_private_mb = snap.self_private_mb;
+                self.last_peak_mb = snap.peak_mb;
+                MemoryLogAction::PressureWarn {
+                    transition: if jump { "growth" } else { "sustained" },
+                }
+            } else {
+                MemoryLogAction::None
+            }
+        } else if self.in_pressure && snap.is_recovered() {
+            self.in_pressure = false;
+            self.last_info_at = Some(now);
+            self.last_self_private_mb = snap.self_private_mb;
+            self.last_peak_mb = snap.peak_mb;
+            MemoryLogAction::RecoveredInfo
+        } else if jump
+            || self
+                .last_info_at
+                .is_none_or(|t| now.duration_since(t) >= std::time::Duration::from_secs(600))
+        {
+            self.last_info_at = Some(now);
+            self.last_self_private_mb = snap.self_private_mb;
+            self.last_peak_mb = snap.peak_mb;
+            MemoryLogAction::SampleInfo
+        } else {
+            MemoryLogAction::None
+        }
+    }
+}
+
 #[cfg(windows)]
 mod process_job {
+    use std::collections::BTreeMap;
     use std::ffi::c_void;
     use std::sync::OnceLock;
 
     const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS: u32 = 1;
+    const JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS: u32 = 3;
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
     const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
     #[repr(C)]
     #[derive(Default)]
@@ -295,6 +422,36 @@ mod process_job {
         peak_job_memory_used: usize,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn CreateJobObjectW(job_attributes: *const c_void, name: *const u16) -> *mut c_void;
@@ -313,6 +470,20 @@ mod process_job {
         ) -> i32;
         fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
         fn GetCurrentProcess() -> *mut c_void;
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn GetProcessHandleCount(process: *mut c_void, handle_count: *mut u32) -> i32;
+        fn K32GetProcessMemoryInfo(
+            process: *mut c_void,
+            ppsmem_counters: *mut ProcessMemoryCountersEx,
+            cb: u32,
+        ) -> i32;
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
         fn GetLastError() -> u32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
@@ -381,7 +552,7 @@ mod process_job {
         }
     }
 
-    pub fn memory_stats() -> Option<(u64, u32, u32)> {
+    pub fn memory_snapshot() -> Option<super::MemorySnapshot> {
         let raw = *JOB_HANDLE.get()?;
         if raw == 0 {
             return None;
@@ -409,23 +580,152 @@ mod process_job {
                 std::mem::size_of::<JobObjectBasicAccountingInformation>() as u32,
                 &raw mut acct_returned,
             );
-            let total_processes = if acct_ok != 0 {
-                acct.total_processes
-            } else {
-                0
+            let current = GetCurrentProcess();
+            let mut pmc = ProcessMemoryCountersEx {
+                cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
+                ..ProcessMemoryCountersEx::default()
             };
-            let page_faults = if acct_ok != 0 {
-                acct.total_page_fault_count
-            } else {
-                0
+            let (self_ws_mb, self_private_mb) =
+                if K32GetProcessMemoryInfo(current, &raw mut pmc, pmc.cb) != 0 {
+                    (
+                        (pmc.working_set_size as u64) / (1024 * 1024),
+                        (pmc.private_usage as u64) / (1024 * 1024),
+                    )
+                } else {
+                    (0, 0)
+                };
+            let mut handle_count = 0_u32;
+            let _ = GetProcessHandleCount(current, &raw mut handle_count);
+            let mut mem = MemoryStatusEx {
+                dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+                ..MemoryStatusEx::default()
             };
-            let peak_mb = (ext.peak_job_memory_used as u64) / (1024 * 1024);
-            Some((peak_mb, total_processes, page_faults))
+            let (host_mem_load_pct, host_avail_mb, host_commit_avail_mb, host_commit_total_mb) =
+                if GlobalMemoryStatusEx(&raw mut mem) != 0 {
+                    (
+                        mem.dw_memory_load,
+                        mem.ull_avail_phys / (1024 * 1024),
+                        mem.ull_avail_page_file / (1024 * 1024),
+                        mem.ull_total_page_file / (1024 * 1024),
+                    )
+                } else {
+                    (0, 0, 0, 0)
+                };
+            Some(super::MemorySnapshot {
+                peak_mb: (ext.peak_job_memory_used as u64) / (1024 * 1024),
+                total_processes: if acct_ok != 0 {
+                    acct.total_processes
+                } else {
+                    0
+                },
+                active_processes: if acct_ok != 0 {
+                    acct.active_processes
+                } else {
+                    0
+                },
+                page_faults: if acct_ok != 0 {
+                    acct.total_page_fault_count
+                } else {
+                    0
+                },
+                self_ws_mb,
+                self_private_mb,
+                handle_count,
+                host_mem_load_pct,
+                host_avail_mb,
+                host_commit_avail_mb,
+                host_commit_total_mb,
+            })
         }
     }
 
+    pub fn job_top_processes(max_items: usize) -> String {
+        let Some(&raw) = JOB_HANDLE.get() else {
+            return String::new();
+        };
+        if raw == 0 {
+            return String::new();
+        }
+        let job = raw as *mut c_void;
+        // Buffer layout: DWORD NumberOfAssignedProcesses; DWORD NumberOfProcessIdsInList; ULONG_PTR ProcessIdList[N]
+        const MAX_PIDS: usize = 64;
+        let header_bytes = 2 * std::mem::size_of::<u32>();
+        let aligned_header =
+            header_bytes.div_ceil(std::mem::size_of::<usize>()) * std::mem::size_of::<usize>();
+        let total_bytes = aligned_header + MAX_PIDS * std::mem::size_of::<usize>();
+        let mut buf = vec![0_usize; total_bytes.div_ceil(std::mem::size_of::<usize>())];
+        let mut returned = 0_u32;
+        let ok = unsafe {
+            QueryInformationJobObject(
+                job,
+                JOB_OBJECT_BASIC_PROCESS_ID_LIST_CLASS,
+                buf.as_mut_ptr().cast::<c_void>(),
+                (buf.len() * std::mem::size_of::<usize>()) as u32,
+                &raw mut returned,
+            )
+        };
+        if ok == 0 {
+            return String::new();
+        }
+        let header = buf.as_ptr().cast::<u32>();
+        let count = unsafe { *header.add(1) } as usize;
+        let pids_ptr = unsafe { buf.as_ptr().cast::<u8>().add(aligned_header) }.cast::<usize>();
+        let pids_count = count.min(MAX_PIDS);
+        let mut grouped: BTreeMap<String, (u64, u32)> = BTreeMap::new();
+        for idx in 0..pids_count {
+            let pid = unsafe { *pids_ptr.add(idx) } as u32;
+            if pid == 0 {
+                continue;
+            }
+            unsafe {
+                let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                if proc_handle.is_null() {
+                    continue;
+                }
+                let mut pmc = ProcessMemoryCountersEx {
+                    cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
+                    ..ProcessMemoryCountersEx::default()
+                };
+                let mb = if K32GetProcessMemoryInfo(proc_handle, &raw mut pmc, pmc.cb) != 0 {
+                    (pmc.private_usage.max(pmc.working_set_size) as u64) / (1024 * 1024)
+                } else {
+                    0
+                };
+                let mut name_buf = [0_u16; 260];
+                let mut name_len = name_buf.len() as u32;
+                let name = if QueryFullProcessImageNameW(
+                    proc_handle,
+                    0,
+                    name_buf.as_mut_ptr(),
+                    &raw mut name_len,
+                ) != 0
+                {
+                    let full = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+                    full.rsplit(['\\', '/']).next().unwrap_or(&full).to_owned()
+                } else {
+                    format!("pid:{pid}")
+                };
+                CloseHandle(proc_handle);
+                let entry = grouped.entry(name).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(mb);
+                entry.1 = entry.1.saturating_add(1);
+            }
+        }
+        let mut items: Vec<(String, u64, u32)> = grouped
+            .into_iter()
+            .map(|(name, (mb, cnt))| (name, mb, cnt))
+            .collect();
+        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        items
+            .into_iter()
+            .take(max_items)
+            .map(|(name, mb, cnt)| format!("{name}:{mb}MB({cnt})"))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
     pub fn peak_memory_mb() -> Option<(u64, u32)> {
-        memory_stats().map(|(peak_mb, total_processes, _)| (peak_mb, total_processes))
+        memory_snapshot().map(|snap| (snap.peak_mb, snap.total_processes))
     }
 }
 
@@ -448,13 +748,13 @@ pub fn job_peak_memory_mb() -> Option<(u64, u32)> {
 }
 
 #[cfg(windows)]
-fn job_memory_stats() -> Option<(u64, u32, u32)> {
-    process_job::memory_stats()
+fn job_memory_snapshot() -> Option<MemorySnapshot> {
+    process_job::memory_snapshot()
 }
 
-#[cfg(not(windows))]
-fn job_memory_stats() -> Option<(u64, u32, u32)> {
-    None
+#[cfg(windows)]
+fn job_top_processes(max_items: usize) -> String {
+    process_job::job_top_processes(max_items)
 }
 
 #[cfg(windows)]
@@ -468,16 +768,72 @@ pub fn disarm_process_job_kill_on_close() -> bool {
 }
 
 fn log_job_memory(stage: &str) {
-    if let Some((peak_mb, total_processes, page_faults)) = job_memory_stats() {
+    #[cfg(windows)]
+    if let Some(snap) = job_memory_snapshot() {
         app_log::log_event(
             "INFO",
             "app",
-            &format!(
-                "job_memory stage={stage} peak_mb={peak_mb} total_processes={total_processes} page_faults={page_faults}"
-            ),
+            &format!("job_memory stage={stage} {}", snap.format_fields()),
         );
     }
+    #[cfg(not(windows))]
+    let _ = stage;
 }
+
+#[cfg(windows)]
+fn spawn_memory_watchdog() {
+    std::thread::Builder::new()
+        .name("memory-watchdog".into())
+        .spawn(|| {
+            let mut state = MemoryWatchState::default();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(60));
+                let Some(snap) = job_memory_snapshot() else {
+                    continue;
+                };
+                match state.evaluate(&snap, std::time::Instant::now()) {
+                    MemoryLogAction::None => {}
+                    MemoryLogAction::SampleInfo => {
+                        app_log::log_event(
+                            "INFO",
+                            "memory",
+                            &format!("memory_sample {}", snap.format_fields()),
+                        );
+                    }
+                    MemoryLogAction::RecoveredInfo => {
+                        app_log::log_event(
+                            "INFO",
+                            "memory",
+                            &format!(
+                                "memory_pressure transition=recovered {}",
+                                snap.format_fields()
+                            ),
+                        );
+                    }
+                    MemoryLogAction::PressureWarn { transition } => {
+                        let top = job_top_processes(5);
+                        let top_part = if top.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" top={top}")
+                        };
+                        app_log::log_event(
+                            "WARN",
+                            "memory",
+                            &format!(
+                                "memory_pressure transition={transition} {}{top_part}",
+                                snap.format_fields()
+                            ),
+                        );
+                    }
+                }
+            }
+        })
+        .ok();
+}
+
+#[cfg(not(windows))]
+fn spawn_memory_watchdog() {}
 
 fn is_webview_busy_error_message(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
@@ -536,14 +892,20 @@ fn create_main_window_resilient(app: &tauri::App) -> Result<(), tauri::Error> {
         return Err(last_err);
     }
 
+    let pending_update = app
+        .path()
+        .app_local_data_dir()
+        .map(|dir| dir.join(".pending-update.json").exists())
+        .unwrap_or(false);
     for (idx, delay_ms) in delays_ms.iter().enumerate() {
         app_log::log_event(
             "WARN",
             "app",
             &format!(
-                "webview2_busy_retry attempt={} delay_ms={} error={}",
+                "webview2_busy_retry attempt={} delay_ms={} pending_update={} error={}",
                 idx + 1,
                 delay_ms,
+                pending_update,
                 last_err
             ),
         );
@@ -693,6 +1055,7 @@ fn main() {
     }
     log_job_memory("startup");
     if !smoke_test_enabled() {
+        spawn_memory_watchdog();
         desktop_update::verify_pending_update_handoff();
         desktop_update::cleanup_stale_portable_binary();
     }
@@ -734,13 +1097,18 @@ fn main() {
                 })
                 .on_op(move |event| {
                     let is_error = event.error_code.is_some();
-                    let is_slow = event.elapsed_ms >= 1000;
+                    let mut is_slow = event.elapsed_ms >= 1000;
                     let mut extra_note: Option<String> = None;
                     if event.op == "self_test_env" {
                         let now = std::time::Instant::now();
                         let mut state = self_test_env_state
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        is_slow = if state.was_slow {
+                            event.elapsed_ms >= 1500
+                        } else {
+                            event.elapsed_ms >= 2500
+                        };
                         let transitioned = is_slow != state.was_slow;
                         if is_error {
                             state.was_slow = is_slow;
@@ -1076,5 +1444,78 @@ mod webview_recovery_tests {
         assert!(!is_webview_busy_error_message(
             "WebView2 runtime not found (0x80070002)"
         ));
+    }
+}
+
+#[cfg(test)]
+mod memory_watch_tests {
+    use super::{MemoryLogAction, MemorySnapshot, MemoryWatchState};
+    use std::time::{Duration, Instant};
+
+    fn sample(host_mem_load_pct: u32, self_private_mb: u64, peak_mb: u64) -> MemorySnapshot {
+        MemorySnapshot {
+            peak_mb,
+            total_processes: 10,
+            active_processes: 4,
+            page_faults: 1234,
+            self_ws_mb: self_private_mb + 20,
+            self_private_mb,
+            handle_count: 300,
+            host_mem_load_pct,
+            host_avail_mb: 4096,
+            host_commit_avail_mb: 8192,
+            host_commit_total_mb: 24576,
+        }
+    }
+
+    #[test]
+    fn memory_watch_emits_edge_throttle_growth_and_hysteresis_recovery() {
+        let mut state = MemoryWatchState::default();
+        let t0 = Instant::now();
+
+        let calm = sample(55, 120, 180);
+        assert_eq!(state.evaluate(&calm, t0), MemoryLogAction::SampleInfo);
+        assert_eq!(
+            state.evaluate(&calm, t0 + Duration::from_secs(60)),
+            MemoryLogAction::None
+        );
+        assert_eq!(
+            state.evaluate(&calm, t0 + Duration::from_secs(601)),
+            MemoryLogAction::SampleInfo
+        );
+
+        let high = sample(91, 140, 200);
+        assert_eq!(
+            state.evaluate(&high, t0 + Duration::from_secs(660)),
+            MemoryLogAction::PressureWarn { transition: "high" }
+        );
+        assert_eq!(
+            state.evaluate(&high, t0 + Duration::from_secs(720)),
+            MemoryLogAction::None
+        );
+        let growth = sample(91, 300, 320);
+        assert_eq!(
+            state.evaluate(&growth, t0 + Duration::from_secs(780)),
+            MemoryLogAction::PressureWarn {
+                transition: "growth"
+            }
+        );
+        assert_eq!(
+            state.evaluate(&growth, t0 + Duration::from_secs(1081)),
+            MemoryLogAction::PressureWarn {
+                transition: "sustained"
+            }
+        );
+
+        let borderline = sample(84, 300, 320);
+        assert_eq!(
+            state.evaluate(&borderline, t0 + Duration::from_secs(1140)),
+            MemoryLogAction::None
+        );
+        let recovered = sample(70, 200, 320);
+        assert_eq!(
+            state.evaluate(&recovered, t0 + Duration::from_secs(1200)),
+            MemoryLogAction::RecoveredInfo
+        );
     }
 }
