@@ -647,7 +647,6 @@ mod process_job {
             return String::new();
         }
         let job = raw as *mut c_void;
-        // Buffer layout: DWORD NumberOfAssignedProcesses; DWORD NumberOfProcessIdsInList; ULONG_PTR ProcessIdList[N]
         const MAX_PIDS: usize = 64;
         let header_bytes = 2 * std::mem::size_of::<u32>();
         let aligned_header =

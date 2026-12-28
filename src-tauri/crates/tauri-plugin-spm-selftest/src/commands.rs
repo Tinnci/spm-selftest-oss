@@ -184,7 +184,8 @@ pub async fn self_test_run<R: Runtime>(
 ) -> Result<SelfTestRecord, SelfTestError> {
     let started = Instant::now();
     let logged_serial = serial.trim().to_owned();
-    let progress_tracker = std::sync::Mutex::new((None::<(String, u64)>, None::<(String, u64)>, 0_u32));
+    let progress_tracker =
+        std::sync::Mutex::new((None::<(String, u64)>, None::<(String, u64)>, 0_u32));
     let result = self_test::self_test_run_with_progress(
         adb_path,
         serial,

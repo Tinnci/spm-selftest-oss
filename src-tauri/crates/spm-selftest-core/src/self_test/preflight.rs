@@ -2158,10 +2158,7 @@ mod tests {
         assert_eq!(classify_source_io_error(&denied), "source_access_denied");
 
         let win_logon = std::io::Error::from_raw_os_error(1326);
-        assert_eq!(
-            classify_source_io_error(&win_logon),
-            "source_access_denied"
-        );
+        assert_eq!(classify_source_io_error(&win_logon), "source_access_denied");
 
         let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
         assert_eq!(classify_source_io_error(&timed_out), "source_unreachable");

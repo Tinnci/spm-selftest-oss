@@ -444,7 +444,9 @@ pub async fn self_test_env(adb_path: Option<String>) -> SelfTestEnv {
     self_test_env_with_timing(adb_path).await.0
 }
 
-pub async fn self_test_env_with_timing(adb_path: Option<String>) -> (SelfTestEnv, SelfTestEnvTiming) {
+pub async fn self_test_env_with_timing(
+    adb_path: Option<String>,
+) -> (SelfTestEnv, SelfTestEnvTiming) {
     let mut timing = SelfTestEnvTiming {
         transport: "none",
         ..SelfTestEnvTiming::default()
