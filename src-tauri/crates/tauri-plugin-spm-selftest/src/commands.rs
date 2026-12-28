@@ -1062,12 +1062,27 @@ pub async fn self_test_validate_release_source<R: Runtime>(
     path: String,
 ) -> Result<(), SelfTestError> {
     let started = Instant::now();
+    let logged_path = path.clone();
     let result = tokio::task::spawn_blocking(move || {
         self_test::validate_release_source(std::path::Path::new(&path)).map(|_| ())
     })
     .await
-    .map_err(|_| SelfTestError::new("io_failed"))
+    .map_err(|err| SelfTestError::with_message("source_io_failed", err.to_string()))
     .and_then(|res| res);
+    let meta = match &result {
+        Ok(()) => serde_json::json!({}),
+        Err(err) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("path".into(), serde_json::Value::String(logged_path));
+            if let Some(message) = &err.message {
+                obj.insert(
+                    "error_message".into(),
+                    serde_json::Value::String(message.clone()),
+                );
+            }
+            serde_json::Value::Object(obj)
+        }
+    };
     emit_op(
         &app,
         &state,
@@ -1075,7 +1090,7 @@ pub async fn self_test_validate_release_source<R: Runtime>(
         "self_test_validate_release_source",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        serde_json::json!({}),
+        meta,
     );
     result
 }
@@ -1180,6 +1195,7 @@ pub async fn self_test_prescan_release<R: Runtime>(
         }
     }
     let stop = cancel.clone();
+    let logged_path = path.clone();
     let worker = tokio::task::spawn_blocking(move || {
         self_test::self_test_prescan_release(&path, || stop.load(Ordering::Relaxed))
     });
@@ -1190,7 +1206,7 @@ pub async fn self_test_prescan_release<R: Runtime>(
             Err(SelfTestError::new("preflight_timeout"))
         }
         res = worker => res.unwrap_or_else(|e| {
-            Err(SelfTestError::with_message("io_failed", e.to_string()))
+            Err(SelfTestError::with_message("source_io_failed", e.to_string()))
         }),
     };
     {
@@ -1206,6 +1222,20 @@ pub async fn self_test_prescan_release<R: Runtime>(
             *slot = None;
         }
     }
+    let meta = match &result {
+        Ok(_) => serde_json::json!({}),
+        Err(err) => {
+            let mut obj = serde_json::Map::new();
+            obj.insert("path".into(), serde_json::Value::String(logged_path));
+            if let Some(message) = &err.message {
+                obj.insert(
+                    "error_message".into(),
+                    serde_json::Value::String(message.clone()),
+                );
+            }
+            serde_json::Value::Object(obj)
+        }
+    };
     emit_op(
         &app,
         &state,
@@ -1213,7 +1243,7 @@ pub async fn self_test_prescan_release<R: Runtime>(
         "self_test_prescan_release",
         started,
         result.as_ref().err().map(|err| err.code.as_str()),
-        serde_json::json!({}),
+        meta,
     );
     result
 }

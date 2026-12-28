@@ -45,13 +45,183 @@ pub struct PreflightInput {
     pub baseline_id: Option<String>,
 }
 
-pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
-    let metadata = fs::metadata(root).map_err(|err| {
-        SelfTestError::new(if err.kind() == std::io::ErrorKind::NotFound {
-            "path_not_found"
+#[cfg(any(windows, test))]
+fn extended_windows_path_str(text: &str) -> String {
+    if text.starts_with(r"\\?\") || text.encode_utf16().count() < 240 {
+        return text.to_owned();
+    }
+    let normalized = text.replace('/', r"\");
+    if let Some(rest) = normalized.strip_prefix(r"\\") {
+        format!(r"\\?\UNC\{rest}")
+    } else if normalized.len() >= 3
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':'
+        && normalized.as_bytes()[2] == b'\\'
+    {
+        format!(r"\\?\{normalized}")
+    } else {
+        text.to_owned()
+    }
+}
+
+#[cfg(windows)]
+fn fs_path(path: &Path) -> PathBuf {
+    match path.to_str() {
+        Some(text) => PathBuf::from(extended_windows_path_str(text)),
+        None => path.to_path_buf(),
+    }
+}
+
+#[cfg(not(windows))]
+fn fs_path(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+fn is_unc_path(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) || text.starts_with(r"\\?\UNC\")
+}
+
+fn classify_source_io_error(err: &std::io::Error) -> &'static str {
+    let raw = err.raw_os_error();
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return "path_not_found";
+    }
+    if err.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(raw, Some(5 | 1219 | 1312 | 1326 | 1909))
+    {
+        return "source_access_denied";
+    }
+    if err.kind() == std::io::ErrorKind::TimedOut
+        || matches!(raw, Some(53 | 64 | 67 | 121 | 1203 | 1231 | 1232 | 1460))
+    {
+        return "source_unreachable";
+    }
+    "source_io_failed"
+}
+
+fn format_source_io_message(
+    path: &Path,
+    err: &std::io::Error,
+    cmd_dir_probe: Option<&str>,
+) -> String {
+    let os_error = err
+        .raw_os_error()
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "none".to_owned());
+    let mut msg = format!(
+        "path={} kind={:?} os_error={} error={}",
+        path.display(),
+        err.kind(),
+        os_error,
+        err
+    );
+    if let Some(probe) = cmd_dir_probe {
+        msg.push(' ');
+        msg.push_str(probe);
+    }
+    msg
+}
+
+#[cfg(windows)]
+fn probe_unc_with_cmd_dir(path: &Path) -> Option<String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    if !is_unc_path(path) {
+        return None;
+    }
+    let text = path.to_str()?;
+    if text
+        .chars()
+        .any(|c| c.is_control() || "\"%!?*&|<>^".contains(c))
+    {
+        return Some("cmd_dir=skipped(unsafe_chars)".to_owned());
+    }
+    let cleaned = text
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .unwrap_or_else(|| text.to_owned());
+    let arg = format!(r"{}\*", cleaned.trim_end_matches(['\\', '/']));
+    let mut cmd = crate::cmd_util::hidden_std_command("cmd.exe");
+    cmd.args(["/d", "/u", "/v:off", "/c"])
+        .env_remove("DIRCMD")
+        .env("SPM_SELFTEST_LIST_PATH", arg)
+        .raw_arg(r#"dir /a:-d-l /b "%SPM_SELFTEST_LIST_PATH%""#)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => return Some(format!("cmd_dir=spawn_err({err})")),
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Some("cmd_dir=timeout(5s)".to_owned());
+            }
+            Err(err) => return Some(format!("cmd_dir=wait_err({err})")),
+        }
+    }
+    let output = match child.wait_with_output() {
+        Ok(out) => out,
+        Err(err) => return Some(format!("cmd_dir=output_err({err})")),
+    };
+    let decode = |bytes: &[u8]| -> String {
+        let (words, _) = bytes.as_chunks::<2>();
+        let utf16: Vec<u16> = words.iter().copied().map(u16::from_le_bytes).collect();
+        let slice = utf16.strip_prefix(&[0xfeff]).unwrap_or(&utf16);
+        OsString::from_wide(slice).to_string_lossy().into_owned()
+    };
+    if output.status.success() {
+        let count = decode(&output.stdout).lines().count();
+        Some(format!("cmd_dir=ok(entries={count})"))
+    } else {
+        let stderr = decode(&output.stderr)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let detail: String = stderr.chars().take(120).collect();
+        let code = output
+            .status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "unknown".to_owned());
+        if detail.is_empty() {
+            Some(format!("cmd_dir=err(exit={code})"))
         } else {
-            "io_failed"
-        })
+            Some(format!("cmd_dir=err(exit={code}):{detail}"))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn probe_unc_with_cmd_dir(_path: &Path) -> Option<String> {
+    None
+}
+
+pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
+    let target = fs_path(root);
+    let metadata = fs::metadata(&target).map_err(|err| {
+        let probe = if is_unc_path(root) {
+            probe_unc_with_cmd_dir(root)
+        } else {
+            None
+        };
+        SelfTestError::with_message(
+            classify_source_io_error(&err),
+            format_source_io_message(root, &err, probe.as_deref()),
+        )
     })?;
     if metadata.is_dir() {
         return Ok(true);
@@ -63,7 +233,10 @@ pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
     {
         return Ok(false);
     }
-    Err(SelfTestError::new("invalid_release_source"))
+    Err(SelfTestError::with_message(
+        "invalid_release_source",
+        format!("path={}", root.display()),
+    ))
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -691,13 +864,26 @@ fn collect_release_dir_files(
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
 ) -> Result<Vec<PathBuf>, SelfTestError> {
     let mut files = Vec::new();
-    let entries = fs::read_dir(dir).map_err(|err| {
-        SelfTestError::with_message("read_dir_failed", format!("{}: {err}", dir.display()))
+    let target = fs_path(dir);
+    let entries = fs::read_dir(&target).map_err(|err| {
+        let probe = if is_unc_path(dir) {
+            probe_unc_with_cmd_dir(dir)
+        } else {
+            None
+        };
+        SelfTestError::with_message(
+            "read_dir_failed",
+            format_source_io_message(dir, &err, probe.as_deref()),
+        )
     })?;
     for entry in entries {
         progress(0)?;
-        let entry =
-            entry.map_err(|e| SelfTestError::with_message("read_dir_failed", e.to_string()))?;
+        let entry = entry.map_err(|err| {
+            SelfTestError::with_message(
+                "read_dir_failed",
+                format_source_io_message(dir, &err, None),
+            )
+        })?;
         let p = entry.path();
         if p.is_file() {
             files.push(p);
@@ -1878,5 +2064,53 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extended_windows_path_adds_verbatim_prefix_for_long_paths() {
+        let short = r"\\192.168.11.66\share\release";
+        assert_eq!(extended_windows_path_str(short), short);
+
+        let long_unc = format!(r"\\192.168.11.66\share\{}", "a".repeat(250));
+        assert_eq!(
+            extended_windows_path_str(&long_unc),
+            format!(r"\\?\UNC\192.168.11.66\share\{}", "a".repeat(250))
+        );
+
+        let already = format!(r"\\?\UNC\192.168.11.66\share\{}", "a".repeat(250));
+        assert_eq!(extended_windows_path_str(&already), already);
+
+        let long_disk = format!(r"C:\releases\{}", "b".repeat(250));
+        assert_eq!(
+            extended_windows_path_str(&long_disk),
+            format!(r"\\?\C:\releases\{}", "b".repeat(250))
+        );
+    }
+
+    #[test]
+    fn classify_source_io_error_splits_codes_and_formats_diagnostics() {
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        assert_eq!(classify_source_io_error(&not_found), "path_not_found");
+
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(classify_source_io_error(&denied), "source_access_denied");
+
+        let win_logon = std::io::Error::from_raw_os_error(1326);
+        assert_eq!(
+            classify_source_io_error(&win_logon),
+            "source_access_denied"
+        );
+
+        let timed_out = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        assert_eq!(classify_source_io_error(&timed_out), "source_unreachable");
+
+        let msg = format_source_io_message(
+            Path::new(r"\\192.168.11.66\share\E6751SM_A"),
+            &win_logon,
+            Some("cmd_dir=err(exit=1):Access is denied"),
+        );
+        assert!(msg.contains(r"path=\\192.168.11.66\share\E6751SM_A"));
+        assert!(msg.contains("os_error=1326"));
+        assert!(msg.contains("cmd_dir=err(exit=1):Access is denied"));
     }
 }
