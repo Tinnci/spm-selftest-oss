@@ -141,6 +141,26 @@ async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
     if !remote(&path) {
         return Err("CMD listing accepts Windows network shares and mapped network drives.".into());
     }
+    if let Ok(res) = spm_selftest::cmd_util::list_dir_python(&path) {
+        let mut files: Vec<_> = res
+            .entries
+            .into_iter()
+            .filter(|entry| {
+                !entry.is_dir && firmware_candidate(&entry.name) && file_name(&entry.name).is_ok()
+            })
+            .map(|entry| FirmwareEntry {
+                name: entry.name,
+                bytes: Some(entry.size),
+                error: None,
+            })
+            .collect();
+        files.sort_by(|left, right| left.name.cmp(&right.name));
+        return Ok(FirmwareSource {
+            path,
+            files,
+            listing_source: "python_helper",
+        });
+    }
     if let Ok(entries) = spm_selftest::cmd_util::list_dir_win32(&path) {
         let mut files: Vec<_> = entries
             .into_iter()
@@ -219,6 +239,26 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
                 && remote(&path)
                 && error.kind() == std::io::ErrorKind::PermissionDenied =>
         {
+            if let Ok(res) = spm_selftest::cmd_util::list_dir_python(&path) {
+                for item in res.entries {
+                    if item.is_dir || !firmware_candidate(&item.name) {
+                        continue;
+                    }
+                    let candidate = path.join(&item.name);
+                    let error = read_sample(&candidate).err();
+                    files.push(FirmwareEntry {
+                        name: item.name,
+                        bytes: Some(item.size),
+                        error,
+                    });
+                }
+                files.sort_by(|left, right| left.name.cmp(&right.name));
+                return Ok(FirmwareSource {
+                    path,
+                    files,
+                    listing_source: "python_helper",
+                });
+            }
             if let Ok(items) = spm_selftest::cmd_util::list_dir_win32(&path) {
                 for item in items {
                     if item.is_dir || !firmware_candidate(&item.name) {

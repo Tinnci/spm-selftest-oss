@@ -467,13 +467,21 @@ pub fn find_mtk_companion_files(
                 .map(|entry| entry.path())
                 .collect(),
             Err(_) if cfg!(windows) && is_remote_path(dir) => {
-                match crate::cmd_util::list_dir_win32(dir) {
-                    Ok(items) => items
+                if let Ok(res) = crate::cmd_util::list_dir_python(dir) {
+                    res.entries
                         .into_iter()
                         .filter(|item| !item.is_dir)
                         .map(|item| dir.join(item.name))
-                        .collect(),
-                    Err(_) => continue,
+                        .collect()
+                } else {
+                    match crate::cmd_util::list_dir_win32(dir) {
+                        Ok(items) => items
+                            .into_iter()
+                            .filter(|item| !item.is_dir)
+                            .map(|item| dir.join(item.name))
+                            .collect(),
+                        Err(_) => continue,
+                    }
                 }
             }
             Err(_) => continue,
@@ -985,6 +993,17 @@ fn collect_directory_entries(
                 && is_remote_path(root)
                 && error.kind() == std::io::ErrorKind::PermissionDenied =>
         {
+            if let Ok(res) = crate::cmd_util::list_dir_python(root) {
+                for item in res.entries {
+                    let path = root.join(&item.name);
+                    if item.is_dir && depth == 0 {
+                        collect_directory_entries(&path, 1, out)?;
+                    } else if !item.is_dir {
+                        out.push((path, item.name, item.size));
+                    }
+                }
+                return Ok(());
+            }
             if let Ok(items) = crate::cmd_util::list_dir_win32(root) {
                 for item in items {
                     let path = root.join(&item.name);

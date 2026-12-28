@@ -747,7 +747,7 @@
   "selftest.error.record_missing": "That record no longer exists.",
   "selftest.error.io_failed": "The records folder could not be read or written.",
   "selftest.error.path_not_found": "The release folder or ZIP path does not exist.",
-  "selftest.error.invalid_release_source": "The selected path is not a release folder or ZIP file.",
+  "selftest.error.invalid_release_source": "The selected path is not a release folder or target_files ZIP file.",
   "selftest.error.source_access_denied": "Access to the release folder or SMB share was denied. Check your Windows SMB session credentials and permissions.",
   "selftest.error.source_unreachable": "The release folder or network share is unreachable. Check network connectivity, host name, or timeouts.",
   "selftest.error.source_io_failed": "Failed to read release source metadata.",

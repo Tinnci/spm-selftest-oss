@@ -79,9 +79,22 @@ fn fs_path(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+fn is_unc_path_str(text: &str) -> bool {
+    let rest = if let Some(r) = text.strip_prefix(r"\\?\UNC\") {
+        r
+    } else if text.starts_with(r"\\?\") {
+        return false;
+    } else if let Some(r) = text.strip_prefix(r"\\") {
+        r
+    } else {
+        return false;
+    };
+    let mut parts = rest.split(['\\', '/']).filter(|part| !part.is_empty());
+    parts.next().is_some() && parts.next().is_some()
+}
+
 fn is_unc_path(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) || text.starts_with(r"\\?\UNC\")
+    is_unc_path_str(&path.to_string_lossy())
 }
 
 fn classify_source_io_error(err: &std::io::Error) -> &'static str {
@@ -125,133 +138,23 @@ fn format_source_io_message(
     msg
 }
 
-fn list_unc_with_find_first_file(path: &Path) -> Result<Vec<(String, bool)>, String> {
-    crate::cmd_util::list_dir_win32(path)
-        .map(|entries| entries.into_iter().map(|e| (e.name, e.is_dir)).collect())
-}
-
-#[cfg(windows)]
-fn list_unc_with_cmd_dir(path: &Path) -> Result<Vec<String>, String> {
-    use std::ffi::OsString;
-    use std::io::Read;
-    use std::os::windows::ffi::OsStringExt;
-    use std::os::windows::process::CommandExt;
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    let text = path
-        .to_str()
-        .ok_or_else(|| "cmd_dir=skipped(non_utf8)".to_owned())?;
-    if text
-        .chars()
-        .any(|c| c.is_control() || "\"%!?*&|<>^".contains(c))
-    {
-        return Err("cmd_dir=skipped(unsafe_chars)".to_owned());
-    }
-    let cleaned = text
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .unwrap_or_else(|| text.to_owned());
-    let arg = format!(r"{}\*", cleaned.trim_end_matches(['\\', '/']));
-    let cmd_exe = std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("cmd.exe"))
-        .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("cmd.exe"));
-    let mut cmd = crate::cmd_util::hidden_std_command(cmd_exe);
-    cmd.args(["/d", "/u", "/v:off", "/c"])
-        .env_remove("DIRCMD")
-        .env("SPM_SELFTEST_LIST_PATH", arg)
-        .raw_arg(r#"dir /a:-d-l /b "%SPM_SELFTEST_LIST_PATH%""#)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| format!("cmd_dir=spawn_err({err})"))?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let stdout_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut out) = stdout_pipe {
-            let _ = out.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut err) = stderr_pipe {
-            let _ = err.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("cmd_dir=timeout(8s)".to_owned());
-            }
-            Err(err) => return Err(format!("cmd_dir=wait_err({err})")),
-        }
-    };
-    let stdout_bytes = stdout_reader.join().unwrap_or_default();
-    let stderr_bytes = stderr_reader.join().unwrap_or_default();
-    let decode = |bytes: &[u8]| -> String {
-        let (words, _) = bytes.as_chunks::<2>();
-        let utf16: Vec<u16> = words.iter().copied().map(u16::from_le_bytes).collect();
-        let slice = utf16.strip_prefix(&[0xfeff]).unwrap_or(&utf16);
-        OsString::from_wide(slice).to_string_lossy().into_owned()
-    };
-    if status.success() {
-        let names = decode(&stdout_bytes)
-            .lines()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect();
-        Ok(names)
-    } else {
-        let stderr = decode(&stderr_bytes)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
-        let detail: String = stderr.chars().take(120).collect();
-        let code = status
-            .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "unknown".to_owned());
-        if detail.is_empty() {
-            Err(format!("cmd_dir=err(exit={code})"))
-        } else {
-            Err(format!("cmd_dir=err(exit={code}):{detail}"))
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn list_unc_with_cmd_dir(_path: &Path) -> Result<Vec<String>, String> {
-    Err("cmd_dir=unsupported".to_owned())
-}
-
-#[cfg(windows)]
-fn probe_unc_with_cmd_dir(path: &Path) -> Option<String> {
+fn probe_unc_with_python_or_win32(path: &Path) -> Option<String> {
     if !is_unc_path(path) {
         return None;
     }
-    match list_unc_with_cmd_dir(path) {
-        Ok(names) => Some(format!("cmd_dir=ok(entries={})", names.len())),
-        Err(err) => Some(err),
+    match crate::cmd_util::list_dir_python(path) {
+        Ok(res) => Some(format!(
+            "python_helper=ok(entries={},stat_ms={},scandir_ms={},spawn_ms={})",
+            res.entries.len(),
+            res.stat_ms,
+            res.scandir_ms,
+            res.spawn_overhead_ms
+        )),
+        Err(py_err) => match crate::cmd_util::list_dir_win32(path) {
+            Ok(entries) => Some(format!("{py_err} find_first=ok(entries={})", entries.len())),
+            Err(win_err) => Some(format!("{py_err} {win_err}")),
+        },
     }
-}
-
-#[cfg(not(windows))]
-fn probe_unc_with_cmd_dir(_path: &Path) -> Option<String> {
-    None
 }
 
 pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
@@ -261,15 +164,29 @@ pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
         Err(err) => {
             let probe = if is_unc_path(root) {
                 if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
-                    match list_unc_with_find_first_file(root) {
-                        Ok(_entries) => return Ok(true),
-                        Err(find_err) => match list_unc_with_cmd_dir(root) {
-                            Ok(_names) => return Ok(true),
-                            Err(cmd_err) => Some(format!("{find_err} {cmd_err}")),
+                    match crate::cmd_util::list_dir_python(root) {
+                        Ok(res) => {
+                            if res.is_dir {
+                                return Ok(true);
+                            }
+                            if root
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                            {
+                                return Ok(false);
+                            }
+                            return Err(SelfTestError::with_message(
+                                "invalid_release_source",
+                                format!("path={}", root.display()),
+                            ));
+                        }
+                        Err(py_err) => match crate::cmd_util::list_dir_win32(root) {
+                            Ok(_entries) => return Ok(true),
+                            Err(win_err) => Some(format!("{py_err} {win_err}")),
                         },
                     }
                 } else {
-                    probe_unc_with_cmd_dir(root)
+                    probe_unc_with_python_or_win32(root)
                 }
             } else {
                 None
@@ -955,10 +872,10 @@ fn collect_release_dir_files_with_sizes(
         Err(err) => {
             let probe = if is_unc_path(dir) {
                 if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
-                    match crate::cmd_util::list_dir_win32(dir) {
-                        Ok(items) => {
+                    match crate::cmd_util::list_dir_python(dir) {
+                        Ok(res) => {
                             let mut fallback_files = Vec::new();
-                            for item in items {
+                            for item in res.entries {
                                 if !item.is_dir {
                                     let p = dir.join(item.name);
                                     sizes.insert(p.clone(), item.size);
@@ -968,18 +885,24 @@ fn collect_release_dir_files_with_sizes(
                             fallback_files.sort();
                             return Ok((fallback_files, sizes));
                         }
-                        Err(find_err) => match list_unc_with_cmd_dir(dir) {
-                            Ok(names) => {
-                                let mut fallback_files: Vec<PathBuf> =
-                                    names.into_iter().map(|name| dir.join(name)).collect();
+                        Err(py_err) => match crate::cmd_util::list_dir_win32(dir) {
+                            Ok(items) => {
+                                let mut fallback_files = Vec::new();
+                                for item in items {
+                                    if !item.is_dir {
+                                        let p = dir.join(item.name);
+                                        sizes.insert(p.clone(), item.size);
+                                        fallback_files.push(p);
+                                    }
+                                }
                                 fallback_files.sort();
                                 return Ok((fallback_files, sizes));
                             }
-                            Err(cmd_err) => Some(format!("{find_err} {cmd_err}")),
+                            Err(win_err) => Some(format!("{py_err} {win_err}")),
                         },
                     }
                 } else {
-                    probe_unc_with_cmd_dir(dir)
+                    probe_unc_with_python_or_win32(dir)
                 }
             } else {
                 None
@@ -2780,6 +2703,17 @@ mod tests {
         assert!(msg.contains(r"path=\\192.168.11.66\share\E6751SM_A"));
         assert!(msg.contains("os_error=1326"));
         assert!(msg.contains("cmd_dir=err(exit=1):Access is denied"));
+    }
+
+    #[test]
+    fn is_unc_path_requires_server_and_share() {
+        assert!(!is_unc_path_str(r"\\"));
+        assert!(!is_unc_path_str(r"\\192.168.11.66"));
+        assert!(!is_unc_path_str(r"\\192.168.11.66\"));
+        assert!(is_unc_path_str(r"\\192.168.11.66\share"));
+        assert!(is_unc_path_str(r"\\192.168.11.66\share\sub"));
+        assert!(is_unc_path_str(r"\\?\UNC\192.168.11.66\share\sub"));
+        assert!(!is_unc_path_str(r"\\?\C:\local"));
     }
 
     #[test]
