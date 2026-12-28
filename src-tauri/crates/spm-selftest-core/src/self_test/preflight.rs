@@ -389,7 +389,7 @@ pub fn self_test_prescan_release(
         });
     }
 
-    let files = collect_release_dir_files(&root, &|_| {
+    let (files, known_sizes) = collect_release_dir_files_with_sizes(&root, &|_| {
         if cancel() {
             Err(SelfTestError::new("cancelled"))
         } else {
@@ -409,7 +409,11 @@ pub fn self_test_prescan_release(
             if file_name.is_empty() {
                 continue;
             }
-            let size_bytes = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+            let size_bytes = known_sizes
+                .get(p)
+                .copied()
+                .or_else(|| fs::metadata(p).ok().map(|m| m.len()))
+                .unwrap_or(0);
             by_role.entry(role).or_default().push(PrescanCandidate {
                 file_name,
                 size_bytes,
@@ -466,6 +470,7 @@ struct ResolvedPreflightSource {
     source_kind: String,
     target_files_path: Option<PathBuf>,
     dir_files: Vec<PathBuf>,
+    dir_sizes: BTreeMap<PathBuf, u64>,
     deliverables: Vec<ReleaseDeliverable>,
     checks: Vec<SelfTestCheck>,
     target_files_error: Option<(String, String)>,
@@ -501,13 +506,14 @@ fn resolve_preflight_source(
     #[cfg(feature = "perf-tracing")]
     let _span = tracing::info_span!("preflight.resolve_source", directory).entered();
     if !directory {
-        let size = fs::metadata(root).map(|m| m.len()).unwrap_or(0);
+        let size_opt = fs::metadata(root).ok().map(|m| m.len());
+        let size = size_opt.unwrap_or(0);
         let file_name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| "target_files.zip".to_owned());
-        let (status, detail) = if size == 0 {
+        let (status, detail) = if size_opt == Some(0) {
             ("corrupt".to_owned(), "empty archive".to_owned())
         } else {
             ("ok".to_owned(), String::new())
@@ -534,13 +540,14 @@ fn resolve_preflight_source(
             source_kind: "target_files_zip".to_owned(),
             target_files_path: Some(root.to_path_buf()),
             dir_files: Vec::new(),
+            dir_sizes: BTreeMap::new(),
             deliverables,
             checks,
             target_files_error,
         });
     }
 
-    let mut files = collect_release_dir_files(root, progress)?;
+    let (mut files, dir_sizes) = collect_release_dir_files_with_sizes(root, progress)?;
     let candidates: Vec<_> = files
         .iter()
         .filter(|p| classify_file_role(p) == Some("target_files"))
@@ -580,6 +587,7 @@ fn resolve_preflight_source(
         source_kind: "directory".to_owned(),
         target_files_path: tf,
         dir_files: files,
+        dir_sizes,
         deliverables: Vec::new(),
         checks: Vec::new(),
         target_files_error: None,
@@ -818,6 +826,7 @@ pub fn self_test_preflight_release_with_events(
         evaluate_directory_deliverables(
             &root,
             &source.dir_files,
+            &source.dir_sizes,
             &platform_hint,
             &metadata.props,
             metadata.kernel_release.as_deref(),
@@ -934,33 +943,37 @@ fn normalize_input_path(raw: &str) -> String {
         .to_owned()
 }
 
-fn collect_release_dir_files(
+fn collect_release_dir_files_with_sizes(
     dir: &Path,
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
-) -> Result<Vec<PathBuf>, SelfTestError> {
+) -> Result<(Vec<PathBuf>, BTreeMap<PathBuf, u64>), SelfTestError> {
     let mut files = Vec::new();
+    let mut sizes = BTreeMap::new();
     let target = fs_path(dir);
     let entries = match fs::read_dir(&target) {
         Ok(entries) => entries,
         Err(err) => {
             let probe = if is_unc_path(dir) {
                 if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
-                    match list_unc_with_find_first_file(dir) {
+                    match crate::cmd_util::list_dir_win32(dir) {
                         Ok(items) => {
-                            let mut fallback_files: Vec<PathBuf> = items
-                                .into_iter()
-                                .filter(|(_, is_dir)| !*is_dir)
-                                .map(|(name, _)| dir.join(name))
-                                .collect();
+                            let mut fallback_files = Vec::new();
+                            for item in items {
+                                if !item.is_dir {
+                                    let p = dir.join(item.name);
+                                    sizes.insert(p.clone(), item.size);
+                                    fallback_files.push(p);
+                                }
+                            }
                             fallback_files.sort();
-                            return Ok(fallback_files);
+                            return Ok((fallback_files, sizes));
                         }
                         Err(find_err) => match list_unc_with_cmd_dir(dir) {
                             Ok(names) => {
                                 let mut fallback_files: Vec<PathBuf> =
                                     names.into_iter().map(|name| dir.join(name)).collect();
                                 fallback_files.sort();
-                                return Ok(fallback_files);
+                                return Ok((fallback_files, sizes));
                             }
                             Err(cmd_err) => Some(format!("{find_err} {cmd_err}")),
                         },
@@ -987,6 +1000,9 @@ fn collect_release_dir_files(
         })?;
         let p = entry.path();
         if p.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                sizes.insert(p.clone(), meta.len());
+            }
             files.push(p);
         } else if p.is_dir() {
             match fs::read_dir(&p) {
@@ -998,19 +1014,23 @@ fn collect_release_dir_files(
                             && let Some(role) = classify_file_role(&sp)
                             && matches!(role, "vendor_boot_debug" | "vendor_boot")
                         {
+                            if let Ok(meta) = sub_entry.metadata() {
+                                sizes.insert(sp.clone(), meta.len());
+                            }
                             files.push(sp);
                         }
                     }
                 }
                 Err(_) if cfg!(windows) && is_unc_path(&p) => {
-                    if let Ok(sub_items) = list_unc_with_find_first_file(&p) {
-                        for (name, is_dir) in sub_items {
+                    if let Ok(sub_items) = crate::cmd_util::list_dir_win32(&p) {
+                        for item in sub_items {
                             progress(0)?;
-                            if !is_dir {
-                                let sp = p.join(name);
+                            if !item.is_dir {
+                                let sp = p.join(item.name);
                                 if let Some(role) = classify_file_role(&sp)
                                     && matches!(role, "vendor_boot_debug" | "vendor_boot")
                                 {
+                                    sizes.insert(sp.clone(), item.size);
                                     files.push(sp);
                                 }
                             }
@@ -1022,7 +1042,7 @@ fn collect_release_dir_files(
         }
     }
     files.sort();
-    Ok(files)
+    Ok((files, sizes))
 }
 
 fn classify_file_role(path: &Path) -> Option<&'static str> {
@@ -1517,6 +1537,7 @@ fn detect_platform_hint(
 fn evaluate_directory_deliverables(
     root: &Path,
     files: &[PathBuf],
+    known_sizes: &BTreeMap<PathBuf, u64>,
     platform_hint: &str,
     prop_map: &BTreeMap<String, String>,
     kernel_release: Option<&str>,
@@ -1581,7 +1602,11 @@ fn evaluate_directory_deliverables(
         let is_checklist_role = CHECKLIST_ROLES.contains(&role);
         let is_required = required_roles.contains(&role);
         if let Some(path) = by_role.get(role) {
-            let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let size_opt = known_sizes
+                .get(path)
+                .copied()
+                .or_else(|| fs::metadata(path).ok().map(|m| m.len()));
+            let size = size_opt.unwrap_or(0);
             let file_name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1605,7 +1630,7 @@ fn evaluate_directory_deliverables(
                 && err_file == &file_name
             {
                 ("corrupt".to_owned(), err_detail.clone(), None)
-            } else if size == 0 {
+            } else if size_opt == Some(0) {
                 ("corrupt".to_owned(), "0 bytes".to_owned(), None)
             } else if let Err(err) = inspect_file_magic(path, is_zip, role) {
                 ("corrupt".to_owned(), err, None)
@@ -2657,6 +2682,7 @@ mod tests {
         evaluate_directory_deliverables(
             &dir,
             &source.dir_files,
+            &source.dir_sizes,
             "mtk",
             &meta.props,
             meta.kernel_release.as_deref(),

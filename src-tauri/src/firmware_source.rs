@@ -81,6 +81,7 @@ pub async fn check_firmware_source(
                     bytes: Some(metadata.len()),
                     error: None,
                 }],
+                listing_source: "file",
             });
         }
         inspect_source(path)
@@ -93,6 +94,8 @@ pub async fn check_firmware_source(
 pub struct FirmwareSource {
     path: PathBuf,
     files: Vec<FirmwareEntry>,
+    #[serde(rename = "listingSource")]
+    listing_source: &'static str,
 }
 
 #[derive(Serialize)]
@@ -151,7 +154,11 @@ async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
             })
             .collect();
         files.sort_by(|left, right| left.name.cmp(&right.name));
-        return Ok(FirmwareSource { path, files });
+        return Ok(FirmwareSource {
+            path,
+            files,
+            listing_source: "win32_find",
+        });
     }
     let argument = cmd_directory_argument(&path)?;
     let mut system_dir = [0; 260];
@@ -193,7 +200,11 @@ async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
         })
         .collect();
     files.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(FirmwareSource { path, files })
+    Ok(FirmwareSource {
+        path,
+        files,
+        listing_source: "cmd_dir",
+    })
 }
 
 fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
@@ -222,7 +233,11 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
                     });
                 }
                 files.sort_by(|left, right| left.name.cmp(&right.name));
-                return Ok(FirmwareSource { path, files });
+                return Ok(FirmwareSource {
+                    path,
+                    files,
+                    listing_source: "win32_find",
+                });
             }
             return Err(inspect(error));
         }
@@ -247,7 +262,11 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
         });
     }
     files.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(FirmwareSource { path, files })
+    Ok(FirmwareSource {
+        path,
+        files,
+        listing_source: "read_dir",
+    })
 }
 
 fn firmware_candidate(name: &str) -> bool {
