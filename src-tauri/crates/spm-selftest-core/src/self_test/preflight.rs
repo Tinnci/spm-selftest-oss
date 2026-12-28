@@ -124,29 +124,33 @@ fn format_source_io_message(
 }
 
 #[cfg(windows)]
-fn probe_unc_with_cmd_dir(path: &Path) -> Option<String> {
+fn list_unc_with_cmd_dir(path: &Path) -> Result<Vec<String>, String> {
     use std::ffi::OsString;
+    use std::io::Read;
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    if !is_unc_path(path) {
-        return None;
-    }
-    let text = path.to_str()?;
+    let text = path
+        .to_str()
+        .ok_or_else(|| "cmd_dir=skipped(non_utf8)".to_owned())?;
     if text
         .chars()
         .any(|c| c.is_control() || "\"%!?*&|<>^".contains(c))
     {
-        return Some("cmd_dir=skipped(unsafe_chars)".to_owned());
+        return Err("cmd_dir=skipped(unsafe_chars)".to_owned());
     }
     let cleaned = text
         .strip_prefix(r"\\?\UNC\")
         .map(|rest| format!(r"\\{rest}"))
         .unwrap_or_else(|| text.to_owned());
     let arg = format!(r"{}\*", cleaned.trim_end_matches(['\\', '/']));
-    let mut cmd = crate::cmd_util::hidden_std_command("cmd.exe");
+    let cmd_exe = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32").join("cmd.exe"))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("cmd.exe"));
+    let mut cmd = crate::cmd_util::hidden_std_command(cmd_exe);
     cmd.args(["/d", "/u", "/v:off", "/c"])
         .env_remove("DIRCMD")
         .env("SPM_SELFTEST_LIST_PATH", arg)
@@ -154,54 +158,87 @@ fn probe_unc_with_cmd_dir(path: &Path) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(err) => return Some(format!("cmd_dir=spawn_err({err})")),
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| format!("cmd_dir=spawn_err({err})"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut out) = stdout_pipe {
+            let _ = out.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut err) = stderr_pipe {
+            let _ = err.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Some("cmd_dir=timeout(5s)".to_owned());
+                return Err("cmd_dir=timeout(8s)".to_owned());
             }
-            Err(err) => return Some(format!("cmd_dir=wait_err({err})")),
+            Err(err) => return Err(format!("cmd_dir=wait_err({err})")),
         }
-    }
-    let output = match child.wait_with_output() {
-        Ok(out) => out,
-        Err(err) => return Some(format!("cmd_dir=output_err({err})")),
     };
+    let stdout_bytes = stdout_reader.join().unwrap_or_default();
+    let stderr_bytes = stderr_reader.join().unwrap_or_default();
     let decode = |bytes: &[u8]| -> String {
         let (words, _) = bytes.as_chunks::<2>();
         let utf16: Vec<u16> = words.iter().copied().map(u16::from_le_bytes).collect();
         let slice = utf16.strip_prefix(&[0xfeff]).unwrap_or(&utf16);
         OsString::from_wide(slice).to_string_lossy().into_owned()
     };
-    if output.status.success() {
-        let count = decode(&output.stdout).lines().count();
-        Some(format!("cmd_dir=ok(entries={count})"))
+    if status.success() {
+        let names = decode(&stdout_bytes)
+            .lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .collect();
+        Ok(names)
     } else {
-        let stderr = decode(&output.stderr)
+        let stderr = decode(&stderr_bytes)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
         let detail: String = stderr.chars().take(120).collect();
-        let code = output
-            .status
+        let code = status
             .code()
             .map(|c| c.to_string())
             .unwrap_or_else(|| "unknown".to_owned());
         if detail.is_empty() {
-            Some(format!("cmd_dir=err(exit={code})"))
+            Err(format!("cmd_dir=err(exit={code})"))
         } else {
-            Some(format!("cmd_dir=err(exit={code}):{detail}"))
+            Err(format!("cmd_dir=err(exit={code}):{detail}"))
         }
+    }
+}
+
+#[cfg(not(windows))]
+fn list_unc_with_cmd_dir(_path: &Path) -> Result<Vec<String>, String> {
+    Err("cmd_dir=unsupported".to_owned())
+}
+
+#[cfg(windows)]
+fn probe_unc_with_cmd_dir(path: &Path) -> Option<String> {
+    if !is_unc_path(path) {
+        return None;
+    }
+    match list_unc_with_cmd_dir(path) {
+        Ok(names) => Some(format!("cmd_dir=ok(entries={})", names.len())),
+        Err(err) => Some(err),
     }
 }
 
@@ -212,17 +249,27 @@ fn probe_unc_with_cmd_dir(_path: &Path) -> Option<String> {
 
 pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
     let target = fs_path(root);
-    let metadata = fs::metadata(&target).map_err(|err| {
-        let probe = if is_unc_path(root) {
-            probe_unc_with_cmd_dir(root)
-        } else {
-            None
-        };
-        SelfTestError::with_message(
-            classify_source_io_error(&err),
-            format_source_io_message(root, &err, probe.as_deref()),
-        )
-    })?;
+    let metadata = match fs::metadata(&target) {
+        Ok(meta) => meta,
+        Err(err) => {
+            let probe = if is_unc_path(root) {
+                if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
+                    match list_unc_with_cmd_dir(root) {
+                        Ok(_names) => return Ok(true),
+                        Err(cmd_err) => Some(cmd_err),
+                    }
+                } else {
+                    probe_unc_with_cmd_dir(root)
+                }
+            } else {
+                None
+            };
+            return Err(SelfTestError::with_message(
+                classify_source_io_error(&err),
+                format_source_io_message(root, &err, probe.as_deref()),
+            ));
+        }
+    };
     if metadata.is_dir() {
         return Ok(true);
     }
@@ -865,17 +912,32 @@ fn collect_release_dir_files(
 ) -> Result<Vec<PathBuf>, SelfTestError> {
     let mut files = Vec::new();
     let target = fs_path(dir);
-    let entries = fs::read_dir(&target).map_err(|err| {
-        let probe = if is_unc_path(dir) {
-            probe_unc_with_cmd_dir(dir)
-        } else {
-            None
-        };
-        SelfTestError::with_message(
-            "read_dir_failed",
-            format_source_io_message(dir, &err, probe.as_deref()),
-        )
-    })?;
+    let entries = match fs::read_dir(&target) {
+        Ok(entries) => entries,
+        Err(err) => {
+            let probe = if is_unc_path(dir) {
+                if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
+                    match list_unc_with_cmd_dir(dir) {
+                        Ok(names) => {
+                            let mut fallback_files: Vec<PathBuf> =
+                                names.into_iter().map(|name| dir.join(name)).collect();
+                            fallback_files.sort();
+                            return Ok(fallback_files);
+                        }
+                        Err(cmd_err) => Some(cmd_err),
+                    }
+                } else {
+                    probe_unc_with_cmd_dir(dir)
+                }
+            } else {
+                None
+            };
+            return Err(SelfTestError::with_message(
+                "read_dir_failed",
+                format_source_io_message(dir, &err, probe.as_deref()),
+            ));
+        }
+    };
     for entry in entries {
         progress(0)?;
         let entry = entry.map_err(|err| {
