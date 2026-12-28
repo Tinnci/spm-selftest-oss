@@ -1,6 +1,105 @@
 use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
 use std::process::{Child, Command};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Win32DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[cfg(windows)]
+pub fn list_dir_win32(path: &Path) -> Result<Vec<Win32DirEntry>, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const ERROR_NO_MORE_FILES: u32 = 18;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[repr(C)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct Win32FindDataW {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTime,
+        ft_last_access_time: FileTime,
+        ft_last_write_time: FileTime,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        dw_reserved0: u32,
+        dw_reserved1: u32,
+        c_file_name: [u16; 260],
+        c_alternate_file_name: [u16; 14],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FindFirstFileW(
+            lp_file_name: *const u16,
+            lp_find_file_data: *mut Win32FindDataW,
+        ) -> isize;
+        fn FindNextFileW(h_find_file: isize, lp_find_file_data: *mut Win32FindDataW) -> i32;
+        fn FindClose(h_find_file: isize) -> i32;
+        fn GetLastError() -> u32;
+    }
+
+    let text = path
+        .to_str()
+        .ok_or_else(|| "find_first=skipped(non_utf8)".to_owned())?;
+    let cleaned = text.trim_end_matches(['\\', '/']);
+    let pattern = format!(r"{cleaned}\*");
+    let wide: Vec<u16> = OsStr::new(&pattern)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut data = unsafe { std::mem::zeroed::<Win32FindDataW>() };
+    let handle = unsafe { FindFirstFileW(wide.as_ptr(), &raw mut data) };
+    if handle == INVALID_HANDLE_VALUE {
+        let code = unsafe { GetLastError() };
+        return Err(format!("find_first=err({code})"));
+    }
+    let mut entries = Vec::new();
+    loop {
+        let len = data
+            .c_file_name
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(data.c_file_name.len());
+        let name = String::from_utf16_lossy(&data.c_file_name[..len]);
+        if name != "." && name != ".." {
+            let is_dir = (data.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            let is_reparse = (data.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+            if !is_reparse {
+                let size = ((data.n_file_size_high as u64) << 32) | (data.n_file_size_low as u64);
+                entries.push(Win32DirEntry { name, is_dir, size });
+            }
+        }
+        let ok = unsafe { FindNextFileW(handle, &raw mut data) };
+        if ok == 0 {
+            let code = unsafe { GetLastError() };
+            unsafe {
+                FindClose(handle);
+            }
+            if code != ERROR_NO_MORE_FILES {
+                return Err(format!("find_next=err({code})"));
+            }
+            break;
+        }
+    }
+    Ok(entries)
+}
+
+#[cfg(not(windows))]
+pub fn list_dir_win32(_path: &Path) -> Result<Vec<Win32DirEntry>, String> {
+    Err("find_first=unsupported".to_owned())
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;

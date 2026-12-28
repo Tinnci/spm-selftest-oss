@@ -125,6 +125,11 @@ fn format_source_io_message(
     msg
 }
 
+fn list_unc_with_find_first_file(path: &Path) -> Result<Vec<(String, bool)>, String> {
+    crate::cmd_util::list_dir_win32(path)
+        .map(|entries| entries.into_iter().map(|e| (e.name, e.is_dir)).collect())
+}
+
 #[cfg(windows)]
 fn list_unc_with_cmd_dir(path: &Path) -> Result<Vec<String>, String> {
     use std::ffi::OsString;
@@ -256,9 +261,12 @@ pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
         Err(err) => {
             let probe = if is_unc_path(root) {
                 if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
-                    match list_unc_with_cmd_dir(root) {
-                        Ok(_names) => return Ok(true),
-                        Err(cmd_err) => Some(cmd_err),
+                    match list_unc_with_find_first_file(root) {
+                        Ok(_entries) => return Ok(true),
+                        Err(find_err) => match list_unc_with_cmd_dir(root) {
+                            Ok(_names) => return Ok(true),
+                            Err(cmd_err) => Some(format!("{find_err} {cmd_err}")),
+                        },
                     }
                 } else {
                     probe_unc_with_cmd_dir(root)
@@ -937,14 +945,25 @@ fn collect_release_dir_files(
         Err(err) => {
             let probe = if is_unc_path(dir) {
                 if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
-                    match list_unc_with_cmd_dir(dir) {
-                        Ok(names) => {
-                            let mut fallback_files: Vec<PathBuf> =
-                                names.into_iter().map(|name| dir.join(name)).collect();
+                    match list_unc_with_find_first_file(dir) {
+                        Ok(items) => {
+                            let mut fallback_files: Vec<PathBuf> = items
+                                .into_iter()
+                                .filter(|(_, is_dir)| !*is_dir)
+                                .map(|(name, _)| dir.join(name))
+                                .collect();
                             fallback_files.sort();
                             return Ok(fallback_files);
                         }
-                        Err(cmd_err) => Some(cmd_err),
+                        Err(find_err) => match list_unc_with_cmd_dir(dir) {
+                            Ok(names) => {
+                                let mut fallback_files: Vec<PathBuf> =
+                                    names.into_iter().map(|name| dir.join(name)).collect();
+                                fallback_files.sort();
+                                return Ok(fallback_files);
+                            }
+                            Err(cmd_err) => Some(format!("{find_err} {cmd_err}")),
+                        },
                     }
                 } else {
                     probe_unc_with_cmd_dir(dir)
@@ -969,18 +988,36 @@ fn collect_release_dir_files(
         let p = entry.path();
         if p.is_file() {
             files.push(p);
-        } else if p.is_dir()
-            && let Ok(sub) = fs::read_dir(&p)
-        {
-            for sub_entry in sub.flatten() {
-                progress(0)?;
-                let sp = sub_entry.path();
-                if sp.is_file()
-                    && let Some(role) = classify_file_role(&sp)
-                    && matches!(role, "vendor_boot_debug" | "vendor_boot")
-                {
-                    files.push(sp);
+        } else if p.is_dir() {
+            match fs::read_dir(&p) {
+                Ok(sub) => {
+                    for sub_entry in sub.flatten() {
+                        progress(0)?;
+                        let sp = sub_entry.path();
+                        if sp.is_file()
+                            && let Some(role) = classify_file_role(&sp)
+                            && matches!(role, "vendor_boot_debug" | "vendor_boot")
+                        {
+                            files.push(sp);
+                        }
+                    }
                 }
+                Err(_) if cfg!(windows) && is_unc_path(&p) => {
+                    if let Ok(sub_items) = list_unc_with_find_first_file(&p) {
+                        for (name, is_dir) in sub_items {
+                            progress(0)?;
+                            if !is_dir {
+                                let sp = p.join(name);
+                                if let Some(role) = classify_file_role(&sp)
+                                    && matches!(role, "vendor_boot_debug" | "vendor_boot")
+                                {
+                                    files.push(sp);
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(_) => {}
             }
         }
     }

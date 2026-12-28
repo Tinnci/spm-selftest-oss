@@ -460,14 +460,24 @@ pub fn find_mtk_companion_files(
         search_dirs.push(parent.to_path_buf());
     }
     for dir in &search_dirs {
-        let Ok(entries) = fs::read_dir(dir) else {
-            continue;
+        let mut names: Vec<PathBuf> = match fs::read_dir(dir) {
+            Ok(entries) => entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                .map(|entry| entry.path())
+                .collect(),
+            Err(_) if cfg!(windows) && is_remote_path(dir) => {
+                match crate::cmd_util::list_dir_win32(dir) {
+                    Ok(items) => items
+                        .into_iter()
+                        .filter(|item| !item.is_dir)
+                        .map(|item| dir.join(item.name))
+                        .collect(),
+                    Err(_) => continue,
+                }
+            }
+            Err(_) => continue,
         };
-        let mut names: Vec<_> = entries
-            .flatten()
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
-            .map(|entry| entry.path())
-            .collect();
         names.sort();
         for file in names {
             let name = file
@@ -968,8 +978,36 @@ fn collect_directory_entries(
     depth: usize,
     out: &mut Vec<(PathBuf, String, u64)>,
 ) -> Result<(), String> {
-    let entries = fs::read_dir(root)
-        .map_err(|error| format!("Could not read directory {}: {error}", root.display()))?;
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error)
+            if cfg!(windows)
+                && is_remote_path(root)
+                && error.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            if let Ok(items) = crate::cmd_util::list_dir_win32(root) {
+                for item in items {
+                    let path = root.join(&item.name);
+                    if item.is_dir && depth == 0 {
+                        collect_directory_entries(&path, 1, out)?;
+                    } else if !item.is_dir {
+                        out.push((path, item.name, item.size));
+                    }
+                }
+                return Ok(());
+            }
+            return Err(format!(
+                "Could not read directory {}: {error}",
+                root.display()
+            ));
+        }
+        Err(error) => {
+            return Err(format!(
+                "Could not read directory {}: {error}",
+                root.display()
+            ));
+        }
+    };
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
         let kind = entry.file_type().map_err(|error| error.to_string())?;

@@ -138,6 +138,21 @@ async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
     if !remote(&path) {
         return Err("CMD listing accepts Windows network shares and mapped network drives.".into());
     }
+    if let Ok(entries) = spm_selftest::cmd_util::list_dir_win32(&path) {
+        let mut files: Vec<_> = entries
+            .into_iter()
+            .filter(|entry| {
+                !entry.is_dir && firmware_candidate(&entry.name) && file_name(&entry.name).is_ok()
+            })
+            .map(|entry| FirmwareEntry {
+                name: entry.name,
+                bytes: Some(entry.size),
+                error: None,
+            })
+            .collect();
+        files.sort_by(|left, right| left.name.cmp(&right.name));
+        return Ok(FirmwareSource { path, files });
+    }
     let argument = cmd_directory_argument(&path)?;
     let mut system_dir = [0; 260];
     let length =
@@ -186,7 +201,34 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
         format!("Could not list firmware folder {}: {error}", path.display())
     };
     let mut files = Vec::new();
-    for entry in fs::read_dir(&path).map_err(inspect)? {
+    let entries = match fs::read_dir(&path) {
+        Ok(entries) => entries,
+        Err(error)
+            if cfg!(windows)
+                && remote(&path)
+                && error.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            if let Ok(items) = spm_selftest::cmd_util::list_dir_win32(&path) {
+                for item in items {
+                    if item.is_dir || !firmware_candidate(&item.name) {
+                        continue;
+                    }
+                    let candidate = path.join(&item.name);
+                    let error = read_sample(&candidate).err();
+                    files.push(FirmwareEntry {
+                        name: item.name,
+                        bytes: Some(item.size),
+                        error,
+                    });
+                }
+                files.sort_by(|left, right| left.name.cmp(&right.name));
+                return Ok(FirmwareSource { path, files });
+            }
+            return Err(inspect(error));
+        }
+        Err(error) => return Err(inspect(error)),
+    };
+    for entry in entries {
         let entry = entry.map_err(inspect)?;
         let candidate = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
