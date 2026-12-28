@@ -872,14 +872,22 @@ fn collect_release_dir_files_with_sizes(
         Err(err) => {
             let probe = if is_unc_path(dir) {
                 if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
-                    match crate::cmd_util::list_dir_python(dir) {
+                    match crate::smb_worker::list_dir(dir, 1) {
                         Ok(res) => {
                             let mut fallback_files = Vec::new();
                             for item in res.entries {
                                 if !item.is_dir {
-                                    let p = dir.join(item.name);
-                                    sizes.insert(p.clone(), item.size);
-                                    fallback_files.push(p);
+                                    let p = dir.join(item.rel.replace('/', r"\"));
+                                    let is_top = !item.rel.contains('/');
+                                    let keep = is_top
+                                        || matches!(
+                                            classify_file_role(&p),
+                                            Some("vendor_boot_debug" | "vendor_boot")
+                                        );
+                                    if keep {
+                                        sizes.insert(p.clone(), item.size);
+                                        fallback_files.push(p);
+                                    }
                                 }
                             }
                             fallback_files.sort();
@@ -1019,7 +1027,27 @@ fn is_valid_zip_magic(head: &[u8]) -> bool {
 }
 
 fn inspect_file_magic(path: &Path, is_zip: bool, role: &str) -> Result<(), String> {
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if cfg!(windows)
+                && is_unc_path(path)
+                && err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            let magic = crate::smb_worker::read_magic(path, 16)?;
+            if magic.magic == "tsd" {
+                return Err("tsd encrypted header detected".to_owned());
+            }
+            if is_zip && magic.magic != "zip" {
+                return Err("invalid zip magic".to_owned());
+            }
+            if matches!(role, "vendor_boot_debug" | "vendor_boot") && magic.magic != "vndrboot" {
+                return Err("invalid vendor_boot magic".to_owned());
+            }
+            return Ok(());
+        }
+        Err(err) => return Err(err.to_string()),
+    };
     let mut head = [0u8; 16];
     let n = file.read(&mut head).map_err(|e| e.to_string())?;
     let slice = &head[..n];
@@ -1053,7 +1081,22 @@ fn verify_zip_crc32(
     path: &Path,
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
 ) -> Result<(), String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if cfg!(windows)
+                && is_unc_path(path)
+                && err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            let res = crate::smb_worker::zip_inspect(path, false, true)?;
+            if res.crc_ok {
+                return Ok(());
+            }
+            let member = res.bad_member.unwrap_or_else(|| "unknown".to_owned());
+            return Err(format!("{member}: crc mismatch"));
+        }
+        Err(err) => return Err(err.to_string()),
+    };
     let mut archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
     for idx in 0..archive.len() {
         if progress(0).is_err() {
@@ -1406,7 +1449,17 @@ fn verify_build_manifest(
 
 fn inspect_zip_central_dir(path: &Path) -> Result<usize, String> {
     inspect_file_magic(path, true, "zip")?;
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if cfg!(windows)
+                && is_unc_path(path)
+                && err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            return crate::smb_worker::zip_inspect(path, false, false).map(|r| r.entry_count);
+        }
+        Err(err) => return Err(err.to_string()),
+    };
     let archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
     Ok(archive.len())
 }
@@ -1872,8 +1925,16 @@ fn sha256_file(
     path: &Path,
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
 ) -> Result<Option<String>, SelfTestError> {
-    let Ok(mut file) = File::open(path) else {
-        return Ok(None);
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if cfg!(windows)
+                && is_unc_path(path)
+                && err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            return Ok(crate::smb_worker::sha256(path).ok().map(|r| r.sha256));
+        }
+        Err(_) => return Ok(None),
     };
 
     let mut hasher = Sha256::new();

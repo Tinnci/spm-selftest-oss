@@ -112,46 +112,6 @@ pub struct PythonDirResult {
 }
 
 #[cfg(windows)]
-const PYTHON_LIST_DIR_SCRIPT: &str = r#"
-import json, os, sys, time
-t_boot = time.monotonic()
-path = sys.argv[1]
-t0 = time.monotonic()
-try:
-    os.stat(path)
-    is_dir = os.path.isdir(path)
-except OSError as e:
-    print(json.dumps({"ok": False, "stage": "stat", "winerror": getattr(e, "winerror", None), "message": str(e)}), flush=True)
-    sys.exit(1)
-stat_ms = int((time.monotonic() - t0) * 1000)
-entries = []
-t1 = time.monotonic()
-if is_dir:
-    try:
-        with os.scandir(path) as it:
-            for e in it:
-                try:
-                    d = e.is_dir(follow_symlinks=False)
-                    sz = 0 if d else e.stat(follow_symlinks=False).st_size
-                    entries.append({"name": e.name, "is_dir": d, "size": sz})
-                except OSError:
-                    continue
-    except OSError as e:
-        print(json.dumps({"ok": False, "stage": "scandir", "winerror": getattr(e, "winerror", None), "message": str(e)}), flush=True)
-        sys.exit(1)
-scandir_ms = int((time.monotonic() - t1) * 1000)
-py_internal_ms = int((time.monotonic() - t_boot) * 1000)
-print(json.dumps({
-    "ok": True,
-    "is_dir": is_dir,
-    "entries": entries,
-    "stat_ms": stat_ms,
-    "scandir_ms": scandir_ms,
-    "py_internal_ms": py_internal_ms,
-}), flush=True)
-"#;
-
-#[cfg(windows)]
 pub fn find_embedded_python() -> Option<std::path::PathBuf> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")?;
     let base = std::path::PathBuf::from(local_app_data);
@@ -173,98 +133,11 @@ pub fn find_embedded_python() -> Option<std::path::PathBuf> {
     None
 }
 
-#[cfg(windows)]
 pub fn list_dir_python(path: &Path) -> Result<PythonDirResult, String> {
-    use std::io::Read;
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    #[derive(serde::Deserialize)]
-    struct RawEntry {
-        name: String,
-        is_dir: bool,
-        size: u64,
-    }
-
-    #[derive(serde::Deserialize)]
-    struct RawResponse {
-        ok: bool,
-        #[serde(default)]
-        is_dir: bool,
-        #[serde(default)]
-        entries: Vec<RawEntry>,
-        #[serde(default)]
-        stat_ms: u64,
-        #[serde(default)]
-        scandir_ms: u64,
-        #[serde(default)]
-        py_internal_ms: u64,
-        #[serde(default)]
-        stage: Option<String>,
-        #[serde(default)]
-        winerror: Option<u32>,
-        #[serde(default)]
-        message: Option<String>,
-    }
-
-    let python = find_embedded_python().ok_or_else(|| "python_helper=missing".to_owned())?;
-    let started = Instant::now();
-    let mut cmd = hidden_std_command(python);
-    cmd.args(["-I", "-S", "-X", "utf8", "-c", PYTHON_LIST_DIR_SCRIPT])
-        .arg(path)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| format!("python_helper=spawn_err({err})"))?;
-    let stdout_pipe = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut out) = stdout_pipe {
-            let _ = out.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("python_helper=timeout(8s)".to_owned());
-            }
-            Err(err) => return Err(format!("python_helper=wait_err({err})")),
-        }
-    };
-    let wall_ms = started.elapsed().as_millis() as u64;
-    let bytes = reader.join().unwrap_or_default();
-    let text = String::from_utf8_lossy(&bytes);
-    let Some(line) = text.lines().rev().find(|l| !l.trim().is_empty()) else {
-        return Err(format!("python_helper=empty(status={status})"));
-    };
-    let parsed: RawResponse =
-        serde_json::from_str(line).map_err(|err| format!("python_helper=parse_err({err})"))?;
-    if !parsed.ok {
-        let stage = parsed.stage.as_deref().unwrap_or("unknown");
-        let code = parsed
-            .winerror
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "none".to_owned());
-        let msg = parsed.message.unwrap_or_default();
-        let detail: String = msg.chars().take(120).collect();
-        return Err(format!(
-            "python_helper=err({stage},winerror={code}):{detail}"
-        ));
-    }
-    let spawn_overhead_ms = wall_ms.saturating_sub(parsed.py_internal_ms);
+    let res = crate::smb_worker::list_dir(path, 0)?;
     Ok(PythonDirResult {
-        is_dir: parsed.is_dir,
-        entries: parsed
+        is_dir: res.is_dir,
+        entries: res
             .entries
             .into_iter()
             .map(|e| Win32DirEntry {
@@ -273,16 +146,11 @@ pub fn list_dir_python(path: &Path) -> Result<PythonDirResult, String> {
                 size: e.size,
             })
             .collect(),
-        stat_ms: parsed.stat_ms,
-        scandir_ms: parsed.scandir_ms,
-        py_internal_ms: parsed.py_internal_ms,
-        spawn_overhead_ms,
+        stat_ms: res.stat_ms,
+        scandir_ms: res.scandir_ms,
+        py_internal_ms: res.py_internal_ms,
+        spawn_overhead_ms: res.spawn_overhead_ms,
     })
-}
-
-#[cfg(not(windows))]
-pub fn list_dir_python(_path: &Path) -> Result<PythonDirResult, String> {
-    Err("python_helper=unsupported".to_owned())
 }
 
 #[cfg(windows)]

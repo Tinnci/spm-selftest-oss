@@ -141,7 +141,7 @@ async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
     if !remote(&path) {
         return Err("CMD listing accepts Windows network shares and mapped network drives.".into());
     }
-    if let Ok(res) = spm_selftest::cmd_util::list_dir_python(&path) {
+    if let Ok(res) = spm_selftest::smb_worker::list_dir(&path, 0) {
         let mut files: Vec<_> = res
             .entries
             .into_iter()
@@ -158,7 +158,7 @@ async fn list_share_with_cmd(path: PathBuf) -> Result<FirmwareSource, String> {
         return Ok(FirmwareSource {
             path,
             files,
-            listing_source: "python_helper",
+            listing_source: "python_worker",
         });
     }
     if let Ok(entries) = spm_selftest::cmd_util::list_dir_win32(&path) {
@@ -239,7 +239,7 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
                 && remote(&path)
                 && error.kind() == std::io::ErrorKind::PermissionDenied =>
         {
-            if let Ok(res) = spm_selftest::cmd_util::list_dir_python(&path) {
+            if let Ok(res) = spm_selftest::smb_worker::list_dir(&path, 0) {
                 for item in res.entries {
                     if item.is_dir || !firmware_candidate(&item.name) {
                         continue;
@@ -256,7 +256,7 @@ fn inspect_source(path: PathBuf) -> Result<FirmwareSource, String> {
                 return Ok(FirmwareSource {
                     path,
                     files,
-                    listing_source: "python_helper",
+                    listing_source: "python_worker",
                 });
             }
             if let Ok(items) = spm_selftest::cmd_util::list_dir_win32(&path) {
@@ -327,7 +327,17 @@ fn probe_contents(file: &mut fs::File) -> Result<(), String> {
 }
 
 fn read_sample(path: &Path) -> Result<(), String> {
-    probe_contents(&mut open_firmware(path)?)
+    match fs::File::open(path) {
+        Ok(mut file) => probe_contents(&mut file),
+        Err(error)
+            if cfg!(windows)
+                && remote(path)
+                && error.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            spm_selftest::smb_worker::read_magic(path, 1).map(|_| ())
+        }
+        Err(error) => Err(format!("Could not open firmware file: {error}")),
+    }
 }
 
 fn file_name(selected: &str) -> Result<&Path, String> {
