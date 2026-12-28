@@ -43,6 +43,8 @@ pub struct PreflightInput {
     pub patch_reference: Option<String>,
     pub patch_valid_days: Option<u32>,
     pub baseline_id: Option<String>,
+    #[serde(default)]
+    pub verify_integrity: Option<bool>,
 }
 
 #[cfg(any(windows, test))]
@@ -772,7 +774,9 @@ pub fn self_test_preflight_release_with_events(
         patch_reference,
         patch_valid_days: _,
         baseline_id,
+        verify_integrity,
     } = input;
+    let verify_integrity = verify_integrity.unwrap_or(false);
     progress(1)?;
     let normalized = normalize_input_path(&path);
     if normalized.is_empty() {
@@ -804,11 +808,14 @@ pub fn self_test_preflight_release_with_events(
 
     if source.source_kind == "directory" {
         evaluate_directory_deliverables(
+            &root,
             &source.dir_files,
             &platform_hint,
             &metadata.props,
+            metadata.kernel_release.as_deref(),
             metadata.target_files_error.as_ref(),
             metadata.target_files_zip_entries,
+            verify_integrity,
             &mut deliverables,
             &mut preflight_checks,
             &progress,
@@ -831,6 +838,19 @@ pub fn self_test_preflight_release_with_events(
                 tf_item.detail = format!("{count} entries");
                 tf_item.zip_entries = Some(count);
             }
+        }
+        if verify_integrity
+            && tf_item.status == "ok"
+            && let Some(tf_path) = source.target_files_path.as_deref()
+            && let Err(err) = verify_zip_crc32(tf_path, &progress)
+        {
+            tf_item.status = "corrupt".to_owned();
+            tf_item.detail = err.clone();
+            preflight_checks.push(preflight_check(
+                "error",
+                "preflight_archive_corrupt",
+                [("file", tf_item.file_name.clone()), ("detail", err)],
+            ));
         }
         on_deliverable(PreflightProgressEvent {
             role: "target_files".to_owned(),
@@ -1008,7 +1028,404 @@ fn classify_file_role(path: &Path) -> Option<&'static str> {
     None
 }
 
+fn has_tsd_encryption_magic(head: &[u8]) -> bool {
+    head.starts_with(b"%TSD-Header-")
+}
+
+fn is_valid_zip_magic(head: &[u8]) -> bool {
+    head.starts_with(b"PK\x03\x04")
+        || head.starts_with(b"PK\x05\x06")
+        || head.starts_with(b"PK\x07\x08")
+}
+
+fn inspect_file_magic(path: &Path, is_zip: bool, role: &str) -> Result<(), String> {
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut head = [0u8; 16];
+    let n = file.read(&mut head).map_err(|e| e.to_string())?;
+    let slice = &head[..n];
+    if has_tsd_encryption_magic(slice) {
+        return Err("tsd encrypted header detected".to_owned());
+    }
+    if is_zip && !is_valid_zip_magic(slice) {
+        return Err("invalid zip magic".to_owned());
+    }
+    if matches!(role, "vendor_boot_debug" | "vendor_boot")
+        && (slice.len() < 8 || &slice[..8] != b"VNDRBOOT")
+    {
+        return Err("invalid vendor_boot magic".to_owned());
+    }
+    Ok(())
+}
+
+fn read_vendor_boot_header(path: &Path) -> Option<(u32, u32)> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = [0u8; 20];
+    file.read_exact(&mut buf).ok()?;
+    if &buf[..8] != b"VNDRBOOT" {
+        return None;
+    }
+    let header_version = u32::from_le_bytes(buf[8..12].try_into().ok()?);
+    let page_size = u32::from_le_bytes(buf[12..16].try_into().ok()?);
+    Some((header_version, page_size))
+}
+
+fn verify_zip_crc32(
+    path: &Path,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
+    for idx in 0..archive.len() {
+        if progress(0).is_err() {
+            return Err("cancelled".to_owned());
+        }
+        let mut entry = archive.by_index(idx).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+        let mut sink = std::io::sink();
+        std::io::copy(&mut entry, &mut sink).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn read_user_package_props(path: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let Ok(file) = File::open(path) else {
+        return out;
+    };
+    let Ok(mut archive) = ZipArchive::new(BufReader::new(file)) else {
+        return out;
+    };
+    let candidates = [
+        "build.prop",
+        "META/build.prop",
+        "SYSTEM/build.prop",
+        "system/build.prop",
+        "META/misc_info.txt",
+        "android-info.txt",
+    ];
+    for idx in 0..archive.len() {
+        let Ok(entry) = archive.by_index(idx) else {
+            continue;
+        };
+        let Ok(name_cow) = entry.name() else {
+            continue;
+        };
+        let name = name_cow.into_owned();
+        if !candidates.iter().any(|c| name.eq_ignore_ascii_case(c))
+            && !name.to_ascii_lowercase().ends_with("/build.prop")
+        {
+            continue;
+        }
+        let mut text = String::new();
+        if entry.take(512 * 1024).read_to_string(&mut text).is_err() {
+            continue;
+        }
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                out.entry(k.trim().to_owned())
+                    .or_insert_with(|| v.trim().to_owned());
+            }
+        }
+    }
+    out
+}
+
+fn extract_vmlinux_kernel_release(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut archive = ZipArchive::new(BufReader::new(file)).ok()?;
+    for idx in 0..archive.len() {
+        let entry = archive.by_index(idx).ok()?;
+        let lower = entry.name().ok()?.to_ascii_lowercase();
+        if entry.is_dir() || !lower.contains("vmlinux") {
+            continue;
+        }
+        let mut buf = Vec::new();
+        if entry.take(64 * 1024 * 1024).read_to_end(&mut buf).is_ok()
+            && let Some(release) = extract_kernel_release_from_bytes(&buf)
+        {
+            return Some(release);
+        }
+    }
+    None
+}
+
+fn extract_elf_build_id(bytes: &[u8]) -> Option<String> {
+    if bytes.len() < 52 || &bytes[..4] != b"\x7fELF" {
+        return None;
+    }
+    let class = bytes[4];
+    let data = bytes[5];
+    let le = data == 1;
+    let rd16 = |off: usize| -> Option<u16> {
+        let s: [u8; 2] = bytes.get(off..off + 2)?.try_into().ok()?;
+        Some(if le {
+            u16::from_le_bytes(s)
+        } else {
+            u16::from_be_bytes(s)
+        })
+    };
+    let rd32 = |off: usize| -> Option<u32> {
+        let s: [u8; 4] = bytes.get(off..off + 4)?.try_into().ok()?;
+        Some(if le {
+            u32::from_le_bytes(s)
+        } else {
+            u32::from_be_bytes(s)
+        })
+    };
+    let rd64 = |off: usize| -> Option<u64> {
+        let s: [u8; 8] = bytes.get(off..off + 8)?.try_into().ok()?;
+        Some(if le {
+            u64::from_le_bytes(s)
+        } else {
+            u64::from_be_bytes(s)
+        })
+    };
+    let (phoff, phentsize, phnum) = match class {
+        1 => (rd32(28)? as usize, rd16(42)? as usize, rd16(44)? as usize),
+        2 if bytes.len() >= 64 => (rd64(32)? as usize, rd16(54)? as usize, rd16(56)? as usize),
+        _ => return None,
+    };
+    for i in 0..phnum.min(64) {
+        let off = phoff.checked_add(i.checked_mul(phentsize)?)?;
+        if rd32(off)? != 4 {
+            continue;
+        }
+        let (note_off, note_size) = if class == 1 {
+            (rd32(off + 4)? as usize, rd32(off + 16)? as usize)
+        } else {
+            (rd64(off + 8)? as usize, rd64(off + 32)? as usize)
+        };
+        let end = note_off.checked_add(note_size)?.min(bytes.len());
+        let mut cursor = note_off;
+        while cursor + 12 <= end {
+            let namesz = rd32(cursor)? as usize;
+            let descsz = rd32(cursor + 4)? as usize;
+            let ntype = rd32(cursor + 8)?;
+            let name_start = cursor + 12;
+            let name_end = name_start.checked_add(namesz)?;
+            let name_aligned = name_start.checked_add((namesz + 3) & !3)?;
+            let desc_end = name_aligned.checked_add(descsz)?;
+            if desc_end > end {
+                break;
+            }
+            if ntype == 3 && bytes.get(name_start..name_end) == Some(b"GNU\0") {
+                let mut hex = String::with_capacity(descsz * 2);
+                for b in &bytes[name_aligned..desc_end] {
+                    use std::fmt::Write as _;
+                    let _ = write!(&mut hex, "{b:02x}");
+                }
+                return Some(hex);
+            }
+            cursor = name_aligned.checked_add((descsz + 3) & !3)?;
+        }
+    }
+    None
+}
+
+fn compare_symbols_build_ids(
+    target_files_path: &Path,
+    symbols_path: &Path,
+) -> Option<Result<String, (String, String, String)>> {
+    let preferred = [
+        "libc.so",
+        "liblog.so",
+        "libm.so",
+        "libcutils.so",
+        "linker64",
+    ];
+    let mut tf_archive =
+        ZipArchive::new(BufReader::new(File::open(target_files_path).ok()?)).ok()?;
+    let mut sym_archive = ZipArchive::new(BufReader::new(File::open(symbols_path).ok()?)).ok()?;
+    let mut sym_index: BTreeMap<String, usize> = BTreeMap::new();
+    for i in 0..sym_archive.len() {
+        if let Ok(entry) = sym_archive.by_index(i)
+            && !entry.is_dir()
+            && let Ok(name) = entry.name()
+            && let Some(base) = name.rsplit('/').next()
+            && preferred.contains(&base)
+        {
+            sym_index.entry(base.to_owned()).or_insert(i);
+        }
+    }
+    if sym_index.is_empty() {
+        return None;
+    }
+    for i in 0..tf_archive.len() {
+        let base = {
+            let Ok(entry) = tf_archive.by_index(i) else {
+                continue;
+            };
+            if entry.is_dir() {
+                continue;
+            }
+            let Ok(name) = entry.name() else {
+                continue;
+            };
+            let Some(b) = name.rsplit('/').next() else {
+                continue;
+            };
+            if !sym_index.contains_key(b) {
+                continue;
+            }
+            b.to_owned()
+        };
+        let mut tf_bytes = Vec::new();
+        if tf_archive
+            .by_index(i)
+            .ok()?
+            .take(16 * 1024 * 1024)
+            .read_to_end(&mut tf_bytes)
+            .is_err()
+        {
+            continue;
+        }
+        let Some(tf_id) = extract_elf_build_id(&tf_bytes) else {
+            continue;
+        };
+        let sym_idx = sym_index[&base];
+        let mut sym_bytes = Vec::new();
+        if sym_archive
+            .by_index(sym_idx)
+            .ok()?
+            .take(16 * 1024 * 1024)
+            .read_to_end(&mut sym_bytes)
+            .is_err()
+        {
+            continue;
+        }
+        let Some(sym_id) = extract_elf_build_id(&sym_bytes) else {
+            continue;
+        };
+        if tf_id != sym_id {
+            return Some(Err((base, tf_id, sym_id)));
+        }
+        return Some(Ok(format!("{base}:{tf_id}")));
+    }
+    None
+}
+
+#[derive(serde::Deserialize)]
+struct ManifestFileEntry {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum BuildManifestFiles {
+    List(Vec<ManifestFileEntry>),
+    Map(BTreeMap<String, ManifestFileEntry>),
+}
+
+#[derive(serde::Deserialize)]
+struct BuildManifest {
+    files: BuildManifestFiles,
+}
+
+fn verify_build_manifest(
+    root: &Path,
+    verify_hashes: bool,
+    checks: &mut Vec<SelfTestCheck>,
+    progress: &impl Fn(u8) -> Result<(), SelfTestError>,
+) -> Result<(), SelfTestError> {
+    let manifest_path = root.join("build-manifest.json");
+    if !manifest_path.is_file() {
+        return Ok(());
+    }
+    let text = match fs::read_to_string(&manifest_path) {
+        Ok(text) => text,
+        Err(err) => {
+            checks.push(preflight_check(
+                "warn",
+                "preflight_manifest_invalid",
+                [("detail", err.to_string())],
+            ));
+            return Ok(());
+        }
+    };
+    let manifest: BuildManifest = match serde_json::from_str(&text) {
+        Ok(m) => m,
+        Err(err) => {
+            checks.push(preflight_check(
+                "warn",
+                "preflight_manifest_invalid",
+                [("detail", err.to_string())],
+            ));
+            return Ok(());
+        }
+    };
+    let entries: Vec<(String, Option<u64>, Option<String>)> = match manifest.files {
+        BuildManifestFiles::List(list) => list
+            .into_iter()
+            .filter(|e| !e.name.trim().is_empty())
+            .map(|e| (e.name, e.size, e.sha256))
+            .collect(),
+        BuildManifestFiles::Map(map) => map
+            .into_iter()
+            .map(|(k, e)| (k, e.size, e.sha256))
+            .collect(),
+    };
+    let mut mismatches = Vec::new();
+    let mut checked = 0_usize;
+    for (name, expected_size, expected_sha) in entries {
+        checked += 1;
+        let file_path = root.join(&name);
+        let Ok(meta) = fs::metadata(&file_path) else {
+            mismatches.push(format!("{name}: missing"));
+            continue;
+        };
+        if let Some(exp) = expected_size
+            && meta.len() != exp
+        {
+            mismatches.push(format!("{name}: size {} != {exp}", meta.len()));
+            continue;
+        }
+        if verify_hashes
+            && let Some(exp_sha) = expected_sha
+            && !exp_sha.trim().is_empty()
+        {
+            match sha256_file(&file_path, progress)? {
+                Some(actual) if actual.eq_ignore_ascii_case(exp_sha.trim()) => {}
+                Some(actual) => {
+                    mismatches.push(format!(
+                        "{name}: sha256 {} != {}",
+                        &actual[..actual.len().min(12)],
+                        &exp_sha.trim()[..exp_sha.trim().len().min(12)]
+                    ));
+                }
+                None => mismatches.push(format!("{name}: hash unreadable")),
+            }
+        }
+    }
+    if mismatches.is_empty() {
+        checks.push(preflight_check(
+            "pass",
+            "preflight_manifest_verified",
+            [("count", checked.to_string())],
+        ));
+    } else {
+        checks.push(preflight_check(
+            "error",
+            "preflight_manifest_mismatch",
+            [("detail", mismatches.join(" | "))],
+        ));
+    }
+    Ok(())
+}
+
 fn inspect_zip_central_dir(path: &Path) -> Result<usize, String> {
+    inspect_file_magic(path, true, "zip")?;
     let file = File::open(path).map_err(|e| e.to_string())?;
     let archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
     Ok(archive.len())
@@ -1061,11 +1478,14 @@ fn detect_platform_hint(
 
 #[allow(clippy::too_many_arguments)]
 fn evaluate_directory_deliverables(
+    root: &Path,
     files: &[PathBuf],
     platform_hint: &str,
     prop_map: &BTreeMap<String, String>,
+    kernel_release: Option<&str>,
     target_files_error: Option<&(String, String)>,
     target_files_zip_entries: Option<usize>,
+    verify_integrity: bool,
     deliverables: &mut Vec<ReleaseDeliverable>,
     checks: &mut Vec<SelfTestCheck>,
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
@@ -1150,17 +1570,36 @@ fn evaluate_directory_deliverables(
                 ("corrupt".to_owned(), err_detail.clone(), None)
             } else if size == 0 {
                 ("corrupt".to_owned(), "0 bytes".to_owned(), None)
+            } else if let Err(err) = inspect_file_magic(path, is_zip, role) {
+                ("corrupt".to_owned(), err, None)
             } else if role == "target_files"
                 && let Some(count) = target_files_zip_entries
             {
                 if count == 0 {
                     ("corrupt".into(), "empty archive".into(), Some(0))
+                } else if verify_integrity {
+                    match verify_zip_crc32(path, progress) {
+                        Ok(()) => (
+                            "ok".to_owned(),
+                            format!("{count} entries (crc ok)"),
+                            Some(count),
+                        ),
+                        Err(err) => ("corrupt".to_owned(), err, None),
+                    }
                 } else {
                     ("ok".to_owned(), format!("{count} entries"), Some(count))
                 }
             } else if is_zip {
                 match inspect_zip_central_dir(path) {
                     Ok(0) => ("corrupt".into(), "empty archive".into(), Some(0)),
+                    Ok(count) if verify_integrity => match verify_zip_crc32(path, progress) {
+                        Ok(()) => (
+                            "ok".to_owned(),
+                            format!("{count} entries (crc ok)"),
+                            Some(count),
+                        ),
+                        Err(err) => ("corrupt".to_owned(), err, None),
+                    },
                     Ok(count) => ("ok".to_owned(), format!("{count} entries"), Some(count)),
                     Err(err) => ("corrupt".to_owned(), err, None),
                 }
@@ -1292,10 +1731,112 @@ fn evaluate_directory_deliverables(
         } else {
             checks.push(preflight_check("warn", "preflight_hash_unavailable", []));
         }
+        if let (Some(hdr_dbg), Some(hdr_rel)) = (
+            read_vendor_boot_header(dbg_path),
+            read_vendor_boot_header(rel_path),
+        ) && hdr_dbg != hdr_rel
+        {
+            checks.push(preflight_check(
+                "error",
+                "preflight_vendor_boot_header_mismatch",
+                [
+                    ("debug", format!("v{}/p{}", hdr_dbg.0, hdr_dbg.1)),
+                    ("release", format!("v{}/p{}", hdr_rel.0, hdr_rel.1)),
+                ],
+            ));
+        }
     }
     if by_role.contains_key("vendor_boot_debug") && !by_role.contains_key("vendor_boot") {
         checks.push(preflight_check("warn", "preflight_hash_unavailable", []));
     }
+    if let Some(user_path) = by_role.get("user_package")
+        && user_path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        let user_props = read_user_package_props(user_path);
+        let tf_fp = prop_map
+            .get("ro.build.fingerprint")
+            .or_else(|| prop_map.get("ro.system.build.fingerprint"))
+            .map(|v| v.trim())
+            .unwrap_or("");
+        let tf_ts = prop_map
+            .get("ro.build.date.utc")
+            .map(|v| v.trim())
+            .unwrap_or("");
+        let user_fp = user_props
+            .get("ro.build.fingerprint")
+            .or_else(|| user_props.get("ro.system.build.fingerprint"))
+            .map(|v| v.trim())
+            .unwrap_or("");
+        let user_ts = user_props
+            .get("ro.build.date.utc")
+            .map(|v| v.trim())
+            .unwrap_or("");
+        let fp_mismatch = !tf_fp.is_empty() && !user_fp.is_empty() && tf_fp != user_fp;
+        let ts_mismatch = !tf_ts.is_empty() && !user_ts.is_empty() && tf_ts != user_ts;
+        if fp_mismatch || ts_mismatch {
+            checks.push(preflight_check(
+                "error",
+                "preflight_user_package_metadata_mismatch",
+                [
+                    ("user_build", user_fp.to_owned()),
+                    ("target_build", tf_fp.to_owned()),
+                ],
+            ));
+        } else if !tf_fp.is_empty() && !user_fp.is_empty() {
+            checks.push(preflight_check(
+                "pass",
+                "preflight_user_package_metadata_match",
+                [("build", tf_fp.to_owned())],
+            ));
+        }
+    }
+    if let (Some(vmlinux_path), Some(tf_kernel)) = (by_role.get("vmlinux"), kernel_release)
+        && !tf_kernel.trim().is_empty()
+        && let Some(vm_kernel) = extract_vmlinux_kernel_release(vmlinux_path)
+    {
+        if vm_kernel.trim() != tf_kernel.trim() {
+            checks.push(preflight_check(
+                "error",
+                "preflight_vmlinux_kernel_mismatch",
+                [
+                    ("vmlinux_kernel", vm_kernel),
+                    ("target_kernel", tf_kernel.to_owned()),
+                ],
+            ));
+        } else {
+            checks.push(preflight_check(
+                "pass",
+                "preflight_vmlinux_kernel_match",
+                [("kernel", tf_kernel.to_owned())],
+            ));
+        }
+    }
+    if let (Some(tf_path), Some(sym_path)) = (by_role.get("target_files"), by_role.get("symbols")) {
+        match compare_symbols_build_ids(tf_path, sym_path) {
+            Some(Ok(detail)) => {
+                checks.push(preflight_check(
+                    "pass",
+                    "preflight_symbols_build_id_match",
+                    [("detail", detail)],
+                ));
+            }
+            Some(Err((file, target_id, sym_id))) => {
+                checks.push(preflight_check(
+                    "error",
+                    "preflight_symbols_build_id_mismatch",
+                    [
+                        ("file", file),
+                        ("target_id", target_id),
+                        ("symbols_id", sym_id),
+                    ],
+                ));
+            }
+            None => {}
+        }
+    }
+    verify_build_manifest(root, verify_integrity, checks, progress)?;
     if let Some(ota_path) = by_role.get("ota_package") {
         let meta = read_ota_metadata(ota_path).unwrap_or_default();
         let tf_fp = prop_map
@@ -1963,6 +2504,7 @@ mod tests {
                 patch_reference: None,
                 patch_valid_days: None,
                 baseline_id: None,
+                verify_integrity: None,
             },
             |_| Ok(()),
             |evt| events.borrow_mut().push(evt),
@@ -1999,6 +2541,7 @@ mod tests {
                 patch_reference: None,
                 patch_valid_days: None,
                 baseline_id: None,
+                verify_integrity: None,
             },
             |_| Ok(()),
             |evt| single_events.borrow_mut().push(evt),
@@ -2075,11 +2618,14 @@ mod tests {
 
         let mut deliverables = Vec::new();
         evaluate_directory_deliverables(
+            &dir,
             &source.dir_files,
             "mtk",
             &meta.props,
+            meta.kernel_release.as_deref(),
             meta.target_files_error.as_ref(),
             meta.target_files_zip_entries,
+            false,
             &mut deliverables,
             &mut checks,
             &|_| Ok(()),
@@ -2171,5 +2717,97 @@ mod tests {
         assert!(msg.contains(r"path=\\192.168.11.66\share\E6751SM_A"));
         assert!(msg.contains("os_error=1326"));
         assert!(msg.contains("cmd_dir=err(exit=1):Access is denied"));
+    }
+
+    #[test]
+    fn inspect_file_magic_rejects_tsd_header_and_invalid_vendor_boot() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-preflight-magic-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let tsd = dir.join("enc_target_files.zip");
+        fs::write(&tsd, b"%TSD-Header-###%payload").unwrap();
+        let err = inspect_file_magic(&tsd, true, "target_files").unwrap_err();
+        assert!(err.contains("tsd encrypted"));
+
+        let bad_zip = dir.join("bad.zip");
+        fs::write(&bad_zip, b"not a zip file").unwrap();
+        assert!(inspect_file_magic(&bad_zip, true, "symbols").is_err());
+
+        let bad_img = dir.join("vendor_boot-debug.img");
+        fs::write(&bad_img, b"BADIMAGE12345678").unwrap();
+        assert!(inspect_file_magic(&bad_img, false, "vendor_boot_debug").is_err());
+
+        let good_img = dir.join("vendor_boot.img");
+        let mut header = vec![0u8; 32];
+        header[..8].copy_from_slice(b"VNDRBOOT");
+        header[8..12].copy_from_slice(&4u32.to_le_bytes());
+        header[12..16].copy_from_slice(&4096u32.to_le_bytes());
+        fs::write(&good_img, &header).unwrap();
+        assert!(inspect_file_magic(&good_img, false, "vendor_boot").is_ok());
+        assert_eq!(read_vendor_boot_header(&good_img), Some((4, 4096)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_elf_build_id_parses_minimal_elf64_note() {
+        let mut elf = vec![0u8; 160];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes());
+        elf[56..58].copy_from_slice(&1u16.to_le_bytes());
+        elf[64..68].copy_from_slice(&4u32.to_le_bytes());
+        elf[72..80].copy_from_slice(&120u64.to_le_bytes());
+        elf[96..104].copy_from_slice(&20u64.to_le_bytes());
+        elf[120..124].copy_from_slice(&4u32.to_le_bytes());
+        elf[124..128].copy_from_slice(&4u32.to_le_bytes());
+        elf[128..132].copy_from_slice(&3u32.to_le_bytes());
+        elf[132..136].copy_from_slice(b"GNU\0");
+        elf[136..140].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        assert_eq!(extract_elf_build_id(&elf).as_deref(), Some("deadbeef"));
+    }
+
+    #[test]
+    fn verify_build_manifest_checks_size_and_sha256() {
+        let dir = std::env::temp_dir().join(format!(
+            "spm-preflight-manifest-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.bin");
+        fs::write(&file, b"hello").unwrap();
+        let sha = sha256_file(&file, &|_| Ok(())).unwrap().unwrap();
+        let manifest = serde_json::json!({
+            "files": [{ "name": "sample.bin", "size": 5, "sha256": sha }]
+        });
+        fs::write(dir.join("build-manifest.json"), manifest.to_string()).unwrap();
+
+        let mut checks = Vec::new();
+        verify_build_manifest(&dir, true, &mut checks, &|_| Ok(())).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.code == "preflight_manifest_verified")
+        );
+
+        let bad_manifest = serde_json::json!({
+            "files": [{ "name": "sample.bin", "size": 999, "sha256": "0000" }]
+        });
+        fs::write(dir.join("build-manifest.json"), bad_manifest.to_string()).unwrap();
+        checks.clear();
+        verify_build_manifest(&dir, true, &mut checks, &|_| Ok(())).unwrap();
+        assert!(
+            checks
+                .iter()
+                .any(|c| c.code == "preflight_manifest_mismatch")
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

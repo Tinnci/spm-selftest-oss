@@ -1022,6 +1022,7 @@ fn run_command(command: Commands, runtime: &tokio::runtime::Runtime) -> ExitCode
                 ota_version,
                 patch_reference,
                 patch_valid_days: None,
+                verify_integrity: None,
             };
             let mut record = match self_test_preflight_release(input, |_| Ok(())) {
                 Ok(record) => record,

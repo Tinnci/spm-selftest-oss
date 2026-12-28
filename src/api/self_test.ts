@@ -294,6 +294,7 @@ export type PreflightInput = Omit<
   path: string;
   targetFile?: string;
   baselineId?: string;
+  verifyIntegrity?: boolean;
 };
 export type PreflightEvidence = {
   source_path: string;
