@@ -492,8 +492,8 @@ export function RecordBaselineMenu({
           <Button
             ref={triggerRef}
             id={id}
-            variant="outline"
-            size="sm"
+            variant="plain"
+            size="plain"
             disabled={disabled}
             className={triggerClass}
             aria-label={ariaLabel}

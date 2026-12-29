@@ -1856,7 +1856,9 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 10px;
+  height: auto;
+  min-height: 36px;
+  padding: 7px 12px;
   border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--line));
   border-radius: 8px;
   background: color-mix(in srgb, var(--secondary) 72%, var(--background));
@@ -1869,8 +1871,9 @@
 .selftest-baseline-trigger.is-compact {
   grid-template-columns: minmax(0, 1fr) auto auto;
   width: auto;
-  min-height: 30px;
-  padding: 4px 10px;
+  height: auto;
+  min-height: 32px;
+  padding: 5px 10px;
 }
 .selftest-baseline-trigger.is-compact .selftest-baseline-main {
   flex-wrap: nowrap;
