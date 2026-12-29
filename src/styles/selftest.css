@@ -1868,6 +1868,10 @@
   text-align: left;
   cursor: pointer;
 }
+.dark .selftest-baseline-trigger {
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--line));
+  background: var(--secondary-strong);
+}
 .selftest-baseline-trigger.is-compact {
   grid-template-columns: minmax(0, 1fr) auto auto;
   width: auto;
