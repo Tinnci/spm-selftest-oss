@@ -432,9 +432,10 @@ export function RecordBaselineMenu({
           : "";
 
     return (
-      <button
+      <Button
         key={option.id}
-        type="button"
+        variant="plain"
+        size="plain"
         role="option"
         aria-selected={isCurrent}
         data-nav-key={navKey}
@@ -475,7 +476,7 @@ export function RecordBaselineMenu({
           {option.locked ? <Lock size={12} /> : null}
           {isCurrent ? <Check size={14} /> : null}
         </span>
-      </button>
+      </Button>
     );
   };
 
@@ -565,9 +566,10 @@ export function RecordBaselineMenu({
                   {filterChips.map((chip) => {
                     const selected = effectiveFilter === chip.id;
                     return (
-                      <button
+                      <Button
                         key={chip.id}
-                        type="button"
+                        variant="plain"
+                        size="plain"
                         aria-pressed={selected}
                         className={`selftest-filter-pill selftest-baseline-toolbar-chip${selected ? " is-active" : ""}`}
                         onClick={() => {
@@ -579,12 +581,13 @@ export function RecordBaselineMenu({
                           <Lock size={11} aria-hidden="true" />
                         ) : null}
                         {chip.label}
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="plain"
+                  size="plain"
                   className="selftest-filter-pill selftest-baseline-toolbar-chip selftest-baseline-sort"
                   aria-label={`排序方式：${SORT_LABELS[sortMode]}`}
                   title="切换排序方式"
@@ -592,7 +595,7 @@ export function RecordBaselineMenu({
                 >
                   <ArrowUpDown size={11} aria-hidden="true" />
                   {SORT_LABELS[sortMode]}
-                </button>
+                </Button>
               </div>
             ) : null}
           </div>
@@ -611,9 +614,10 @@ export function RecordBaselineMenu({
                 const navKey = `extra:${item.value}`;
                 const isActive = resolvedActiveKey === navKey;
                 return (
-                  <button
+                  <Button
                     key={item.value}
-                    type="button"
+                    variant="plain"
+                    size="plain"
                     role="option"
                     aria-selected={Boolean(item.selected)}
                     data-nav-key={navKey}
@@ -635,7 +639,7 @@ export function RecordBaselineMenu({
                     >
                       {item.selected ? <Check size={14} /> : null}
                     </span>
-                  </button>
+                  </Button>
                 );
               })}
             </div>
