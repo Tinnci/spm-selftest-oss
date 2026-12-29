@@ -45,6 +45,10 @@ const selfTestSetComplianceBaseline = vi.fn();
 const selfTestSetMadaLockScope = vi.fn();
 const selfTestOverlayLookup = vi.fn();
 
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn().mockResolvedValue(() => {}),
+}));
+
 vi.mock("../src/api/transport", () => ({
   desktop: () => true,
   call: vi.fn(),

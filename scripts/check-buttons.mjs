@@ -109,10 +109,16 @@ function auditButtons(scope) {
         }
       }
     }
-    if (fillRatio < 1.1 || textRatio < (el.textContent.trim() ? 4.5 : 3)) {
-      failures.push(
-        `${label} (fill ${fillRatio.toFixed(2)}, foreground ${textRatio.toFixed(2)})`,
-      );
+    const minTextRatio = el.textContent.trim() ? 4.5 : 3;
+    if (fillRatio < 1.1 || textRatio < minTextRatio) {
+      const reasons = [];
+      if (fillRatio < 1.1) reasons.push(`fill ${fillRatio.toFixed(2)} < 1.10`);
+      if (textRatio < minTextRatio) {
+        reasons.push(
+          `foreground ${textRatio.toFixed(2)} < ${minTextRatio.toFixed(2)}`,
+        );
+      }
+      failures.push(`${label} (${reasons.join(", ")})`);
     }
   }
   for (const row of root.querySelectorAll(".selftest-check-row")) {
@@ -257,7 +263,15 @@ try {
       );
       if (!count || failures.length) {
         process.exitCode = 1;
-        for (const issue of new Set(failures)) console.error(issue);
+        for (const issue of new Set(failures)) {
+          if (process.env.GITHUB_ACTIONS === "true") {
+            console.error(
+              `::error title=check-buttons (${view} ${mode})::${issue}`,
+            );
+          } else {
+            console.error(issue);
+          }
+        }
       }
     }
   }
