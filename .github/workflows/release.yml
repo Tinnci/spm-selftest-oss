@@ -284,6 +284,7 @@ jobs:
         run: npm install --no-save --no-package-lock "@tauri-apps/cli@${{ steps.cli-ver.outputs.version }}"
 
       - if: runner.os == 'Windows'
+        id: embed-python-cache
         name: Cache official CPython 3.13.17 embeddable runtime
         uses: actions/cache@v6
         with:
@@ -433,17 +434,30 @@ jobs:
         env:
           ARCH_LABEL: ${{ matrix.arch_label }}
           RUNNER_ARCH_VAL: ${{ matrix.runner_arch }}
+          CLI_CACHE_HIT: ${{ steps.cli-cache.outputs.cache-hit }}
+          PY_CACHE_HIT: ${{ steps.embed-python-cache.outputs.cache-hit }}
         run: |
           {
             echo "### Build Summary (${ARCH_LABEL})"
-            echo "- Runner arch: \`${RUNNER_ARCH_VAL}\`"
+            echo "| Cache / Runtime | Status |"
+            echo "| --- | --- |"
+            echo "| Runner arch | \`${RUNNER_ARCH_VAL}\` |"
+            echo "| Tauri CLI cache hit | \`${CLI_CACHE_HIT:-unknown}\` |"
+            if [ "${RUNNER_OS}" = "Windows" ]; then
+              echo "| Embed Python 3.13.17 cache hit | \`${PY_CACHE_HIT:-unknown}\` |"
+            else
+              echo "| Embed Python 3.13.17 cache hit | n/a |"
+            fi
             if command -v sccache >/dev/null 2>&1; then
-              echo "- sccache stats:"
+              echo ""
+              echo "<details><summary>sccache stats</summary>"
+              echo ""
               echo '```text'
               sccache --show-stats 2>&1 || echo "sccache --show-stats unavailable"
               echo '```'
+              echo "</details>"
             else
-              echo "- sccache: skipped/not available"
+              echo "| sccache | skipped/not available |"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -453,6 +467,7 @@ jobs:
           name: release-smoke-logs-${{ matrix.arch_label }}
           path: smoke-app-*.log
           if-no-files-found: ignore
+          retention-days: 14
 
   manifest:
     name: Verify assets and publish
@@ -497,12 +512,16 @@ jobs:
           GIT_REV: ${{ needs.frontend.outputs.git_rev }}
         run: |
           manifest_dir="$(mktemp -d)"
+          echo "::group::Fetch release metadata and signatures"
           gh api "repos/$GH_REPO/releases/$RELEASE_ID/assets?per_page=100" > "$manifest_dir/assets.json"
           gh api "repos/$GH_REPO/releases/$RELEASE_ID" --jq '.body // ""' > "$manifest_dir/notes.md"
           tag_body="$(git tag -l --format='%(contents)' "$RELEASE_TAG" || true)"
           promoted_from="$(printf '%s\n' "$tag_body" | sed -n 's/^[[:space:]]*Promoted-From-Version:[[:space:]]*//p' | head -n1 | tr -d '\r')"
           promoted_from_sha="$(printf '%s\n' "$tag_body" | sed -n 's/^[[:space:]]*Promoted-From-Sha:[[:space:]]*//p' | head -n1 | tr -d '\r')"
           gh release download "$RELEASE_TAG" --pattern '*.sig' --dir "$manifest_dir"
+          echo "::endgroup::"
+
+          echo "::group::Generate and upload latest.json"
           manifest_args=(
             "$manifest_dir/latest.json"
             "$manifest_dir/assets.json"
@@ -517,11 +536,15 @@ jobs:
           node scripts/prepare-update-manifest.mjs "${manifest_args[@]}"
           gh release upload "$RELEASE_TAG" "$manifest_dir/latest.json" --clobber
           if [[ "$RELEASE_TAG" == *-* ]]; then
+            release_channel="prerelease"
             gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
           else
+            release_channel="stable (latest)"
             gh release edit "$RELEASE_TAG" --draft=false --latest
           fi
+          echo "::endgroup::"
 
+          echo "::group::Update dev-latest pointer"
           dev_check_err="$manifest_dir/dev-check.err"
           if ! gh release view dev-latest >/dev/null 2>"$dev_check_err"; then
             if grep -qi "release not found" "$dev_check_err"; then
@@ -579,3 +602,22 @@ jobs:
           if [[ "$should_update_dev" == "true" ]]; then
             gh release upload dev-latest "$manifest_dir/latest.json" --clobber
           fi
+          echo "::endgroup::"
+
+          {
+            echo "### Release Summary (${RELEASE_TAG})"
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Channel | \`${release_channel}\` |"
+            echo "| Commit | \`${GIT_SHA:-unknown}\` (rev \`${GIT_REV:-unknown}\`) |"
+            echo "| Previous \`dev-latest\` | \`${current_dev_ver:-none}\` |"
+            echo "| Updated \`dev-latest\` | \`${should_update_dev}\` |"
+            if [[ -n "$promoted_from" ]]; then
+              echo "| Promoted from | \`${promoted_from}\` (\`${promoted_from_sha:-unknown}\`) |"
+            fi
+            echo ""
+            echo "#### Published Assets"
+            echo "| Asset | Size |"
+            echo "| --- | --- |"
+            jq -r '.[] | "| `" + .name + "` | " + ((.size / 1048576 * 100 | round) / 100 | tostring) + " MiB |"' "$manifest_dir/assets.json"
+          } >> "$GITHUB_STEP_SUMMARY"

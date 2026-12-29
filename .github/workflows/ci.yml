@@ -41,6 +41,11 @@ jobs:
           if [[ "${{ github.event_name }}" != "push" ]]; then
             echo "skip_all=false" >> "$GITHUB_OUTPUT"
             echo "native=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Change Detection"
+              echo "- Event: \`${{ github.event_name }}\`"
+              echo "- Decision: \`skip_all=false\`, \`native=true\` (non-push event)"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [[ -n "$BEFORE_SHA" && "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
@@ -48,23 +53,54 @@ jobs:
           elif ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             echo "skip_all=false" >> "$GITHUB_OUTPUT"
             echo "native=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "### Change Detection"
+              echo "- Event: \`push\` (initial commit)"
+              echo "- Decision: \`skip_all=false\`, \`native=true\`"
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           else
             changed_files="$(git diff --name-only HEAD~1 HEAD)"
           fi
+          file_count="$(printf '%s\n' "$changed_files" | sed '/^$/d' | wc -l | tr -d ' ')"
+          write_summary() {
+            local skip_val="$1" native_val="$2" reason="$3"
+            {
+              echo "### Change Detection"
+              echo "| Field | Value |"
+              echo "| --- | --- |"
+              echo "| Event | \`${{ github.event_name }}\` |"
+              echo "| Changed files | \`${file_count}\` |"
+              echo "| \`skip_all\` | \`${skip_val}\` |"
+              echo "| \`native\` | \`${native_val}\` |"
+              echo "| Reason | ${reason} |"
+              if [[ -n "$changed_files" ]]; then
+                echo ""
+                echo "<details><summary>Changed files (first 20)</summary>"
+                echo ""
+                echo '```text'
+                printf '%s\n' "$changed_files" | head -n 20
+                echo '```'
+                echo "</details>"
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
           if [[ "$HEAD_MSG" == chore\(release\):* && -n "$changed_files" ]]; then
             non_release="$(printf '%s\n' "$changed_files" | grep -Ev '^(package\.json|package-lock\.json|src-tauri/tauri\.conf\.json|packages/selftest-ui/package\.json|src-tauri/Cargo\.toml|src-tauri/Cargo\.lock|src-tauri/crates/[^/]+/Cargo\.toml)$' || true)"
             if [[ -z "$non_release" ]]; then
               echo "skip_all=true" >> "$GITHUB_OUTPUT"
               echo "native=false" >> "$GITHUB_OUTPUT"
+              write_summary "true" "false" "version-only release commit"
               exit 0
             fi
           fi
           echo "skip_all=false" >> "$GITHUB_OUTPUT"
           if printf '%s\n' "$changed_files" | grep -Eq '^(src-tauri/|\.github/workflows/ci\.yml$|scripts/smoke-test-runner\.mjs$|rust-toolchain\.toml$|package\.json$|package-lock\.json$)'; then
             echo "native=true" >> "$GITHUB_OUTPUT"
+            write_summary "false" "true" "matched native/toolchain trigger pattern"
           else
             echo "native=false" >> "$GITHUB_OUTPUT"
+            write_summary "false" "false" "frontend/docs only changes"
           fi
 
   build-frontend:
@@ -126,6 +162,19 @@ jobs:
         run: npx playwright-core install --only-shell chromium
       - run: npm run check:buttons
       - run: npm test
+      - name: Write frontend cache summary
+        if: always()
+        env:
+          PW_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+          NATIVE_NEEDED: ${{ needs.changes.outputs.native }}
+        run: |
+          {
+            echo "### Frontend Checks Summary"
+            echo "| Item | Value |"
+            echo "| --- | --- |"
+            echo "| Playwright cache hit | \`${PW_CACHE_HIT:-unknown}\` |"
+            echo "| Build ran in this job | \`$([ "$NATIVE_NEEDED" != "true" ] && echo true || echo false)\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   native:
     name: Native checks and build (${{ matrix.os }})
@@ -193,6 +242,7 @@ jobs:
           name: smoke-app-log-${{ matrix.os }}
           path: smoke-app-${{ matrix.os }}.log
           if-no-files-found: ignore
+          retention-days: 7
 
       - if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v7
