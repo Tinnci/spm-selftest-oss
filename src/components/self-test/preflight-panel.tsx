@@ -54,6 +54,7 @@ export function PreflightPanel({
     (a, b) => Number(a.status === "ok") - Number(b.status === "ok"),
   );
   const [onlyInvalid, setOnlyInvalid] = useState(false);
+  const [showWarnings, setShowWarnings] = useState(false);
   const rows = useRef(new Map<string, HTMLTableRowElement>());
   const invalid = files.filter((item) => item.status !== "ok");
   const canFilter = invalid.length > 0 && readable > 0;
@@ -154,9 +155,17 @@ export function PreflightPanel({
             </span>
           )}
           {warnings.length > 0 && (
-            <span className="text-amber-700 dark:text-amber-400">
+            <Button
+              variant="plain"
+              size="plain"
+              type="button"
+              aria-expanded={showWarnings}
+              className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-amber-700 hover:bg-amber-500/10 dark:text-amber-400"
+              onClick={() => setShowWarnings((prev) => !prev)}
+            >
+              <AlertTriangle size={13} aria-hidden="true" />
               {t("selftest.pf.warnings", { total: warnings.length })}
-            </span>
+            </Button>
           )}
         </div>
         {single && (
@@ -164,51 +173,55 @@ export function PreflightPanel({
             {t("selftest.pf.single")}
           </p>
         )}
-        {issues.length > 0 && (
+        {issueRows.some(
+          ({ check }) => check.level === "error" || showWarnings,
+        ) && (
           <ul className="divide-y border-t">
-            {issueRows.map(({ check: c, file, hint }, i) => (
-              <li
-                key={i}
-                className={`flex items-start gap-2 px-3 py-2 leading-5 [overflow-wrap:anywhere] ${c.level === "warn" ? "bg-amber-500/10" : "bg-destructive/5"}`}
-              >
-                {c.level === "warn" ? (
-                  <AlertTriangle
-                    className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
-                    size={15}
-                  />
-                ) : (
-                  <XCircle
-                    className="mt-0.5 shrink-0 text-destructive"
-                    size={15}
-                  />
-                )}
-                <span className="sr-only">{t("selftest.pf." + c.level)}</span>
-                <div className="min-w-0 flex-1">
-                  <span className="font-medium">{checkText(c)}</span>
-                  {hint && (
-                    <span className="block text-[12px] text-muted-foreground @xl:inline @xl:ml-3">
-                      {hint}
-                    </span>
+            {issueRows
+              .filter(({ check }) => check.level === "error" || showWarnings)
+              .map(({ check: c, file, hint }, i) => (
+                <li
+                  key={i}
+                  className={`flex items-start gap-2 px-3 py-2 leading-5 [overflow-wrap:anywhere] ${c.level === "warn" ? "bg-amber-500/10" : "bg-destructive/5"}`}
+                >
+                  {c.level === "warn" ? (
+                    <AlertTriangle
+                      className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
+                      size={15}
+                    />
+                  ) : (
+                    <XCircle
+                      className="mt-0.5 shrink-0 text-destructive"
+                      size={15}
+                    />
                   )}
-                </div>
-                {file && (
-                  <Button
-                    variant="plain"
-                    size="plain"
-                    type="button"
-                    className="inline-flex shrink-0 cursor-pointer bg-transparent! items-center gap-1 rounded text-xs font-medium text-primary hover:underline focus-visible:ring-2"
-                    onClick={() => {
-                      const row = rows.current.get(file.role);
-                      row?.focus({ preventScroll: true });
-                      row?.scrollIntoView?.({ block: "nearest" });
-                    }}
-                  >
-                    {t("selftest.pf.locate")}
-                    <ArrowDown size={13} aria-hidden="true" />
-                  </Button>
-                )}
-              </li>
-            ))}
+                  <span className="sr-only">{t("selftest.pf." + c.level)}</span>
+                  <div className="min-w-0 flex-1">
+                    <span className="font-medium">{checkText(c)}</span>
+                    {hint && (
+                      <span className="block text-[12px] text-muted-foreground @xl:inline @xl:ml-3">
+                        {hint}
+                      </span>
+                    )}
+                  </div>
+                  {file && (
+                    <Button
+                      variant="plain"
+                      size="plain"
+                      type="button"
+                      className="inline-flex shrink-0 cursor-pointer bg-transparent! items-center gap-1 rounded text-xs font-medium text-primary hover:underline focus-visible:ring-2"
+                      onClick={() => {
+                        const row = rows.current.get(file.role);
+                        row?.focus({ preventScroll: true });
+                        row?.scrollIntoView?.({ block: "nearest" });
+                      }}
+                    >
+                      {t("selftest.pf.locate")}
+                      <ArrowDown size={13} aria-hidden="true" />
+                    </Button>
+                  )}
+                </li>
+              ))}
           </ul>
         )}
       </div>

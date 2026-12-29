@@ -835,11 +835,25 @@ fn strip_leading_model_prefix<'a>(build: &'a str, model: &str) -> &'a str {
 }
 
 pub fn default_name(rec: &SelfTestRecord) -> String {
+    let preflight_fallback = rec.preflight.as_ref().and_then(|pf| {
+        let parts: Vec<&str> = pf
+            .source_path
+            .split(['\\', '/'])
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        match parts.len() {
+            0 => None,
+            1 => Some(parts[0].to_owned()),
+            n => Some(format!("{}_{}", parts[n - 2], parts[n - 1])),
+        }
+    });
     let model = rec
         .fields
         .get("model")
         .map(String::as_str)
         .filter(|v| !v.trim().is_empty() && *v != "(not set)")
+        .or(preflight_fallback.as_deref())
         .unwrap_or("device");
     let build = rec
         .fields

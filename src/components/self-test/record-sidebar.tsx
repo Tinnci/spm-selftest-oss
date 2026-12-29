@@ -313,15 +313,20 @@ const RecordRow = memo(function RecordRow({
                 <Badge
                   variant="outline"
                   className={
-                    rec.review_status === "ready"
-                      ? "selftest-tone-pass"
-                      : rec.review_status === "blocked"
-                        ? "selftest-tone-error"
-                        : "selftest-tone-warn"
+                    rec.review_pending && rec.review_pending > 0
+                      ? "selftest-tone-warn"
+                      : rec.review_status === "ready"
+                        ? "selftest-tone-pass"
+                        : rec.review_status === "blocked"
+                          ? "selftest-tone-error"
+                          : "selftest-tone-warn"
                   }
                 >
-                  {t(`selftest.review.state.${rec.review_status || "pending"}`)}
-                  {rec.review_pending ? " " + rec.review_pending : ""}
+                  {rec.review_pending && rec.review_pending > 0
+                    ? `${t("selftest.review.state.pending")} ${rec.review_pending}`
+                    : t(
+                        `selftest.review.state.${rec.review_status || "pending"}`,
+                      )}
                 </Badge>
               ) : null}
             </div>

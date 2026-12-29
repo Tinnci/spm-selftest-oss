@@ -301,13 +301,17 @@ export function CollectionDialog({
             }
             disabled={collecting || picking}
           >
-            <div className="flex gap-1 rounded-lg border bg-muted/40 p-1">
+            <div className="flex gap-1 rounded-lg border bg-muted/50 p-1">
               {[false, true].map((mode) => (
                 <Button
                   key={String(mode)}
                   size="sm"
-                  className="flex-1"
-                  variant={offline === mode ? "default" : "outline"}
+                  className={
+                    offline === mode
+                      ? "flex-1 shadow-xs"
+                      : "flex-1 text-muted-foreground hover:text-foreground"
+                  }
+                  variant={offline === mode ? "default" : "ghost"}
                   aria-pressed={offline === mode}
                   onClick={() => switchMode(mode)}
                 >
@@ -413,20 +417,20 @@ export function CollectionDialog({
                   )}
                 </p>
                 {showPreference && (
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 border-t pt-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs text-muted-foreground">
                     <p
                       id="preflight-preference"
                       role="status"
-                      className="min-w-0 flex-[1_1_13rem] text-xs leading-5 [overflow-wrap:anywhere]"
+                      className="min-w-0 flex-[1_1_13rem] leading-5 [overflow-wrap:anywhere]"
                     >
                       {defaultDirectory
                         ? t("selftest.pf.saved", { folder: savedFolder })
                         : t("selftest.pf.pinHint")}
                     </p>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {defaultDirectory && !isDefault && (
                         <Button
-                          size="sm"
+                          size="xs"
                           variant="outline"
                           onClick={() => {
                             changePath(defaultDirectory);
@@ -438,9 +442,9 @@ export function CollectionDialog({
                       )}
                       {canPin && (
                         <Button
-                          size="sm"
+                          size="xs"
                           variant="ghost"
-                          className="text-primary"
+                          className="bg-transparent text-primary hover:bg-primary/10"
                           onClick={() =>
                             void saveDirectory(isDefault ? null : path)
                           }
@@ -761,12 +765,68 @@ export function CollectionDialog({
             ) : null}
           </fieldset>
           {offline && collecting && (
-            <p
-              className="truncate font-mono text-xs text-muted-foreground"
-              title={path}
+            <div
+              className="selftest-collect-progress grid gap-2 rounded-lg border bg-muted/25 p-3"
+              role="status"
             >
-              {targetFile || path}
-            </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-foreground">
+                  {t("selftest.pf.running")}
+                </span>
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  {[
+                    preflightPercent
+                      ? `${preflightPercent.completed}/${preflightPercent.total}`
+                      : null,
+                    preflightPercent ? `${preflightPercent.percent}%` : null,
+                    elapsedSeconds > 0
+                      ? formatElapsedDuration(elapsedSeconds)
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </div>
+              <Progress
+                value={preflightPercent?.percent ?? null}
+                size="md"
+                tone="default"
+                noBackwardTransition
+              />
+              <p
+                className="truncate font-mono text-xs text-muted-foreground"
+                title={path}
+              >
+                {targetFile || path}
+              </p>
+              {Object.keys(deliverableProgress).length > 0 ? (
+                <ul className="grid grid-cols-2 gap-1 text-[11px] sm:grid-cols-3">
+                  {Object.values(deliverableProgress).map((item) => (
+                    <li
+                      key={item.role}
+                      className="flex min-w-0 items-center gap-1.5 rounded border border-border/60 bg-background/70 px-2 py-1"
+                    >
+                      {item.status === "ok" ? (
+                        <Check
+                          size={11}
+                          className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                      ) : item.status === "checking" ? (
+                        <Spinner />
+                      ) : (
+                        <Circle
+                          size={7}
+                          className="shrink-0 opacity-45"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate font-mono">{item.role}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           )}
           {collecting && !offline ? (
             <div

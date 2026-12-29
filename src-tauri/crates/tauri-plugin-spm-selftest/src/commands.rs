@@ -1373,6 +1373,12 @@ pub async fn self_test_preflight<R: Runtime>(
     let deliverable_run_id = active_run_id;
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
+    let role_timings: Arc<std::sync::Mutex<std::collections::BTreeMap<String, u64>>> =
+        Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::new()));
+    let role_timings_cb = role_timings.clone();
+    let last_event_at: Arc<std::sync::Mutex<std::time::Instant>> =
+        Arc::new(std::sync::Mutex::new(started));
+    let last_event_cb = last_event_at.clone();
     let worker = tokio::task::spawn_blocking(move || {
         let emit_app = app.clone();
         self_test::self_test_preflight_release_with_events(
@@ -1410,6 +1416,18 @@ pub async fn self_test_preflight<R: Runtime>(
                 Ok(())
             },
             move |mut event| {
+                let now = std::time::Instant::now();
+                let delta_ms = if let Ok(mut prev) = last_event_cb.lock() {
+                    let ms = now.duration_since(*prev).as_millis() as u64;
+                    *prev = now;
+                    ms
+                } else {
+                    0
+                };
+                if let Ok(mut map) = role_timings_cb.lock() {
+                    let entry = map.entry(event.role.clone()).or_insert(0);
+                    *entry = entry.saturating_add(delta_ms);
+                }
                 event.run_id = Some(deliverable_run_id.clone());
                 if let Err(err) = emit_app.emit("self-test:preflight-progress", &event)
                     && !preflight_emit_warned.swap(true, Ordering::Relaxed)
@@ -1443,6 +1461,7 @@ pub async fn self_test_preflight<R: Runtime>(
         });
         *slot = None;
     }
+    let save_started = std::time::Instant::now();
     let final_result = match result {
         Ok(mut record) => tokio::task::spawn_blocking(move || {
             self_test::save_preflight(&mut record)?;
@@ -1453,6 +1472,24 @@ pub async fn self_test_preflight<R: Runtime>(
         .and_then(|res| res),
         Err(err) => Err(err),
     };
+    let save_ms = save_started.elapsed().as_millis() as u64;
+    let perf_meta = role_timings
+        .lock()
+        .ok()
+        .map(|map| {
+            let (top_role, top_role_ms) = map
+                .iter()
+                .max_by_key(|(_, ms)| **ms)
+                .map(|(role, ms)| (role.as_str(), *ms))
+                .unwrap_or(("", 0));
+            serde_json::json!({
+                "role_count": map.len(),
+                "top_role": top_role,
+                "top_role_ms": top_role_ms,
+                "save_ms": save_ms,
+            })
+        })
+        .unwrap_or_else(|| serde_json::json!({ "save_ms": save_ms }));
     emit_op(
         &emit_handle,
         &state,
@@ -1460,7 +1497,7 @@ pub async fn self_test_preflight<R: Runtime>(
         "self_test_preflight",
         started,
         final_result.as_ref().err().map(|err| err.code.as_str()),
-        serde_json::json!({}),
+        perf_meta,
     );
     final_result
 }

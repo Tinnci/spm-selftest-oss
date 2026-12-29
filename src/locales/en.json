@@ -1798,5 +1798,6 @@
   "selftest.identity.ota": "OTA: {{value}}",
   "selftest.identity.patch": "Patch: {{value}}",
   "selftest.identity.buildDate": "Build Date: {{value}}",
-  "selftest.identity.collected": "Collected: {{value}}"
+  "selftest.identity.collected": "Collected: {{value}}",
+  "selftest.pf.recordSaved": "Preflight saved"
 }

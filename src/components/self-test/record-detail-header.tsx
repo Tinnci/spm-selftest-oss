@@ -260,11 +260,23 @@ export function RecordDetailHeader({
             }
             onDoubleClick={lockedBaseline ? undefined : onStartRename}
           >
-            {detail.name || `${detail.fields.model} · ${detail.fields.build}`}
+            {detail.name && detail.name !== "record"
+              ? detail.name
+              : detail.preflight?.source_path
+                ? detail.preflight.source_path
+                    .split(/[\\/]/)
+                    .filter(Boolean)
+                    .slice(-2)
+                    .join(" · ")
+                : `${detail.fields.model} · ${detail.fields.build}`}
           </h2>
           <p className="quiet">
             {detail.test_type ? `${detail.test_type} · ` : ""}
-            {detail.fields.model} ·{" "}
+            {detail.fields.model &&
+            detail.fields.model !== "(not set)" &&
+            detail.fields.model !== "Unknown"
+              ? `${detail.fields.model} · `
+              : ""}
             <Button
               variant="plain"
               size="plain"
@@ -307,7 +319,11 @@ export function RecordDetailHeader({
             {capturedId === detail.id ? (
               <span className="selftest-captured-status" role="status">
                 <CheckCircle2 size={14} aria-hidden="true" />
-                {t("selftest.captureSaved")}
+                {t(
+                  detail.preflight
+                    ? "selftest.pf.recordSaved"
+                    : "selftest.captureSaved",
+                )}
               </span>
             ) : null}
 

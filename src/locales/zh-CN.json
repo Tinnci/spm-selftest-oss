@@ -1798,5 +1798,6 @@
   "selftest.identity.ota": "OTA 版本：{{value}}",
   "selftest.identity.patch": "安全补丁：{{value}}",
   "selftest.identity.buildDate": "构建日期：{{value}}",
-  "selftest.identity.collected": "采集时间：{{value}}"
+  "selftest.identity.collected": "采集时间：{{value}}",
+  "selftest.pf.recordSaved": "预检已保存"
 }

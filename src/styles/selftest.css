@@ -1906,6 +1906,16 @@
   padding: 2px 8px;
   font-size: 11px;
 }
+.selftest-field-device .selftest-baseline-trigger,
+.selftest-field-device .selftest-baseline-trigger.is-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
 .selftest-baseline-label {
   font-weight: 500;
 }
