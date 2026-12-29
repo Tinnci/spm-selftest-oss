@@ -35,7 +35,11 @@ import type { useSelfTestCollection } from "@/hooks/useSelfTestCollection";
 import { TEST_TYPES } from "@/selftest/constants";
 import { formatElapsedDuration } from "@/selftest/flash-i18n";
 import { DeviceBar } from "./device-bar";
-import { formatSelectBaselineOption } from "@/selftest/record-identity";
+import {
+  formatRecordPrimaryLabel,
+  parseRecordIdentity,
+} from "@/selftest/record-identity";
+import { RecordBaselineMenu } from "./record-baseline-menu";
 import { PreflightChecklist } from "./preflight-checklist";
 import { ProjectAssociation } from "./project-association";
 import { Field } from "./field";
@@ -505,19 +509,87 @@ export function CollectionDialog({
                   className="selftest-field-device"
                   label={t("selftest.pf.baseline")}
                 >
-                  <NativeSelect
-                    aria-label={t("selftest.pf.baseline")}
-                    value={baselineId}
-                    onChange={(e) => setBaselineId(e.target.value)}
-                  >
-                    <option value="">{t("selftest.pf.auto")}</option>
-                    <option value="__none__">{t("selftest.pf.none")}</option>
-                    {baselineOptions.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {formatSelectBaselineOption(r)}
-                      </option>
-                    ))}
-                  </NativeSelect>
+                  {(() => {
+                    const selectedBaseline =
+                      baselineId && baselineId !== "__none__"
+                        ? baselineOptions.find((r) => r.id === baselineId)
+                        : undefined;
+                    const selectedIdentity = selectedBaseline
+                      ? parseRecordIdentity(selectedBaseline)
+                      : null;
+                    const emptyText =
+                      baselineId === "__none__"
+                        ? t("selftest.pf.none")
+                        : t("selftest.pf.auto");
+                    return (
+                      <RecordBaselineMenu
+                        selectedId={selectedBaseline?.id ?? null}
+                        onSelect={(value) => setBaselineId(value)}
+                        options={baselineOptions.map((r) => {
+                          const identity = parseRecordIdentity(r);
+                          return {
+                            id: r.id,
+                            primary: formatRecordPrimaryLabel(r),
+                            meta: [identity.testType, identity.nonUserBuildType]
+                              .filter(Boolean)
+                              .join(" · "),
+                            tooltip: identity.tooltip,
+                            locked: Boolean(r.locked_baseline),
+                            testType: identity.testType,
+                            sourceKind: identity.sourceKind,
+                            patchDate: identity.patch || undefined,
+                            buildDate: identity.buildDate || undefined,
+                            collectedDate: identity.collectedDate || undefined,
+                            sortDate: r.collected_at,
+                            searchText: `${r.model} ${r.model_code} ${r.build} ${r.id}`,
+                            checkErrors: r.check_errors,
+                            checkWarnings: r.check_warnings,
+                          };
+                        })}
+                        extraOptions={[
+                          {
+                            value: "",
+                            label: t("selftest.pf.auto"),
+                            selected: !baselineId,
+                          },
+                          {
+                            value: "__none__",
+                            label: t("selftest.pf.none"),
+                            selected: baselineId === "__none__",
+                          },
+                        ]}
+                        emptyLabel={emptyText}
+                        typeBadge={selectedIdentity?.testType}
+                        primaryLabel={
+                          selectedBaseline
+                            ? formatRecordPrimaryLabel(selectedBaseline)
+                            : null
+                        }
+                        dateLabel={
+                          selectedIdentity
+                            ? selectedIdentity.patch ||
+                              selectedIdentity.buildDate ||
+                              selectedIdentity.collectedDate
+                            : null
+                        }
+                        dateKind={
+                          selectedIdentity?.patch
+                            ? "patch"
+                            : selectedIdentity?.buildDate
+                              ? "build"
+                              : "collected"
+                        }
+                        dateTime={
+                          selectedIdentity?.patch ||
+                          selectedIdentity?.buildDate ||
+                          selectedBaseline?.collected_at
+                        }
+                        ariaLabel={t("selftest.pf.baseline")}
+                        title={selectedIdentity?.tooltip}
+                        compact
+                      />
+                    );
+                  })()}
                 </Field>
               ) : (
                 <Field

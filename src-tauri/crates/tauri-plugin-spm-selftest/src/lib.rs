@@ -22,12 +22,26 @@ pub struct OpEvent {
 pub type OpHook = Arc<dyn Fn(OpEvent) + Send + Sync>;
 pub type WarnHook = Arc<dyn Fn(&'static str, &str) + Send + Sync>;
 
-#[derive(Default)]
 pub struct PluginState {
     pub(crate) preflight: std::sync::Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub(crate) prescan: std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    pub(crate) prescan_gate: Arc<tokio::sync::Semaphore>,
+    pub(crate) prescan_seq: Arc<std::sync::atomic::AtomicU64>,
     pub on_op: Option<OpHook>,
     pub on_warn: Option<WarnHook>,
+}
+
+impl Default for PluginState {
+    fn default() -> Self {
+        Self {
+            preflight: Default::default(),
+            prescan: Default::default(),
+            prescan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            prescan_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            on_op: None,
+            on_warn: None,
+        }
+    }
 }
 
 pub struct Builder {
@@ -156,6 +170,8 @@ impl Builder {
                     on_warn,
                     preflight: Default::default(),
                     prescan: Default::default(),
+                    prescan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+                    prescan_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 });
                 Ok(())
             })

@@ -12,7 +12,19 @@ PROP_NAMES = (
     "system/build.prop",
     "META/misc_info.txt",
     "META/metadata",
+    "META-INF/com/android/metadata",
     "android-info.txt",
+    "INIT_BOOT/RAMDISK/prop.default",
+    "INIT_BOOT/RAMDISK/system/etc/ramdisk/build.prop",
+    "BOOT/RAMDISK/prop.default",
+    "ODM/etc/build.prop",
+    "ODM/build.prop",
+    "VENDOR/build.prop",
+    "VENDOR/etc/build.prop",
+    "PRODUCT/etc/build.prop",
+    "PRODUCT/build.prop",
+    "SYSTEM_EXT/etc/build.prop",
+    "SYSTEM_EXT/build.prop",
 )
 
 

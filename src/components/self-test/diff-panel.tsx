@@ -11,7 +11,6 @@ import { isFrozenCddProp } from "@/selftest/cdd-taxonomy";
 import { Button } from "@/components/ui/button";
 import { HighlightText } from "@/components/ui/highlight-text";
 import { SearchInput } from "@/components/ui/search-input";
-import { NativeSelect } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useCopyWithToast } from "@/hooks/useCopyWithToast";
 import {
@@ -23,6 +22,7 @@ import {
 } from "@/selftest/record-identity";
 import { MonoList } from "./filterable-mono-list";
 import { CddProgressiveView } from "./cdd-progressive-view";
+import { RecordBaselineMenu, RecordDateTags } from "./record-baseline-menu";
 import {
   DiffDisclosure,
   LegacySectionNotice,
@@ -180,10 +180,26 @@ export const DiffPanel = memo(function DiffPanel({
         ...selected.slice(0, CANDIDATE_OPTION_LIMIT - 1),
       ];
     }
-    return selected.map((r) => ({
-      id: r.id,
-      label: formatSelectBaselineOption(r),
-    }));
+    return selected.map((r) => {
+      const identity = parseRecordIdentity(r);
+      const sameModel = isSameModelRecord(r, detailIdentityInput);
+      return {
+        id: r.id,
+        record: r,
+        label: formatSelectBaselineOption(r),
+        primary: formatRecordPrimaryLabel(r, { omitModel: sameModel }),
+        identity,
+        meta: [
+          identity.testType,
+          sameModel ? null : identity.modelLabel,
+          identity.patch || identity.collectedDate,
+          identity.nonUserBuildType,
+          identity.sourceKind.toUpperCase(),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      };
+    });
   }, [
     compareCandidates,
     showCandidateFilter,
@@ -461,16 +477,19 @@ export const DiffPanel = memo(function DiffPanel({
           </span>
           <strong>{baselinePrimary || t("selftest.compareNone")}</strong>
           {baselineIdentity ? (
-            <span className="quiet">
+            <span className="quiet selftest-diff-meta-line">
               {[
                 baselineIdentity.testType,
                 pairSameModel ? baselineIdentity.modelLabel : null,
-                baselineIdentity.patch,
                 baselineIdentity.nonUserBuildType,
-                baselineIdentity.collectedDate,
               ]
                 .filter(Boolean)
                 .join(" · ")}
+              <RecordDateTags
+                patchDate={baselineIdentity.patch}
+                buildDate={baselineIdentity.buildDate}
+                collectedDate={baselineIdentity.collectedDate}
+              />
             </span>
           ) : null}
         </div>
@@ -481,16 +500,19 @@ export const DiffPanel = memo(function DiffPanel({
         >
           <span className="selftest-diff-role">{t("selftest.diffTarget")}</span>
           <strong>{detailPrimary}</strong>
-          <span className="quiet">
+          <span className="quiet selftest-diff-meta-line">
             {[
               detailIdentity.testType,
               pairSameModel ? detailIdentity.modelLabel : null,
-              detailIdentity.patch,
               detailIdentity.nonUserBuildType,
-              detailIdentity.collectedDate,
             ]
               .filter(Boolean)
               .join(" · ")}
+            <RecordDateTags
+              patchDate={detailIdentity.patch}
+              buildDate={detailIdentity.buildDate}
+              collectedDate={detailIdentity.collectedDate}
+            />
           </span>
         </div>
       </div>
@@ -506,18 +528,68 @@ export const DiffPanel = memo(function DiffPanel({
             }
           />
         ) : null}
-        <NativeSelect
-          aria-label={t("selftest.compareWith")}
-          value={compareId}
-          onChange={(e) => setCompareId(e.target.value)}
-        >
-          <option value="">{t("selftest.compareNone")}</option>
-          {candidateOptions.map((option) => (
-            <option key={option.id} value={option.id}>
-              {option.label}
-            </option>
-          ))}
-        </NativeSelect>
+        <RecordBaselineMenu
+          selectedId={compareId || null}
+          onSelect={(value) => setCompareId(value)}
+          options={candidateOptions.map((option) => ({
+            id: option.id,
+            primary: option.primary,
+            meta: [option.identity.testType, option.identity.nonUserBuildType]
+              .filter(Boolean)
+              .join(" · "),
+            tooltip: option.identity.tooltip,
+            locked: Boolean(option.record.locked_baseline),
+            testType: option.identity.testType,
+            sourceKind: option.identity.sourceKind,
+            sameModel: isSameModelRecord(option.record, detailIdentityInput),
+            patchDate: option.identity.patch || undefined,
+            buildDate: option.identity.buildDate || undefined,
+            collectedDate: option.identity.collectedDate || undefined,
+            sortDate: option.record.collected_at,
+            searchText: `${option.record.model} ${option.record.model_code} ${option.record.build} ${option.id}`,
+            checkErrors: option.record.check_errors,
+            checkWarnings: option.record.check_warnings,
+          }))}
+          extraOptions={[
+            {
+              value: "",
+              label: t("selftest.compareNone"),
+              selected: !compareId,
+            },
+          ]}
+          emptyLabel={t("selftest.compareNone")}
+          typeBadge={compareId ? baselineIdentity?.testType : null}
+          sourceBadge={
+            compareId && diff?.mixed_sources && baselineIdentity?.sourceKind
+              ? baselineIdentity.sourceKind.toUpperCase()
+              : null
+          }
+          primaryLabel={
+            compareId ? baselinePrimary || t("selftest.compareNone") : null
+          }
+          dateLabel={
+            compareId
+              ? baselineIdentity?.patch ||
+                baselineIdentity?.buildDate ||
+                baselineIdentity?.collectedDate
+              : null
+          }
+          dateKind={
+            baselineIdentity?.patch
+              ? "patch"
+              : baselineIdentity?.buildDate
+                ? "build"
+                : "collected"
+          }
+          dateTime={
+            baselineIdentity?.patch ||
+            baselineIdentity?.buildDate ||
+            baselineRecord?.collected_at
+          }
+          ariaLabel={t("selftest.compareWith")}
+          title={baselineIdentity?.tooltip}
+          compact
+        />
         {showCandidateFilter ? (
           <span className="quiet text-xs" role="status">
             {t("selftest.compareFilteredHint", {

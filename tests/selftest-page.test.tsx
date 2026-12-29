@@ -460,11 +460,11 @@ describe("SelfTestPage", () => {
       "本次检查的发布目录或 target_files ZIP",
     )) as HTMLInputElement;
     expect(path.value).toBe("D:/release");
-    const baseline = screen.getByLabelText("对比基线") as HTMLSelectElement;
-    expect(baseline.value).toBe("__none__");
-    expect(Array.from(baseline.options, (o) => o.value)).not.toContain(
-      summary.id,
-    );
+    const baseline = screen.getByRole("button", { name: "对比基线" });
+    expect(baseline.textContent).toContain("不使用基线");
+    await user.click(baseline);
+    expect(screen.queryByRole("option", { name: summary.name })).toBeNull();
+    await user.keyboard("{Escape}");
     expect(screen.getByText("沿用原记录")).toBeTruthy();
     expect(screen.queryByRole("radio")).toBeNull();
     expect(selfTestPreflight).toHaveBeenCalledTimes(2);
@@ -1271,8 +1271,11 @@ describe("SelfTestPage", () => {
     await screen.findByRole("heading", { name: summary.name });
 
     await user.click(screen.getByRole("tab", { name: /对比/ }));
-    const select = screen.getByRole("combobox", { name: /对比/ });
-    await user.selectOptions(select, otherSummary.id);
+    await user.click(screen.getByRole("button", { name: "对比基准" }));
+    const option = await screen.findByRole("option", {
+      name: new RegExp(otherSummary.name),
+    });
+    await user.click(option);
 
     selfTestReviewPlan.mockClear();
     await user.click(screen.getByRole("button", { name: "重新校验" }));

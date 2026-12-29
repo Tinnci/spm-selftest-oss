@@ -157,13 +157,27 @@ fn probe_unc_with_python_or_win32(path: &Path) -> Option<String> {
     }
 }
 
+fn classify_worker_error_code(worker_err: &str, fallback: &'static str) -> &'static str {
+    if worker_err.contains("winerror=2)") || worker_err.contains("winerror=3)") {
+        "path_not_found"
+    } else if worker_err.contains("winerror=5)")
+        || worker_err.contains("winerror=1326)")
+        || worker_err.contains("winerror=1219)")
+    {
+        "source_access_denied"
+    } else {
+        fallback
+    }
+}
+
 pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
     let target = fs_path(root);
     let metadata = match fs::metadata(&target) {
         Ok(meta) => meta,
         Err(err) => {
+            let mut code = classify_source_io_error(&err);
             let probe = if is_unc_path(root) {
-                if cfg!(windows) && classify_source_io_error(&err) == "source_access_denied" {
+                if cfg!(windows) && code == "source_access_denied" {
                     match crate::cmd_util::list_dir_python(root) {
                         Ok(res) => {
                             if res.is_dir {
@@ -180,10 +194,13 @@ pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
                                 format!("path={}", root.display()),
                             ));
                         }
-                        Err(py_err) => match crate::cmd_util::list_dir_win32(root) {
-                            Ok(_entries) => return Ok(true),
-                            Err(win_err) => Some(format!("{py_err} {win_err}")),
-                        },
+                        Err(py_err) => {
+                            code = classify_worker_error_code(&py_err, code);
+                            match crate::cmd_util::list_dir_win32(root) {
+                                Ok(_entries) => return Ok(true),
+                                Err(win_err) => Some(format!("{py_err} {win_err}")),
+                            }
+                        }
                     }
                 } else {
                     probe_unc_with_python_or_win32(root)
@@ -192,7 +209,7 @@ pub fn validate_release_source(root: &Path) -> Result<bool, SelfTestError> {
                 None
             };
             return Err(SelfTestError::with_message(
-                classify_source_io_error(&err),
+                code,
                 format_source_io_message(root, &err, probe.as_deref()),
             ));
         }
@@ -335,6 +352,31 @@ pub fn self_test_prescan_release(
                 file_name,
                 size_bytes,
             });
+        }
+    }
+    if !by_role.contains_key("user_package") {
+        for p in &files {
+            if classify_file_role(p).is_none() && is_fallback_user_zip(p) {
+                let file_name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if file_name.is_empty() {
+                    continue;
+                }
+                let size_bytes = known_sizes
+                    .get(p)
+                    .copied()
+                    .or_else(|| fs::metadata(p).ok().map(|m| m.len()))
+                    .unwrap_or(0);
+                by_role
+                    .entry("user_package")
+                    .or_default()
+                    .push(PrescanCandidate {
+                        file_name,
+                        size_bytes,
+                    });
+            }
         }
     }
     for (role, list) in &mut by_role {
@@ -876,18 +918,22 @@ fn collect_release_dir_files_with_sizes(
                         Ok(res) => {
                             let mut fallback_files = Vec::new();
                             for item in res.entries {
-                                if !item.is_dir {
-                                    let p = dir.join(item.rel.replace('/', r"\"));
-                                    let is_top = !item.rel.contains('/');
-                                    let keep = is_top
-                                        || matches!(
-                                            classify_file_role(&p),
-                                            Some("vendor_boot_debug" | "vendor_boot")
-                                        );
-                                    if keep {
-                                        sizes.insert(p.clone(), item.size);
-                                        fallback_files.push(p);
+                                let is_top = !item.rel.contains('/');
+                                if item.is_dir {
+                                    if is_top && item.name.eq_ignore_ascii_case("symbols") {
+                                        fallback_files.push(dir.join(&item.name));
                                     }
+                                    continue;
+                                }
+                                let p = dir.join(item.rel.replace('/', r"\"));
+                                let keep = is_top
+                                    || matches!(
+                                        classify_file_role(&p),
+                                        Some("vendor_boot_debug" | "vendor_boot")
+                                    );
+                                if keep {
+                                    sizes.insert(p.clone(), item.size);
+                                    fallback_files.push(p);
                                 }
                             }
                             fallback_files.sort();
@@ -901,6 +947,8 @@ fn collect_release_dir_files_with_sizes(
                                         let p = dir.join(item.name);
                                         sizes.insert(p.clone(), item.size);
                                         fallback_files.push(p);
+                                    } else if item.name.eq_ignore_ascii_case("symbols") {
+                                        fallback_files.push(dir.join(item.name));
                                     }
                                 }
                                 fallback_files.sort();
@@ -936,6 +984,11 @@ fn collect_release_dir_files_with_sizes(
             }
             files.push(p);
         } else if p.is_dir() {
+            if p.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("symbols"))
+            {
+                files.push(p.clone());
+            }
             match fs::read_dir(&p) {
                 Ok(sub) => {
                     for sub_entry in sub.flatten() {
@@ -1010,10 +1063,40 @@ fn classify_file_role(path: &Path) -> Option<&'static str> {
             return Some("user_package");
         }
     }
+    if name == "symbols" {
+        return Some("symbols");
+    }
     if name.ends_with(".pac") {
         return Some("user_package");
     }
     None
+}
+
+fn is_fallback_user_zip(path: &Path) -> bool {
+    let Some(name) = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    else {
+        return false;
+    };
+    let Some(stem) = name.strip_suffix(".zip") else {
+        return false;
+    };
+    let excluded = [
+        "userdebug",
+        "symbols",
+        "target_files",
+        "vmlinux",
+        "ota",
+        "debug",
+        "eng",
+        "adb_enabled",
+        "userroot",
+        "patch",
+        "test",
+        "demo",
+    ];
+    !excluded.iter().any(|tok| stem.contains(tok))
 }
 
 fn has_tsd_encryption_magic(head: &[u8]) -> bool {
@@ -1115,8 +1198,18 @@ fn verify_zip_crc32(
 
 fn read_user_package_props(path: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Ok(file) = File::open(path) else {
-        return out;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if cfg!(windows)
+                && is_unc_path(path)
+                && err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            return crate::smb_worker::zip_inspect(path, true, false)
+                .map(|r| r.props)
+                .unwrap_or_default();
+        }
+        Err(_) => return out,
     };
     let Ok(mut archive) = ZipArchive::new(BufReader::new(file)) else {
         return out;
@@ -1545,6 +1638,20 @@ fn evaluate_directory_deliverables(
             by_role.entry(role).or_insert_with(|| p.clone());
         }
     }
+    if !by_role.contains_key("user_package") {
+        for p in files {
+            if classify_file_role(p).is_none() && is_fallback_user_zip(p) {
+                if by_role.contains_key("user_package") {
+                    checks.push(preflight_check(
+                        "error",
+                        "preflight_duplicate_role",
+                        [("role", "user_package".into())],
+                    ));
+                }
+                by_role.entry("user_package").or_insert_with(|| p.clone());
+            }
+        }
+    }
 
     let required_roles: Vec<&'static str> = if platform_hint == "unisoc" {
         vec![
@@ -1601,11 +1708,15 @@ fn evaluate_directory_deliverables(
                 });
             }
             let is_zip = file_name.to_ascii_lowercase().ends_with(".zip");
+            let is_symbols_dir =
+                role == "symbols" && !is_zip && file_name.eq_ignore_ascii_case("symbols");
             let (status, detail, zip_entries) = if role == "target_files"
                 && let Some((err_file, err_detail)) = target_files_error
                 && err_file == &file_name
             {
                 ("corrupt".to_owned(), err_detail.clone(), None)
+            } else if is_symbols_dir {
+                ("ok".to_owned(), "directory".to_owned(), None)
             } else if size_opt == Some(0) {
                 ("corrupt".to_owned(), "0 bytes".to_owned(), None)
             } else if let Err(err) = inspect_file_magic(path, is_zip, role) {
@@ -1960,7 +2071,17 @@ fn sha256_file(
 }
 
 fn read_ota_metadata(path: &Path) -> Result<BTreeMap<String, String>, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if cfg!(windows)
+                && is_unc_path(path)
+                && err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            return crate::smb_worker::zip_inspect(path, true, false).map(|r| r.props);
+        }
+        Err(err) => return Err(err.to_string()),
+    };
     let mut archive = ZipArchive::new(BufReader::new(file)).map_err(|e| e.to_string())?;
     let entry = archive
         .by_name("META-INF/com/android/metadata")
@@ -2000,9 +2121,42 @@ fn extract_target_files_metadata(
     path: &Path,
     progress: &impl Fn(u8) -> Result<(), SelfTestError>,
 ) -> Result<ExtractedTargetFiles, SelfTestError> {
-    let file = File::open(path).map_err(|err| {
-        SelfTestError::with_message("archive_open_failed", format!("{}: {err}", path.display()))
-    })?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err)
+            if cfg!(windows)
+                && is_unc_path(path)
+                && err.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            let inspected = crate::smb_worker::zip_inspect(path, true, false).map_err(|e| {
+                SelfTestError::with_message(
+                    "archive_open_failed",
+                    format!("{}: {e}", path.display()),
+                )
+            })?;
+            if inspected.entry_count == 0 {
+                return Err(SelfTestError::with_message(
+                    "archive_corrupt",
+                    "empty archive",
+                ));
+            }
+            return Ok(ExtractedTargetFiles {
+                props: inspected.props,
+                kernel_release: None,
+                vintf_level: None,
+                features: Vec::new(),
+                packages: Vec::new(),
+                apex_count: 0,
+                zip_entries: inspected.entry_count,
+            });
+        }
+        Err(err) => {
+            return Err(SelfTestError::with_message(
+                "archive_open_failed",
+                format!("{}: {err}", path.display()),
+            ));
+        }
+    };
     let mut archive = ZipArchive::new(BufReader::new(file)).map_err(|err| {
         SelfTestError::with_message("archive_corrupt", format!("{}: {err}", path.display()))
     })?;
@@ -2775,6 +2929,17 @@ mod tests {
         assert!(is_unc_path_str(r"\\192.168.11.66\share\sub"));
         assert!(is_unc_path_str(r"\\?\UNC\192.168.11.66\share\sub"));
         assert!(!is_unc_path_str(r"\\?\C:\local"));
+        assert_eq!(
+            classify_worker_error_code(
+                "python_worker=err(winerror=2):missing",
+                "source_access_denied"
+            ),
+            "path_not_found"
+        );
+        assert_eq!(
+            classify_worker_error_code("python_worker=err(winerror=5):denied", "source_io_failed"),
+            "source_access_denied"
+        );
     }
 
     #[test]
@@ -2867,5 +3032,25 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_symbols_dir_and_fallback_user_zip_excluding_userdebug() {
+        assert_eq!(
+            classify_file_role(Path::new("/rel/symbols")),
+            Some("symbols")
+        );
+        assert!(is_fallback_user_zip(Path::new(
+            "GigaX_Y32_SW_V06_20261223.zip"
+        )));
+        assert!(is_fallback_user_zip(Path::new(
+            "GigaX_Y41_SW_V03_20261223.zip"
+        )));
+        assert!(!is_fallback_user_zip(Path::new(
+            "GigaX_Y41_SW_V03_Daily_20261224_USERDEBUG.zip"
+        )));
+        assert!(!is_fallback_user_zip(Path::new(
+            "E6765GDL_2026_12_23_symbols.zip"
+        )));
     }
 }

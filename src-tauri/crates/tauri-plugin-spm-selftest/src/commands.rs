@@ -1218,6 +1218,7 @@ pub async fn self_test_prescan_release<R: Runtime>(
         atomic::{AtomicBool, Ordering},
     };
     let started = Instant::now();
+    let ticket = state.prescan_seq.fetch_add(1, Ordering::SeqCst) + 1;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut slot = state.prescan.lock().unwrap_or_else(|err| {
@@ -1231,6 +1232,28 @@ pub async fn self_test_prescan_release<R: Runtime>(
         if let Some(prev) = slot.replace(cancel.clone()) {
             prev.store(true, Ordering::Relaxed);
         }
+    }
+    let gate_started = Instant::now();
+    let _permit = state
+        .prescan_gate
+        .acquire()
+        .await
+        .map_err(|err| SelfTestError::with_message("source_io_failed", err.to_string()))?;
+    let queue_wait_ms = gate_started.elapsed().as_millis() as u64;
+    if state.prescan_seq.load(Ordering::SeqCst) != ticket {
+        emit_op(
+            &app,
+            &state,
+            "self_test_prescan_release",
+            "self_test_prescan_release",
+            started,
+            Some("cancelled"),
+            serde_json::json!({
+                "coalesced": true,
+                "queue_wait_ms": queue_wait_ms,
+            }),
+        );
+        return Err(SelfTestError::new("cancelled"));
     }
     let stop = cancel.clone();
     let logged_path = path.clone();
@@ -1261,10 +1284,14 @@ pub async fn self_test_prescan_release<R: Runtime>(
         }
     }
     let meta = match &result {
-        Ok(_) => serde_json::json!({}),
+        Ok(_) => serde_json::json!({ "queue_wait_ms": queue_wait_ms }),
         Err(err) => {
             let mut obj = serde_json::Map::new();
             obj.insert("path".into(), serde_json::Value::String(logged_path));
+            obj.insert(
+                "queue_wait_ms".into(),
+                serde_json::Value::from(queue_wait_ms),
+            );
             if let Some(message) = &err.message {
                 obj.insert(
                     "error_message".into(),

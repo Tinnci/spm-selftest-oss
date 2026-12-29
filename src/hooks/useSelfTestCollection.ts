@@ -251,6 +251,18 @@ export function useSelfTestCollection({
       setPrescanError("");
       return;
     }
+    const isUncPrefix = trimmed.startsWith("\\\\") || trimmed.startsWith("//");
+    if (isUncPrefix) {
+      const rest = trimmed.replace(/^(\\\\\?\\UNC\\|\\\\|\/\/)/i, "");
+      const parts = rest.split(/[\\/]+/).filter(Boolean);
+      if (parts.length < 2) {
+        prescanSeqRef.current += 1;
+        setPrescan(null);
+        setPrescanning(false);
+        setPrescanError("");
+        return;
+      }
+    }
     const seq = ++prescanSeqRef.current;
     const immediate = immediatePrescanRef.current;
     immediatePrescanRef.current = false;
@@ -293,7 +305,7 @@ export function useSelfTestCollection({
             }
           });
       },
-      immediate ? 0 : 300,
+      immediate ? 0 : isUncPrefix ? 650 : 300,
     );
     return () => {
       window.clearTimeout(timer);

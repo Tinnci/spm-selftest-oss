@@ -133,16 +133,22 @@ describe("Modules 2-4 polish", () => {
       </ToastProvider>,
     );
 
-    const select = screen.getByLabelText("对比基准") as HTMLSelectElement;
-    expect(select.options.length).toBe(201);
+    await userEvent.click(screen.getByRole("button", { name: "对比基准" }));
+    expect(screen.getAllByRole("option").length).toBe(201);
     expect(
-      Array.from(select.options).some((opt) => opt.value === "cand-1999"),
+      screen
+        .getAllByRole("option")
+        .some((opt) => opt.textContent?.includes("Build-1999")),
     ).toBe(true);
+    await userEvent.keyboard("{Escape}");
 
     const filterInput = screen.getByLabelText("筛选基准记录…");
     await userEvent.type(filterInput, "Build-1777");
+    await userEvent.click(screen.getByRole("button", { name: "对比基准" }));
     expect(
-      Array.from(select.options).some((opt) => opt.value === "cand-1777"),
+      screen
+        .getAllByRole("option")
+        .some((opt) => opt.textContent?.includes("Build-1777")),
     ).toBe(true);
   });
 
@@ -355,8 +361,9 @@ describe("Modules 2-4 polish", () => {
 
     const filterInput = screen.getByLabelText("筛选基准记录…");
     await userEvent.type(filterInput, "Build-0202");
-    const select = screen.getByLabelText("对比基准") as HTMLSelectElement;
-    expect(select.options.length).toBe(2);
+    await userEvent.click(screen.getByRole("button", { name: "对比基准" }));
+    expect(screen.getAllByRole("option").length).toBe(2);
+    await userEvent.keyboard("{Escape}");
 
     rerender(
       <ToastProvider>
@@ -366,7 +373,9 @@ describe("Modules 2-4 polish", () => {
     expect(
       (screen.getByLabelText("筛选基准记录…") as HTMLInputElement).value,
     ).toBe("");
-    expect(select.options.length).toBe(201);
+    await userEvent.click(screen.getByRole("button", { name: "对比基准" }));
+    expect(screen.getAllByRole("option").length).toBe(201);
+    await userEvent.keyboard("{Escape}");
 
     await userEvent.type(screen.getByLabelText("筛选基准记录…"), "Build-0202");
     rerender(
@@ -375,7 +384,8 @@ describe("Modules 2-4 polish", () => {
       </ToastProvider>,
     );
     expect(screen.queryByLabelText("筛选基准记录…")).toBeNull();
-    expect(select.options.length).toBe(6);
+    await userEvent.click(screen.getByRole("button", { name: "对比基准" }));
+    expect(screen.getAllByRole("option").length).toBe(6);
   });
 
   it("resets virtualized sidebar scrollTop after shrinking below threshold and does not snap scroll on non-selection updates", () => {

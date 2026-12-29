@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use serde::Deserialize;
 
@@ -414,6 +413,8 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    use std::path::Path;
+
     use super::*;
 
     pub fn warm_up() {}
