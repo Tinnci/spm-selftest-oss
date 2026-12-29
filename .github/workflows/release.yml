@@ -283,6 +283,14 @@ jobs:
         shell: bash
         run: npm install --no-save --no-package-lock "@tauri-apps/cli@${{ steps.cli-ver.outputs.version }}"
 
+      - if: runner.os == 'Linux'
+        id: tauri-tools-cache
+        name: Cache Tauri Linux bundler tools
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/tauri
+          key: tauri-linux-tools-${{ runner.arch }}-linuxdeploy-v1
+
       - if: runner.os == 'Windows'
         id: embed-python-cache
         name: Cache official CPython 3.13.17 embeddable runtime
@@ -311,6 +319,7 @@ jobs:
           RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
           SCCACHE_GHA_ENABLED: ${{ matrix.runner_arch == 'X64' && 'true' || '' }}
           RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
+          NO_STRIP: ${{ runner.os == 'Linux' && 'true' || '' }}
           SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
           SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
           SPM_FIRMWARE_PYTHON: ${{ vars.SPM_FIRMWARE_PYTHON }}
@@ -332,6 +341,7 @@ jobs:
           RUSTC_WRAPPER: ${{ matrix.runner_arch == 'X64' && 'sccache' || '' }}
           SCCACHE_GHA_ENABLED: ${{ matrix.runner_arch == 'X64' && 'true' || '' }}
           RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld' || '' }}
+          NO_STRIP: ${{ runner.os == 'Linux' && 'true' || '' }}
           SELFTEST_GIT_REV: ${{ needs.frontend.outputs.git_rev }}
           SELFTEST_GIT_SHA: ${{ needs.frontend.outputs.git_sha }}
           SPM_FIRMWARE_PYTHON: ${{ vars.SPM_FIRMWARE_PYTHON }}
@@ -436,6 +446,7 @@ jobs:
           RUNNER_ARCH_VAL: ${{ matrix.runner_arch }}
           CLI_CACHE_HIT: ${{ steps.cli-cache.outputs.cache-hit }}
           PY_CACHE_HIT: ${{ steps.embed-python-cache.outputs.cache-hit }}
+          TAURI_TOOLS_CACHE_HIT: ${{ steps.tauri-tools-cache.outputs.cache-hit }}
         run: |
           {
             echo "### Build Summary (${ARCH_LABEL})"
@@ -446,7 +457,7 @@ jobs:
             if [ "${RUNNER_OS}" = "Windows" ]; then
               echo "| Embed Python 3.13.17 cache hit | \`${PY_CACHE_HIT:-unknown}\` |"
             else
-              echo "| Embed Python 3.13.17 cache hit | n/a |"
+              echo "| Tauri Linux tools cache hit | \`${TAURI_TOOLS_CACHE_HIT:-unknown}\` |"
             fi
             if command -v sccache >/dev/null 2>&1; then
               echo ""
