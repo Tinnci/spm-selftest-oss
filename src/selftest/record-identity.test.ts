@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setLanguage } from "@/i18n";
 import type { SelfTestSummary } from "@/api/self_test";
 import {
   identityInputFromRecord,
@@ -147,3 +148,34 @@ it.each(["userdebug", "eng"])(
     }
   },
 );
+
+it("localizes hover tooltip labels for zh-CN and en", () => {
+  const withBuildDate = makeSummary();
+  const withOta = makeSummary({ ota_version: "V04_R2" });
+  setLanguage("zh-CN");
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain("构建版本：");
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain(
+    "安全补丁：2025-09-05",
+  );
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain(
+    "构建日期：2025-09-12",
+  );
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain(
+    "采集时间：2026-12-17",
+  );
+  expect(parseRecordIdentity(withOta).tooltip).toContain("OTA 版本：V04_R2");
+
+  setLanguage("en");
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain("Build:");
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain(
+    "Patch: 2025-09-05",
+  );
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain(
+    "Build Date: 2025-09-12",
+  );
+  expect(parseRecordIdentity(withBuildDate).tooltip).toContain(
+    "Collected: 2026-12-17",
+  );
+  expect(parseRecordIdentity(withOta).tooltip).toContain("OTA: V04_R2");
+  setLanguage("zh-CN");
+});

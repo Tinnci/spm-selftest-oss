@@ -1793,5 +1793,10 @@
   "whatsNew.preview.synced": "已同步",
   "whatsNew.preview.baseline": "基线匹配",
   "whatsNew.preview.dlp": "DLP/TSD 拦截",
-  "whatsNew.preview.backup": "备份与锁定"
+  "whatsNew.preview.backup": "备份与锁定",
+  "selftest.identity.build": "构建版本：{{value}}",
+  "selftest.identity.ota": "OTA 版本：{{value}}",
+  "selftest.identity.patch": "安全补丁：{{value}}",
+  "selftest.identity.buildDate": "构建日期：{{value}}",
+  "selftest.identity.collected": "采集时间：{{value}}"
 }

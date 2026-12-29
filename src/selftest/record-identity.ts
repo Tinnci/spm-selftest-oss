@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import {
   deviceIdentity,
   modelLabel as identityLabel,
@@ -228,11 +229,15 @@ export function parseRecordIdentity(
   const tooltipLines = [
     customName ? customName : null,
     [modelLabel, testType].filter(Boolean).join(" · ") || null,
-    fullBuild ? `Build: ${fullBuild}` : null,
-    otaVersion && otaVersion !== fullBuild ? `OTA: ${otaVersion}` : null,
-    patch ? `Patch: ${patch}` : null,
-    buildDate ? `Build Date: ${buildDate}` : null,
-    collectedDate ? `Collected: ${collectedDate}` : null,
+    fullBuild ? t("selftest.identity.build", { value: fullBuild }) : null,
+    otaVersion && otaVersion !== fullBuild
+      ? t("selftest.identity.ota", { value: otaVersion })
+      : null,
+    patch ? t("selftest.identity.patch", { value: patch }) : null,
+    buildDate ? t("selftest.identity.buildDate", { value: buildDate }) : null,
+    collectedDate
+      ? t("selftest.identity.collected", { value: collectedDate })
+      : null,
   ].filter(Boolean);
 
   return {

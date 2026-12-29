@@ -1793,5 +1793,10 @@
   "whatsNew.preview.synced": "Synced",
   "whatsNew.preview.baseline": "Baseline match",
   "whatsNew.preview.dlp": "DLP/TSD guard",
-  "whatsNew.preview.backup": "Backup & locks"
+  "whatsNew.preview.backup": "Backup & locks",
+  "selftest.identity.build": "Build: {{value}}",
+  "selftest.identity.ota": "OTA: {{value}}",
+  "selftest.identity.patch": "Patch: {{value}}",
+  "selftest.identity.buildDate": "Build Date: {{value}}",
+  "selftest.identity.collected": "Collected: {{value}}"
 }
