@@ -691,8 +691,9 @@ h1 {
 .settings-dialog[data-slot="dialog-content"] {
   --dialog-pad: 20px;
   display: grid;
-  gap: 16px;
-  max-width: min(660px, calc(100vw - 32px));
+  gap: 14px;
+  container-type: inline-size;
+  max-width: min(920px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -876,6 +877,124 @@ h1 {
 .workspace-dialog-title {
   padding-right: 32px;
   font-size: 22px;
+}
+.settings-shell {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+  min-width: 0;
+}
+.settings-nav {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--muted);
+}
+.settings-nav-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--muted-foreground);
+}
+.settings-nav-search .selftest-search-input-wrap {
+  flex: 1;
+  min-width: 0;
+}
+.settings-nav-search input {
+  height: 30px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  padding-left: 0;
+  font-size: 12.5px;
+}
+.settings-nav-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+.settings-nav-brand-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+.settings-nav-list {
+  display: grid;
+  gap: 4px;
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.settings-nav-item:hover {
+  color: var(--foreground);
+  background: var(--secondary);
+}
+.settings-nav-item.is-active {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+}
+.settings-pane {
+  container-type: inline-size;
+  min-width: 0;
+  max-width: 680px;
+}
+@container (max-width: 819px) {
+  .settings-shell {
+    grid-template-columns: 176px minmax(0, 1fr);
+    gap: 14px;
+  }
+  .settings-nav-brand {
+    display: none;
+  }
+}
+@container (max-width: 639px) {
+  .settings-shell {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .settings-nav {
+    position: static;
+  }
+  .settings-nav-list {
+    display: flex;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+  .settings-nav-item {
+    width: auto;
+    flex: none;
+    white-space: nowrap;
+  }
 }
 .settings-groups {
   display: grid;

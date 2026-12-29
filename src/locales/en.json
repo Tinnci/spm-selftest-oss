@@ -1799,5 +1799,7 @@
   "selftest.identity.patch": "Patch: {{value}}",
   "selftest.identity.buildDate": "Build Date: {{value}}",
   "selftest.identity.collected": "Collected: {{value}}",
-  "selftest.pf.recordSaved": "Preflight saved"
+  "selftest.pf.recordSaved": "Preflight saved",
+  "settings.searchPlaceholder": "Search settings…",
+  "settings.searchEmpty": "No matching settings"
 }

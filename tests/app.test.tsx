@@ -235,6 +235,7 @@ describe("App shell", () => {
       const dialog = within(
         await screen.findByRole("dialog", { name: "Settings" }),
       );
+      await user.click(dialog.getByRole("button", { name: "Flashing" }));
       await user.click(dialog.getByText("Firmware flashing"));
       expect(await dialog.findByText(/^ADB found outside PATH/)).toBeTruthy();
       expect(dialog.getByText("/sdk/platform-tools/adb")).toBeTruthy();
@@ -363,41 +364,33 @@ describe("App shell", () => {
     ).toBeTruthy();
   });
 
-  it("starts with groups collapsed and opens them on click", async () => {
+  it("opens active category groups by default and supports switching categories", async () => {
     render(<App />);
     const user = userEvent.setup();
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    expect(dialog.querySelectorAll("details[open]")).toHaveLength(0);
-
-    const appearance = within(dialog).getByText("Appearance");
-    const appearanceGroup = appearance.closest("details");
-    await user.hover(appearance);
-    expect(appearanceGroup?.open).toBe(false);
-    await user.click(appearance);
-    expect(appearanceGroup?.open).toBe(true);
+    expect(
+      dialog.querySelectorAll("details[open]").length,
+    ).toBeGreaterThanOrEqual(2);
     expect(within(dialog).getByRole("button", { name: "Light" })).toBeTruthy();
-    await user.click(appearance);
-    expect(appearanceGroup?.open).toBe(false);
-
-    const data = within(dialog).getByText("Data");
-    await user.click(data);
     expect(await within(dialog).findByText("/tmp/self-tests")).toBeTruthy();
-    expect(data.closest("details")?.open).toBe(true);
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "Self-Test & Export" }),
+    );
+    expect(within(dialog).getByText("Record card badges")).toBeTruthy();
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    expect(
-      (await screen.findByRole("dialog")).querySelectorAll("details[open]"),
-    ).toHaveLength(0);
   });
 
   it("links to the open-source repository in About", async () => {
     render(<App />);
     const user = userEvent.setup();
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    await user.click(await screen.findByText("About"));
+    await user.click(
+      await screen.findByRole("button", { name: "Diagnostics & About" }),
+    );
     const repository = await screen.findByRole("link", {
       name: "GitHub repository",
     });
@@ -423,12 +416,16 @@ describe("App shell", () => {
     const { unmount } = render(<App />);
     const user = userEvent.setup();
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    await user.click(screen.getByText("Record card badges"));
+    await user.click(
+      await screen.findByRole("button", { name: "Self-Test & Export" }),
+    );
     await user.click(await screen.findByRole("checkbox", { name: "Chipset" }));
     unmount();
     render(<App />);
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    await user.click(screen.getByText("Record card badges"));
+    await user.click(
+      await screen.findByRole("button", { name: "Self-Test & Export" }),
+    );
     expect(
       (
         await screen.findByRole("checkbox", {
@@ -442,7 +439,9 @@ describe("App shell", () => {
     const { unmount } = render(<App />);
     const user = userEvent.setup();
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    await user.click(screen.getByText("Excel export"));
+    await user.click(
+      await screen.findByRole("button", { name: "Self-Test & Export" }),
+    );
     await user.type(
       screen.getByRole("textbox", { name: "Filename template" }),
       "QA report",
@@ -461,7 +460,9 @@ describe("App shell", () => {
     unmount();
     render(<App />);
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    await user.click(screen.getByText("Excel export"));
+    await user.click(
+      await screen.findByRole("button", { name: "Self-Test & Export" }),
+    );
     expect(
       screen.getByRole<HTMLInputElement>("textbox", { name: "GMS & Baseline" })
         .value,
@@ -472,7 +473,9 @@ describe("App shell", () => {
     render(<App />);
     const user = userEvent.setup();
     await user.click(screen.getAllByRole("button", { name: "Settings" })[0]);
-    await user.click(screen.getByText("Excel export"));
+    await user.click(
+      await screen.findByRole("button", { name: "Self-Test & Export" }),
+    );
     const gms = screen.getByText("GMS & Baseline · Fields and order");
     await user.click(gms);
     expect(gms.closest("details")?.open).toBe(true);

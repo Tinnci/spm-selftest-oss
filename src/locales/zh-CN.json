@@ -1799,5 +1799,7 @@
   "selftest.identity.patch": "安全补丁：{{value}}",
   "selftest.identity.buildDate": "构建日期：{{value}}",
   "selftest.identity.collected": "采集时间：{{value}}",
-  "selftest.pf.recordSaved": "预检已保存"
+  "selftest.pf.recordSaved": "预检已保存",
+  "settings.searchPlaceholder": "搜索设置…",
+  "settings.searchEmpty": "没有匹配的设置项"
 }
